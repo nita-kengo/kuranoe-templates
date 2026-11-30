@@ -18,14 +18,14 @@
 | common | 有効な連携が一つ以上ある |
 | handoff.receive / handoff.send | アプリ→ChatGPT／ChatGPT→アプリがそれぞれ一つ以上有効。実行時もアプリ別・方向別の許可を確認する |
 | handoff.broadcast | 全体宛てが有効で、対応する受信対象と記録形式が一致する |
-| asayomi.drive / asayomi.calendar | AsaYomi→ChatGPTが有効。本人が選んだ保存方式を一つだけ使う |
-| asayomi.reply | 上記のどちらかを使う |
+| asayomi.drive | AsaYomi→ChatGPTが有効。Driveの当日記録を使う |
+| asayomi.reply | asayomi.drive が有効 |
 | asayomi.supplement | ChatGPT→AsaYomiの予定補足が有効 |
-| asayomi.legacyPreferences / profile.read | 本人が選んだ話し方の参照経路。AsaYomiで使う経路を特定し、旧方式の書き戻しは別に許可を確認する |
+| profile.read | 本人が人格共有を有効にした場合、Driveの人格プロフィールを読む |
 | profile.note | 人格共有と共通文書への申し送りを本人が許可。旧カレンダーへの同じ希望の二重記録は行わない |
 | walkheading.receive / walkheading.send | WalkHeading→ChatGPT／ChatGPT→WalkHeadingがそれぞれ有効 |
 
-旧カレンダーを選んだ区画だけは `{{calendarAccount}}` と `{{calendarId}}` を補う。Driveとは別に本人が確認した値を使う。空欄、改行入りの値、未展開の差し込み、未対応形式、取得失敗の場合は新しい文面を適用しない。機能がすべて無効なら連携設定を促さない。
+カレンダーは予定参照専用。更新時は管理区画 asayomi.calendar と asayomi.legacyPreferences を明示的に取り除き、本人が許可したDrive経路のみ有効にする。旧文書や他の個人設定は保持する。空欄、改行入りの値、未展開の差し込み、未対応形式、取得失敗の場合は新しい文面を適用しない。機能がすべて無効なら連携設定を促さない。
 
 ## 既存設定への適用
 
