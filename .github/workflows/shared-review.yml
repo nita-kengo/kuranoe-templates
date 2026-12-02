@@ -1,0 +1,25 @@
+name: Review shared Kuranoe specifications
+on:
+  workflow_call:
+permissions:
+  contents: read
+  issues: write
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const source = {owner: 'nita-kengo', repo: 'kuranoe-templates'};
+            const result = await github.rest.repos.getContent({...source, path:'shared-changes.json'});
+            const changes = JSON.parse(Buffer.from(result.data.content,'base64').toString('utf8'));
+            const issues = await github.paginate(github.rest.issues.listForRepo,{owner,repo,state:'all',creator:'github-actions[bot]',per_page:100});
+            for (const change of changes) {
+              const marker = '<!-- kuranoe-spec:' + change.id + ' -->';
+              if (issues.some(i => !i.pull_request && i.body?.includes(marker))) continue;
+              if (change.repositories && !change.repositories.includes(repo)) continue;
+              await github.rest.issues.create({owner,repo,title:'次回更新で確認：' + change.title,body:[marker,change.details,'対応済み、または対象外の理由を記録して閉じてください。'].join('\n\n')});
+            }
+
