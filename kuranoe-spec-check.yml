@@ -1,0 +1,17 @@
+name: Kuranoe shared specification check
+on:
+  push:
+    branches: [main, master]
+  schedule:
+    - cron: '37 21 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: write
+concurrency:
+  group: kuranoe-spec-review
+  cancel-in-progress: false
+jobs:
+  review:
+    uses: nita-kengo/kuranoe-templates/.github/workflows/shared-review.yml@main
+
