@@ -9,6 +9,8 @@
 | [profile-template.json](https://raw.githubusercontent.com/nita-kengo/kuranoe-templates/main/profile-template.json) | dotとの会話に渡す指示。形式1の `initial` または `update` に共通の `daily` を続ける。 |
 | [chatgpt-template.json](https://raw.githubusercontent.com/nita-kengo/kuranoe-templates/main/chatgpt-template.json) | ChatGPTのカスタム指示に置く登録文と、本人の保存先一覧に置く「ChatGPT連携手順」。 |
 
+障害に備える場合は、[バックアップと復元](./BACKUP-RESTORE.md)で、手元に残す控えと再開手順を確認してください。
+
 ## ChatGPT用の形式1
 
 `registration` の `{{driveAccount}}` と `{{directoryId}}` に本人確認済みの値を差し込む。例は `reader@example.invalid` と `DEMO_DIRECTORY_ID`。登録文の両端の印を含めて案内し、既存の個人指示は残す。登録文の版は `registrationVersion`、配布物全体の版は `version`。個人の値や一覧が変わった場合も再生成する。
