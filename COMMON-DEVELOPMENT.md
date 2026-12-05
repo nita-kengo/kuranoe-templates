@@ -124,3 +124,6 @@ ChatGPTプロジェクト内に総合スレとアプリごとの専用スレを�
 
 ## 開発APKのアプリ内更新
 開発版はホームで更新を通知し、本人が「更新する」を選ぶとAndroidの上書き確認に進む。通話・案内・撮影・保存中は延期する。既存の署名鍵を継続し、パッケージ・検証系列・署名が一致する高いversionCodeだけを配布する。初回は共通部品入りの基準版を従来どおり導入する。各専用スレは公開前に設定保持・取消・異なる署名の除外を実機で確認する。総合は共通部品と配布経路を担当する。実装と導入手順は[共通更新部品](https://github.com/nita-kengo/Kuranoe-Gateway/pull/2)を参照。
+
+## Android実機試験を依頼する
+専用スレからデバッグ専門スレへ、対象のアプリIDと版、試す操作、合格とする画面表示または音声の返答を送り状に記す。実機ラボでは操作をアプリID別のJSONで管理する。記入例は [Kuranoe-DeviceLab のREADME](https://github.com/nita-kengo/Kuranoe-DeviceLab/blob/main/README.md) を参照する。
