@@ -18,5 +18,13 @@
     "id": "profile-direct-provider-2026-12-03.1",
     "title": "人格プロフィールは端末から許可されたAI提供元へ直接送る",
     "details": "人格共有を扱うアプリは本人名義のDriveを保管先とし、共通Workerにプロフィールの全文・抜粋・要約・呼称判定結果を送らない。一時中継・ログも対象。通信変更時はWorker受信、Worker保存、端末からAI提供元への直接送信の各項目を確認する。"
+  },
+  {
+    "id": "verification-signing-1password-2026-12-05.1",
+    "repositories": [
+      "AsaYomi"
+    ],
+    "title": "1Passwordから併存検証版の固定署名を利用する",
+    "details": "共通開発マニュアルの署名手順に従い、手動検証ジョブで既存APKとアプリID・署名SHA-256を照合する。別々の2ビルドで一致を確認し、結果を記録する。"
   }
 ]
