@@ -93,7 +93,8 @@ ICONS = [
     "フラスコ",
     "#315652",
     "M8 1 H16 V4 H15 V10 L22 20 Q23 23 20 23 H4 Q1 23 2 20 L9 10 V4 H8 Z M11 12 L8 17 H16 L13 12 V4 H11 Z"
-  ]
+  ],
+  ["PaperDesk","折り返し付き書類","#294F70","M4 1 H14 L21 8 V23 H4 Z M13 4 V9 H18 Z M7 13 V15 H18 V13 Z M7 18 V20 H15 V18 Z"]
 ]
 
 def vector(color, path, launcher=False):
