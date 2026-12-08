@@ -10,6 +10,7 @@ export function buildIndex(doc, groups={}) {
   const records=[], warnings=[];
   let current;
   for (const p of doc.paragraphs) {
+    if (p.text.startsWith('過去ログ参照 ')) {current=undefined;continue;}
     const m=p.text.match(/^案件\s*([A-Z][A-Z0-9-]*-\d+)(?:\s*[／/]\s*|\s+)便\s*(\d+)(?:\s*[／/]\s*|\s+)(.+)$/);
     if(m) {
       current={caseId:m[1],number:Number(m[2]),status:m[3],start:p.startIndex,lines:[]};
@@ -17,7 +18,7 @@ export function buildIndex(doc, groups={}) {
     } else if (/^案件\s+[A-Z][A-Z0-9-]*-\d+/.test(p.text)) warnings.push(p.text);
     if(current){current.lines.push(p.text);current.end=p.endIndex;}
   }
-  if (!records.length) throw Error('形式を原文で確認してください');
+  if (!records.length && !doc.paragraphs.some(p=>p.text.startsWith('過去ログ参照 '))) throw Error('形式を原文で確認してください');
   const receipts=new Map(), letters=[], keys=new Set();
   for (const record of records) {
     const key=record.caseId+'/'+record.number;
@@ -106,7 +107,7 @@ export function archiveCandidates(index) {
     const last = records.at(-1);
     // A dated closeout confirms that the case owner checked the required replies.
     const close = last.lines.find(line => /^案件完了日（日本時間）[：:]\s*\d{4}-\d\d-\d\d\s+必要返信照合済み$/.test(line));
-    if (!close || index.warnings.some(warning => warning.includes(id))) continue;
+    if (!close || index.warnings.length || records.some(r=>r.lines.slice(1).some(line=>/^案件\s+[A-Z][A-Z0-9-]*-\d+/.test(line)))) continue;
     const letters = index.letters.filter(letter => letter.caseId === id);
     if (letters.some(letter => !letter.to.length || letter.to.some(to => !index.receipts.get(letter.key)?.has(to)))) continue;
     result.push({id, month:close.match(/\d{4}-\d\d/)[0], records});
@@ -145,4 +146,19 @@ export async function archiveCase({readTab,batch,liveTab,monthTab,monthTitle,bac
   requests.push({insertText:{location:{tabId:liveTab,index:spans[0].start},text:'過去ログ参照 '+caseId+' '+monthTitle+' https://docs.google.com/document/d/'+live.documentId+'/edit?tab='+monthTab}});
   await batch(fresh.revisionId,requests);
   return 'archived';
+}
+
+/** Construct the archive adapter from authenticated Docs reads and revision-controlled writes.
+ * The connector returns paragraph endIndex exclusive of its newline. Refuse incomplete
+ * text, rich structural elements, or missing positions rather than guessing ranges.
+ */
+export function tabText(document) {
+  let cursor = 1, text = '';
+  for (const p of document.paragraphs) {
+    if (p.tabId !== document.tabId || p.startIndex < cursor || p.endIndex-p.startIndex !== p.text.length)
+      throw Error('文書のタブ・文字位置を照合できません');
+    text += '\n'.repeat(p.startIndex-cursor) + p.text;
+    cursor=p.endIndex;
+  }
+  return {...document,text:text+'\n'};
 }
