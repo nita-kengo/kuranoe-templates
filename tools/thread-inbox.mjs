@@ -1,4 +1,5 @@
-export function buildIndex(doc, groups={}) {
+export function buildIndex(doc, groups=aliases) {
+  if (new Set(doc.paragraphs?.map(p=>p.tabId)).size>1) throw Error('現用タブだけを指定してください');
   if (!doc.revisionId || !Array.isArray(doc.paragraphs) || !doc.paragraphs.length) throw Error('原文の版・本文を確認してください');
   const clean = name => name.normalize('NFKC').trim().replace(/^[★●◎■]\s*/,'').replace(/\s+/g,'').toLowerCase();
   const alias = new Map();
@@ -107,7 +108,7 @@ export function archiveCandidates(index) {
     const last = records.at(-1);
     // A dated closeout confirms that the case owner checked the required replies.
     const close = last.lines.find(line => /^案件完了日（日本時間）[：:]\s*\d{4}-\d\d-\d\d\s+必要返信照合済み$/.test(line));
-    if (!close || index.warnings.length || records.some(r=>r.lines.slice(1).some(line=>/^案件\s+[A-Z][A-Z0-9-]*-\d+/.test(line)))) continue;
+    if (!close || index.warnings.some(w=>w.startsWith('案件 '+id+' ')) || records.some(r=>r.lines.slice(1).some(line=>/^案件\s+[A-Z][A-Z0-9-]*-\d+/.test(line)))) continue;
     const letters = index.letters.filter(letter => letter.caseId === id);
     if (letters.some(letter => !letter.to.length || letter.to.some(to => !index.receipts.get(letter.key)?.has(to)))) continue;
     result.push({id, month:close.match(/\d{4}-\d\d/)[0], records});
