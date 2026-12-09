@@ -1,0 +1,10 @@
+[Unit]
+Description=Kuranoe deployment check for %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/share/kuranoe-deploy/%i/deploy.py run %h/.local/share/kuranoe-deploy/%i/profile.json
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+TimeoutStartSec=20min

@@ -1,0 +1,12 @@
+{
+  "app": "threaddeck",
+  "repository": "nita-kengo/ThreadDeck",
+  "repository_id": 1483215357,
+  "workflow": "threaddeck-monitor.yml",
+  "workflow_id": 440635852,
+  "branch": "main",
+  "artifact": "ThreadDeck-monitor-linux-x64",
+  "unit": "threaddeck-monitor.service",
+  "health_port": 8788,
+  "storage": "threaddeck-observer-4203"
+}

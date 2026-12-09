@@ -1,0 +1,11 @@
+[Unit]
+Description=Kuranoe scheduled deployment check for %i
+
+[Timer]
+OnStartupSec=90s
+OnUnitInactiveSec=5min
+AccuracySec=15s
+RandomizedDelaySec=20s
+
+[Install]
+WantedBy=timers.target
