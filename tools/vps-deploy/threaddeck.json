@@ -3,7 +3,7 @@
   "repository": "nita-kengo/ThreadDeck",
   "repository_id": 1483215357,
   "workflow": "threaddeck-monitor.yml",
-  "workflow_id": 440635852,
+  "workflow_id": 446645888,
   "branch": "main",
   "artifact": "ThreadDeck-monitor-linux-x64",
   "unit": "threaddeck-monitor.service",

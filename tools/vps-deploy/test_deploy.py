@@ -158,9 +158,12 @@ class Tests(unittest.TestCase):
         run = dict(workflow_id=CONFIG["workflow_id"], event="push", head_branch="main",
                    path=".github/workflows/"+CONFIG["workflow"], status="completed",
                    conclusion="success", repository=repo, head_repository=repo, head_sha=NEW, id=2)
+        self.assertEqual(CONFIG["workflow_id"], 446645888)
+        self.assertEqual(CONFIG["repository_id"], 1483215357)
         with patch.object(source, "get", return_value=dict(workflow_runs=[run])):
             self.assertEqual(source.latest(), (NEW, 2))
-            for key, value in (("head_branch","dev"),("event","pull_request"),
+            source.get.assert_called_once_with("actions/workflows/threaddeck-monitor.yml/runs?event=push&branch=main&per_page=1")
+            for key, value in (("workflow_id",440635852),("head_branch","dev"),("event","pull_request"),
                                ("status","in_progress"),("conclusion","failure"),
                                ("head_repository",dict(id=1))):
                 with patch.dict(run,{key:value}), self.assertRaises(Hold):

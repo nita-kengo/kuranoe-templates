@@ -99,7 +99,7 @@ class GitHub:
     def latest(self):
         c = self.c
         runs = self.get("actions/workflows/%s/runs?event=push&branch=%s&per_page=1" %
-                        (c["workflow_id"], c["branch"]))["workflow_runs"]
+                        (c["workflow"], c["branch"]))["workflow_runs"]
         require(len(runs) == 1, "missing-run")
         r = runs[0]
         require(r["workflow_id"] == c["workflow_id"] and r["event"] == "push"
