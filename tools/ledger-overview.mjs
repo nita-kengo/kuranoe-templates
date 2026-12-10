@@ -1,8 +1,9 @@
 // Read-only projection of the latest confirmed index. No DB writes or outgoing calls.
-import {readFileSync,existsSync} from 'node:fs';
+import {readFileSync,existsSync,writeFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {filename,hash} from './work-ledger.mjs';
+import {sameDirectory,directoryDigest,split} from './workspace.mjs';
 import {aliases} from './thread-inbox.mjs';
 import {summary,deadline,attentionDigest} from './direct-ledger.mjs';
 const job=k=>k.split('/')[0],unique=a=>[...new Set(a)];
@@ -23,13 +24,33 @@ function linkMap(index,tree){
   const key=norm(label);
   labels.set(key,labels.has(key)&&labels.get(key)!==name?null:name);
  }
- if(!tree||hash(tree)!==index.org_sha256)return links;
+ if(!tree||hash(tree)!==index.org_sha256&&!sameDirectory(index,tree))return links;
  for(const [,label,id] of tree.matchAll(/^\s*-\s+\[([^\]\n]+)\]\(https:\/\/chatgpt\.com\/(?:g\/g-[^/\s]+\/)?c\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\)/gmi)){
   const u='https://chatgpt.com/c/'+id;
   const key=norm(label.split('（')[0]),name=labels.has(key)?labels.get(key):label;
   links.set(u,links.has(u)?null:name);
  }
  return links;
+}
+// Only for the coordinator's explicit, version-checked sync of a directory
+// with no roster changes. No writes here. Preserve history, routing and jobs.
+export function syncAppendix(index,oldTree,tree,version,expectedHash,owner){
+ if(owner!=='開発統括'||index.operation||index.mode!=='direct'||!index.cutover?.at||
+    !Number.isSafeInteger(version)||!(version>Number(index.org_version))||
+    hash(oldTree)!==index.org_sha256||hash(tree)!==expectedHash)throw Error('unconfirmed sync');
+ const old=split(oldTree),next=split(tree),ds=index.departments;
+ if(!ds.length||old.base.trimEnd()!==next.base.trimEnd()||
+    old.rows.some(r=>!next.rows.some(n=>n[1]===r[1]&&n[2]===r[2]&&n[3]===r[3])))
+   throw Error('roster change or history missing');
+ const result={...index,org_version:String(version),org_sha256:expectedHash,
+  org_directory_sha256:directoryDigest(tree,ds)};
+ const links=linkMap(result,tree);
+ if(links.size!==ds.length||new Set(ds.map(d=>d.name)).size!==ds.length||
+   ds.some(d=>!d.name||links.get(d.url)!==d.name)||
+   next.rows.some(r=>r[0]==='現行'&&(!ds.some(d=>d.name===r[6]&&d.url==='https://chatgpt.com/c/'+r[2])||
+     next.rows.some(n=>n!==r&&n[3]===r[3]&&n[2]!==r[2]))))
+  throw Error('ambiguous directory');
+ return result;
 }
 function recover(row,dir){
  if(!dir||row.file!==filename(row.name))return;
@@ -154,6 +175,12 @@ export function overview(index,tree,{now=Date.now(),previous,dir,live={},rebuild
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  const [idx,org,old,at,dir,meta,flag]=process.argv.slice(2),get=p=>JSON.parse(readFileSync(p,'utf8'));
+ if(idx==='sync-appendix'){
+  const [source,before,after,version,expected,owner,target]=process.argv.slice(3);
+  const result=syncAppendix(get(source),readFileSync(before,'utf8'),readFileSync(after,'utf8'),Number(version),expected,owner);
+  writeFileSync(target,JSON.stringify(result)+'\n',{flag:'wx',mode:0o600});
+  process.exit(0);
+ }
  let tree;
  try{tree=readFileSync(org,'utf8')}catch{tree=null}
  const opts={dir:dir&&dir!=='-'?dir:undefined,live:meta&&meta!=='-'?get(meta):{},rebuild:flag==='--rebuild'};

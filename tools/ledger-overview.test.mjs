@@ -150,3 +150,40 @@ test('同じ受信欄の別案件の同報先には変更を伝播させない',
  const full=overview(mail,tree,{now});
  for(const k of ['total','priority','counts','holds','warnings'])assert.deepEqual(r.report[k],full.report[k]);
 });
+
+import {render,folder} from './workspace.mjs';
+import {syncAppendix} from './ledger-overview.mjs';
+test('DEV-049 照合欄の追記だけで現行リンクを無効化しない。異なる名前・URL・重複・破損は不可',t=>{
+ const {idx,tree,send}=setup(t);
+ const ix=send(idx).after;ix.org_version='9';
+ const extra=(i,s)=>({event:s,at:'2026-01-01',owner:ix.departments[i].name,
+   url:ix.departments[i].url,registered:ix.departments[i].url,source:'registry',workspace:folder('/workspace/scratch/'+s)});
+ const first=render(tree,{...ix,urlIdPairs:[extra(0,'one')]});
+ const second=render(first,{...ix,urlIdPairs:[extra(1,'two'),extra(0,'new')]});
+ const synced=syncAppendix(ix,tree,first,11,hash(first),a);
+ assert.equal(ix.org_version,'9');
+ assert.equal(synced.org_sha256,hash(first));
+ assert.deepEqual(synced.departments,ix.departments);
+ const start=overview(synced,first,{now});
+ const valid=overview(synced,second,{now,previous:start.cache}).report;
+ assert.deepEqual(valid.priority,start.report.priority);
+ assert.equal(valid.warnings.length,0);
+ assert.deepEqual(valid.review,[]);
+ const broken=[second.replace('[業務改善室]','[別の部署]'),second.replace(ix.departments[1].url,ix.departments[2].url),
+    '- [業務改善室]('+ix.departments[1].url+')\n'+second,second+'bad',second.replace('registry','invalid')];
+ for(const other of broken){
+  assert.ok(overview(synced,other,{now}).report.priority.every(p=>p.url===null));
+  assert.throws(()=>syncAppendix(synced,first,other,12,hash(other),a));
+ }
+ const swapped=structuredClone(synced);
+ [swapped.departments[1].name,swapped.departments[2].name]=[c,b];
+ assert.ok(overview(swapped,second,{now}).report.priority.every(p=>!p.url));
+ for(const bad of [b,c])assert.throws(()=>syncAppendix(synced,first,second,12,hash(second),bad));
+ assert.throws(()=>syncAppendix({...synced,operation:{}},first,second,12,hash(second),a));
+ assert.throws(()=>syncAppendix(synced,first,second,11,hash(second),a));
+ assert.throws(()=>syncAppendix(synced,first,second,12,hash(first),a));
+ assert.throws(()=>syncAppendix(synced,first,tree,12,hash(tree),a));
+ const final=syncAppendix(synced,first,second,12,hash(second),a);
+ assert.equal(final.org_directory_sha256,synced.org_directory_sha256);
+ assert.notEqual(final.org_sha256,synced.org_sha256);
+});

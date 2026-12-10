@@ -25,6 +25,19 @@ export function split(tree){
  return {base,rows};
 }
 const links=t=>Array.from(t.matchAll(/^\s*- \[([^\]\n]+)\]\((https:\/\/chatgpt\.com\/[^)\s]+)\)/gm),m=>[m[1],cid(m[2])]);
+// Keep the entire roster and its approved name/URL binding, excluding ONLY
+// the validated DEV-049 appendix. Whitespace at EOF is normalized by render().
+export function directoryDigest(tree,departments){
+ const {base}=split(tree);
+ const pairs=departments.map(d=>[d.name,d.url]).sort(([a],[b])=>a<b?-1:a>b?1:0);
+ return digest(JSON.stringify([base.trimEnd(),pairs]));
+}
+export function sameDirectory(index,tree){
+ try{
+  return !!tree && valid(index.org_directory_sha256) &&
+   directoryDigest(tree,index.departments)===index.org_directory_sha256;
+ }catch{return false}
+}
 export function lookup(tree,cwd=process.cwd()){
  const key=folder(cwd);
  if(!key)return {status:'id-unavailable'};
