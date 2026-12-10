@@ -95,5 +95,13 @@
       "kuranoe-templates"
     ],
     "details": "現行・新設全担当。確定記録後は旧受信箱を参照専用とし、tools/WORK-LEDGER.mdに従う。アプリの更新は不要。"
+  },
+  {
+    "id": "board-handover-2026-12-10",
+    "title": "スレ交代時のURL取得と設定",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "details": "取締役会が4時間ごとに自部署台帳を点検しURLを取得、確認後に組織図を更新。開発統括は既存台帳の継承と索引の一致を確認。アプリ変更不要。"
   }
 ]
