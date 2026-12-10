@@ -294,3 +294,15 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   console.log(JSON.stringify({missing:r.missing,ready:!!r.index,DEV049:r.index?probeReport(r.index).alerts.filter(x=>x.current===a):[]}));
  }else throw Error('read | audit | lookup | probe | stage | finish');
 }
+
+// No DB targets. Bind an interrupted directory publication to both fixed
+// files, the original index, and the exact old and intended new tree.
+export function directoryReservation(index,pins,version,owner,old,target,next,handover=null){
+ const find=registry(index),url=find(owner).url;
+ assert(!index.operation&&['取締役会','開発統括'].includes(owner));
+ assert(Number.isSafeInteger(version)&&version>=0&&Number.isSafeInteger(target)&&target>Number(index.org_version));
+ assert(hash(old)===index.org_sha256&&pins.idx&&pins.org&&pins.idx!==pins.org);
+ const plan={owner,url,action:'syncDirectory',changes:[],indexVersion:version,
+  idx:pins.idx,org:pins.org,source:hash(JSON.stringify(index)),old,target,after:hash(next),handover};
+ return {...plan,id:hash(JSON.stringify(plan))};
+}

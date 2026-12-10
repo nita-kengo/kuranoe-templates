@@ -23,7 +23,8 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
  };
  const latest=async s=>{
   const required=[s.reservation||s.base,s.tree,s.remote];
-  if(s.handover&&['tree','reserve'].includes(s.phase))required.push(s.handover.evidence);
+  if(s.intent.action==='syncDirectory')required.push(...s.proofs);
+  else if(s.handover&&['tree','reserve'].includes(s.phase))required.push(s.handover.evidence);
   if(s.phase==='reserve'&&s.repair)required.push(s.repair.actual);
   if(s.phase==='ledger'&&s.slot>0)required.push(s.versions[s.who]);
   if(['finish','cancel'].includes(s.phase))required.push(...Object.values(s.versions));
@@ -92,6 +93,42 @@ finally:
    }
    const done=await save({...plan,phase:'finish',remote:plan.reservation});
    return {status:'verified',attempt,operation:staged.id,done,versions:plan.versions,root:plan.root};
+  }
+  return {status:'busy',attempt:6};
+ };
+ // A directory reservation never participates in a mail or DB write.
+ // All steps are re-derived from the observed state, including after a crash.
+ save.syncDirectory=async input=>{
+  const {who,url,ownerId,pins,publish=false,handover}=JSON.parse(JSON.stringify(input));
+  const assess=s=>shell(node+quote(codeDir+'/save-check.mjs')+" --directory <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
+  await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
+  for(let attempt=1;attempt<=6;attempt++){
+   if(attempt>1)await sleep(Math.min(16000,2000*2**(attempt-2))+Math.floor(Math.random()*1000));
+   let base=await read(pins.idx),tree=await read(pins.org),operation;
+   for(let step=0;step<3;step++){
+    const s={who,url,ownerId,pins,publish,handover,base,tree};
+    let result=await assess(s);
+    if(result.status==='busy'){await log({status:'busy',attempt});break}
+    if(result.status!=='evidence')return {...result,attempt};
+    s.proofs=[];
+    for(const id of result.required)s.proofs.push(await read(id));
+    const changed=await read(pins.idx);
+    if(changed.version!==base.version){
+     if(operation)return {status:'reconcile',attempt,operation};
+     break;
+    }
+    result=await assess(s);
+    if(result.status!=='ready'||operation&&operation!==result.id)throw Error('directory changed');
+    const phase=result.phase,intent={action:'syncDirectory',id:result.id};
+    const remote=phase==='publishDirectory'?tree:base;
+    let saved;
+    try{saved=await save({...s,intent,phase,remote})}
+    catch(e){if(e.code==='INDEX_ADVANCED'&&!e.unconfirmed&&!operation)break;throw e}
+    operation=result.id;
+    if(phase==='confirmDirectory')return {status:'verified',attempt,operation,done:saved,tree};
+    if(phase==='reserve')base=saved;
+    else tree=saved;
+   }
   }
   return {status:'busy',attempt:6};
  };

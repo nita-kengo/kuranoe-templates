@@ -141,3 +141,115 @@ test('共通変更一覧を読み取れ、変更IDが重複しない',()=>{
  assert.ok(changes.some(x=>x.id==='dev033-pending-roster-2026-12-11'));
  assert.equal(new Set(changes.map(x=>x.id)).size,changes.length);
 });
+
+import {directoryStep,preflight} from './save-check.mjs';
+function auto(t,name=app,to=url(4)){
+ const {ix,spec,evidence,change,original}=setup(t,name,to);
+ const {base,tree,pins}=spec;
+ const plan=(who=board,handover)=>({
+  base:{...base,sha256:hash(read(base.path))},tree:{...tree,sha256:hash(read(tree.path))},
+  pins,who,ownerId:who,url:who===board?url(2):url(1),publish:who===board,handover
+ });
+ const run=(who,handover)=>{
+  const s=plan(who,handover);
+  const a=directoryStep(s);
+  if(a.status!=='evidence')return a.status;
+  s.proofs=a.required.map(evidence);
+  const {phase,id}=directoryStep(s);
+  const remote=phase==='publishDirectory'?tree:base;
+  const result=prepare({...s,phase,intent:{id,action:'syncDirectory'},remote});
+  assert.equal(result.request.expected_current_version,remote.version);
+  assert.equal(result.request.library_file_id,remote.id);
+  writeFileSync(remote.path,read(result.request.file));remote.version++;
+  return phase;
+ };
+ const put=i=>writeFileSync(base.path,JSON.stringify(i));
+ const extra={event:'third',at:'today',source:'direct',workspace:'c'.repeat(64),url:url(2),registered:url(2),owner:board};
+ const newer={...ix,urlIdPairs:[...ix.urlIdPairs,extra]};
+ return {run,plan,ix,put,newer,original,tree,base,h:{change,notice:'DEV-033/7'},get:()=>JSON.parse(read(base.path))};
+}
+test('独立点検で既に公開された追記だけを同期し、再実行は書込みなし',t=>{
+ const {run,put,newer,tree,original,get,base}=auto(t);
+ put(newer);writeFileSync(tree.path,render(original,newer));tree.version++;
+ assert.equal(run(lead),'reserve');
+ assert.equal(run(lead),'confirmDirectory');
+ const after=get();
+ assert.deepEqual(after,{...newer,org_version:'9',org_sha256:hash(read(tree.path))});
+ assert.equal(run(lead),'current');assert.equal(run(board),'current');assert.equal(base.version,11);
+});
+test('公開直前・直後の中断から別担当が照合し、二重更新しない',t=>{
+ const {run,put,newer,tree,get,plan}=auto(t);
+ put(newer);
+ assert.equal(run(board),'reserve');
+ assert.equal(run(lead),'awaiting-board');
+ assert.equal(preflight(plan(lead)).status,'busy');
+ assert.equal(run(board),'publishDirectory');
+ assert.equal(run(lead),'confirmDirectory');
+ assert.equal(tree.version,9);assert.equal(get().operation,undefined);
+ assert.equal(run(board),'current');
+});
+for(const target of [url(4),null])test('確認済の交代を予約し旧履歴を保持 '+(target?'確定':'確認中'),t=>{
+ const {run,h,get,tree,ix,original}=auto(t,lead,target);
+ assert.throws(()=>run(board,{...h,notice:'DEV-033/8'}));
+ assert.throws(()=>run(lead,h));
+ assert.equal(run(board,h),'reserve');
+ assert.equal(run(board),'publishDirectory');
+ assert.equal(run(lead),'confirmDirectory');
+ const p=handoverPlan(ix,original,h.change);
+ assert.equal(read(tree.path),p.tree);assert.deepEqual(get(),p.index);
+});
+test('履歴削除、初回記録の置換、名簿の混入、版の逆行を拒否',t=>{
+ const {run,tree,put,newer,original}=auto(t);
+ put(newer);tree.version++;
+ const next=render(original,newer);
+ for(const bad of [next.replace('a'.repeat(64),'e'.repeat(64)),next.replace('"t"','"y"'),next.replace(url(1),url(8)),next.replace('today','different')]){
+  writeFileSync(tree.path,bad);assert.throws(()=>run(lead));
+ }
+ tree.version=7;writeFileSync(tree.path,original);assert.throws(()=>run(lead));
+});
+test('予約・指定台帳・担当・更新版のすり替えを拒否',t=>{
+ const {run,get,put,plan,newer,base}=auto(t);
+ put(newer);
+ assert.throws(()=>directoryStep({...plan(),ownerId:lead}));
+ assert.throws(()=>directoryStep({...plan(lead),publish:true}));
+ assert.throws(()=>directoryStep({...plan(),who:app}));
+ assert.equal(run(board),'reserve');
+ const saved=get();
+ put({...saved,letters:17});assert.throws(()=>run(board));
+ put({...saved,operation:{...saved.operation,after:'0'.repeat(64)}});assert.throws(()=>run(board));
+ put(saved);base.version++;assert.throws(()=>run(board));
+});
+
+import connect from './ledger-host.cjs';
+import writer from './ledger-writer.cjs';
+import {execSync} from 'node:child_process';
+test('共通入口で取締役会の保存を中断し、統括の次回点検で索引のみを確定',async t=>{
+ const {spec,evidence,ix,path}=setup(t);
+ const {base,tree,pins}=spec;
+ const rows=[base,tree,evidence(board),evidence(lead)],writes=[];
+ const get=id=>rows.find(r=>r.id===id);
+ ix.urlIdPairs.push({owner:board,workspace:'c'.repeat(64),registered:url(2),url:url(2),source:'direct',event:'third',at:'t'});
+ writeFileSync(base.path,JSON.stringify(ix));
+ const api={
+  exec_command:async({cmd})=>({exit_code:0,output:execSync(cmd,{encoding:'utf8'})}),
+  mcp__codex_apps__library_search:async()=>({structuredContent:{results:rows.map(r=>({library_file_id:r.id,version_id:String(r.version),name:r.path.split('/').pop()}))}}),
+  mcp__codex_apps__library_replace_library_file:async r=>{
+   const row=get(r.library_file_id);
+   assert.equal(row.version,r.expected_current_version);
+   writes.push(row.id);row.path=r.file;row.version++;
+   if(row===tree)throw Error('response lost');
+   return {structuredContent:{library_file_id:row.id,current_version_number:row.version}};
+  }
+ };
+ const readFile=async id=>({workspace_path:get(id).path,current_version_number:get(id).version,library_file_id:id,status:'succeeded',local_metadata_applied:true});
+ const host=connect(api,readFile,writer,import.meta.dirname,path('log'));
+ await assert.rejects(host.syncDirectory({pins,who:board,url:url(2),ownerId:board,publish:true}),e=>e.unconfirmed);
+ assert.deepEqual(writes,['index','tree']);
+ const start=()=>host.syncDirectory({pins,who:lead,url:url(1),ownerId:lead});
+ assert.equal((await start()).status,'verified');
+ assert.equal((await start()).status,'current');
+ assert.deepEqual(writes,['index','tree','index']);
+ const final=JSON.parse(read(base.path));
+ assert.equal(final.operation,undefined);assert.equal(final.org_sha256,hash(read(tree.path)));
+ assert.deepEqual(final.departments,ix.departments);
+});

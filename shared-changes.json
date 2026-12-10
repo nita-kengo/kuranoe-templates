@@ -175,5 +175,13 @@
       "kuranoe-templates"
     ],
     "details": "通常更新は実行環境を検査してrunWhenFreeから開始。未確定結果は再送しない。独立した障害通知は照合のみ。Node 22.12、22系、24系で tools/*.test.mjs を実行。アプリ配布と設定欄の変更は不要。"
+  },
+  {
+    "id": "dev049-directory-sync-2026-12-11",
+    "title": "DEV-049 組織図公開と索引の自動同期",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "details": "取締役会の更新と開発統括の独立点検は save.syncDirectory を使用。追記と事前通知済みの同一部署交代に限定。中断後の再照合を tools/handover.test.mjs で検証。アプリの再配布は不要。"
   }
 ]

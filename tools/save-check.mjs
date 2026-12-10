@@ -6,7 +6,7 @@ import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,mkdirSync,rmSync,exi
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {hash,filename,inspect,bind} from './work-ledger.mjs';
-import {reconcile,summary,stage} from './direct-ledger.mjs';
+import {reconcile,summary,stage,directoryReservation} from './direct-ledger.mjs';
 import {sameDirectory,render,split} from './workspace.mjs';
 import {syncAppendix,handoverPlan} from './ledger-overview.mjs';
 const names={idx:'Kuranoe-Work-Index.json',org:'Kuranoe-Organization-Tree.md'};
@@ -114,6 +114,11 @@ function checkHandover(s,ix,treeText){
  const d=ix.departments.find(x=>x.name===owner),r=h.evidence;
  live(r,d.library_file_id,d.version,d.file,d.sha256);
  db(r.path,owner,d.sha256);
+ verifyLetters(owner,h,proposal);
+ return proposal;
+}
+function verifyLetters(owner,h,proposal){
+ const r=h.evidence,board=owner==='取締役会';
  const cx=new DatabaseSync(r.path,{readOnly:true});
  try{
   cx.exec('PRAGMA trusted_schema=OFF;PRAGMA query_only=ON');
@@ -130,8 +135,81 @@ function checkHandover(s,ix,treeText){
   const lines=letter(h.notice,'取締役会','開発統括').split('\n').filter(x=>x.startsWith('交代照合　'));
   need(lines.length===1&&lines[0]===proposal.notice,'board notice mismatch');
  }finally{cx.close()}
- return proposal;
 }
+// Only recognize a published appendix when a byte-exact predecessor and
+// the new content can both be reproduced from confirmed observations.
+function previousAppendix(ix,text){
+ const {rows}=split(text),marker='~~~jsonl\n',start=text.lastIndexOf(marker);
+ need(start>=0,'unknown appendix');
+ const prefix=text.slice(0,start+marker.length);
+ for(let n=rows.length;n>=0;n--){
+  const old=prefix+rows.slice(0,n).map(r=>JSON.stringify(r)).join('\n')+'\n~~~\n';
+  if(hash(old)===ix.org_sha256)return old;
+ }
+ throw Error('no verified predecessor');
+}
+export function directoryStep(s,write=false){
+ const {base,tree,pins,who,url,ownerId,publish=false}=s,board='取締役会',lead='開発統括';
+ need([board,lead].includes(who)&&(!publish||who===board),'directory role');
+ live(base,pins.idx,base.version,names.idx,base.sha256);
+ live(tree,pins.org,tree.version,names.org,tree.sha256);
+ const raw=json(base.path),{operation:op,...ix}=raw,text=readFileSync(tree.path,'utf8');
+ const row=name=>ix.departments.find(d=>d.name===name);
+ need(row(who)?.library_file_id===ownerId&&ownerId&&row(who).url===url,'operator binding');
+ if(op&&op.action!=='syncDirectory'){
+  operation(ix,op,op.owner,op.url,{action:op.action,id:op.id});
+  need(row(op.owner)?.url===op.url,'unknown reservation');
+  return {status:op.owner===who?'reconcile':'busy'};
+ }
+ const v=Number(ix.org_version),before=tree.version===v;
+ need(tree.version>=v&&hash(text)===tree.sha256&&(!before||hash(text)===ix.org_sha256),'tree version or hash');
+ const old=op?op.old:before?text:previousAppendix(ix,text);
+ registry(ix,who,url,pins,old);
+ need(hash(old)===ix.org_sha256,'unknown baseline');
+ const h=op?op.handover:s.handover??null;
+ if(!op&&h)need(publish&&before,'synchronize baseline first');
+ if(!op&&before&&!publish)return {status:'current',version:v};
+ const target=op?op.target:before?v+1:tree.version;
+ let next,expected;
+ if(h){
+  need((op?.owner??who)===board&&target===v+1,'unauthorized change');
+  const {name,from,to,key,date}=h.change;
+  assert.deepEqual(h,{change:{name,from,to,key,date},notice:h.notice},'unexpected change fields');
+  const proposal=handoverPlan(ix,old,h.change);
+  next=proposal.tree;expected=proposal.index;
+ }else{
+  next=render(old,ix);
+  if(!op&&before&&next===old)return {status:'current',version:v};
+  need(next!==old,'empty publication');
+  expected=syncAppendix(ix,old,next,target,hash(next),lead);
+ }
+ need(before?target===v+1:tree.version===target&&text===next,'unrecognized directory change');
+ const reservation=directoryReservation(ix,pins,op?base.version-1:base.version,op?.owner??who,old,target,next,h);
+ if(op)assert.deepEqual(op,reservation,'foreign or modified reservation');
+ if(op&&before&&who!==board)return {status:'awaiting-board'};
+ const actors=h?[board,lead]:[...new Set([who,reservation.owner])];
+ const required=actors.map(name=>row(name).library_file_id);
+ if(!s.proofs)return {status:'evidence',required};
+ need(s.proofs.length===actors.length,'missing proof');
+ for(const [i,name] of actors.entries()){
+  const d=row(name),r=s.proofs[i];
+  live(r,d.library_file_id,d.version,d.file,d.sha256);
+  db(r.path,name,d.sha256);
+  if(h)verifyLetters(name,{...h,evidence:r},handoverPlan(ix,old,h.change));
+ }
+ const phase=!op?'reserve':before?'publishDirectory':'confirmDirectory';
+ if(!write)return {status:'ready',phase,id:reservation.id,version:target};
+ need(s.phase===phase&&s.intent.id===reservation.id&&s.intent.action==='syncDirectory','wrong sync phase');
+ const dest=phase==='publishDirectory'?tree:base;
+ live(s.remote,dest.id,dest.version,basename(dest.path),dest.sha256);
+ const bytes=dest===tree?next:JSON.stringify(!op?{...ix,operation:reservation}:expected)+'\n';
+ const path=join(mkdtempSync(join(dirname(base.path),'verified-')),basename(dest.path));
+ writeFileSync(path,bytes,{mode:0o400,flag:'wx'});
+ need(sha(path)===hash(bytes)&&hash(bytes)!==dest.sha256,'snapshot changed');
+ return {request:{file:path,library_file_id:dest.id,expected_current_version:dest.version},
+  before:dest.sha256,after:hash(bytes),phase,action:s.intent.action};
+}
+
 // Reduce contention without ever reusing staged bytes after a lost race.
 // Only ordinary owner requests. Recovery, tree changes and migrations use
 // their separate verified paths. No input from a delivered envelope.
@@ -140,6 +218,7 @@ export function preflight(s){
  live(base,pins.idx,base.version,names.idx,base.sha256);
  live(tree,pins.org,tree.version,names.org,tree.sha256);
  const ix=json(base.path),text=readFileSync(tree.path,'utf8');
+ if(ix.operation?.action==='syncDirectory')return {status:'busy'};
  registry(ix,who,url,pins,text);
  need(tree.version>=Number(ix.org_version)&&(tree.version!==Number(ix.org_version)||hash(text)===ix.org_sha256),'tree version');
  const own=ix.departments.find(d=>d.name===who);
@@ -175,6 +254,7 @@ export function preflight(s){
 }
 
 export function prepare(s){
+ if(s.intent?.action==='syncDirectory')return directoryStep(s,true);
  const {root,who,url,pins,phase,intent,base,tree,remote,slot=0,versions,repair}=s;
  const treeText=readFileSync(tree.path,'utf8'),source=join(root,names.idx);
  live(tree,pins.org,tree.version,names.org,sha(join(root,names.org)));
@@ -265,7 +345,7 @@ export function prepare(s){
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  try{
-  const run=process.argv[2]==='--preflight'?preflight:prepare;
+  const run=process.argv[2]==='--directory'?directoryStep:process.argv[2]==='--preflight'?preflight:prepare;
   console.log(JSON.stringify(run(JSON.parse(readFileSync(0,'utf8')))));
  }
  catch(e){console.error(e.code||e.message.split('\n')[0]);process.exitCode=1}
