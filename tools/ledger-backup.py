@@ -1,0 +1,142 @@
+"""Offline backup and isolated restore. Python 3.10+, Node 24. Never write live DBs."""
+import hashlib, json, sqlite3, subprocess, sys, tempfile, zipfile
+from pathlib import Path
+from contextlib import closing
+from datetime import datetime, timezone, timedelta
+
+INDEX='Kuranoe-Work-Index.json'
+PAGE=4096
+DIRECT=Path(__file__).resolve().with_name('direct-ledger.mjs')
+TABLES=('identity','journal','mail','route','receipts','edges','checkpoints')
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+def rows(idx):
+    return {r['name']:r for r in idx['departments']}
+
+def inspect(root):
+    idx=json.loads((root/INDEX).read_bytes())
+    require(idx['mode']=='direct' and idx['cutover']['at'] and 'operation' not in idx,'uncommitted index')
+    for d in rows(idx).values():
+        require(d['file']=='Kuranoe-Work-'+digest(d['name'].encode())[:16]+'.sqlite','unexpected ledger path')
+        require(digest((root/d['file']).read_bytes())==d['sha256'],'checksum '+d['name'])
+    check=json.loads(subprocess.check_output(['node','--disable-warning=ExperimentalWarning',DIRECT,'audit',root/INDEX,root]))
+    for k,v in check.items():
+        if k!='recorded':
+            require(idx.get(k)==v,'index mismatch '+k)
+    return idx
+
+def guard(old,new):
+    before,after=inspect(old),inspect(new)
+    require(before['project']==after['project'] and before['cutover']==after['cutover'],'different archive')
+    for name,r in rows(before).items():
+        s=rows(after).get(name)
+        require(s and r['library_file_id']==s['library_file_id'] and s['version']>=r['version'],'missing or reverted '+name)
+        if r['sha256']==s['sha256']:
+            continue
+        require(s['version']>r['version'],'same version with different bytes')
+        with closing(sqlite3.connect((old/r['file']).resolve().as_uri()+'?mode=ro',uri=True)) as db:
+            db.execute('PRAGMA trusted_schema=OFF')
+            db.execute('ATTACH DATABASE ? AS candidate',((new/s['file']).resolve().as_uri()+'?mode=ro',))
+            db.execute('PRAGMA query_only=ON')
+            for table in TABLES:
+                q=f'SELECT * FROM main.{table} EXCEPT SELECT * FROM candidate.{table} LIMIT 1'
+                require(db.execute(q).fetchone() is None,'loss/change in '+name+' '+table)
+            require(not db.execute('SELECT job FROM main.jobs EXCEPT SELECT job FROM candidate.jobs LIMIT 1').fetchone(),'job lost')
+            for job, in db.execute('SELECT job FROM (SELECT * FROM main.jobs EXCEPT SELECT * FROM candidate.jobs)'):
+                require(db.execute('SELECT event FROM candidate.journal WHERE job=? EXCEPT SELECT event FROM main.journal WHERE job=? LIMIT 1',(job,job)).fetchone(),'unlogged job change '+job)
+    return after
+
+def restore(archive,out,base=None):
+    require(not out.exists(),'restore target must not exist')
+    with zipfile.ZipFile(archive) as z:
+        require(len(z.namelist())==len(set(z.namelist())) and z.testzip() is None,'bad zip')
+        meta=json.loads(z.read('manifest.json'))
+        idx=z.read(INDEX)
+        require(digest(idx)==meta['indexHash'],'index hash mismatch')
+        if meta['kind']=='delta':
+            require(base and digest((base/INDEX).read_bytes())==meta['baseHash'],'wrong full backup')
+            parents=rows(inspect(base))
+        else:
+            require(meta['kind'] in ('full','monthly'),'unknown backup type')
+            parents={}
+        out.mkdir(parents=True)
+        for name,r in rows(json.loads(idx)).items():
+            f=r['file']
+            require(f=='Kuranoe-Work-'+digest(name.encode())[:16]+'.sqlite','unexpected name')
+            if name not in parents:
+                data=z.read(f)
+            else:
+                data=bytearray((base/f).read_bytes())
+                if parents[name]['sha256']!=r['sha256']:
+                    delta=z.read(f+'.pages')
+                    length=int.from_bytes(delta[:8],'big')
+                    require(0<length<=256*1024*1024 and length%PAGE==0 and (len(delta)-8)%(PAGE+4)==0,'invalid delta')
+                    data=data[:length];data.extend(bytes(length-len(data)))
+                    last=-1
+                    for pos in range(8,len(delta),PAGE+4):
+                        start=int.from_bytes(delta[pos:pos+4],'big')
+                        require(last<start<length and start%PAGE==0,'invalid page')
+                        last=start
+                        data[start:start+PAGE]=delta[pos+4:pos+4+PAGE]
+            require(digest(data)==r['sha256'],'restore mismatch '+name)
+            (out/f).write_bytes(data)
+        (out/INDEX).write_bytes(idx)
+        inspect(out)
+        (out/'manifest.json').write_bytes(z.read('manifest.json'))
+        return meta
+
+def save(kind,current,previous,base,version,target):
+    require(kind in ('delta','full','monthly') and not target.exists(),'invalid target')
+    require(previous.resolve()!=current.resolve(),'independent previous generation required')
+    idx=guard(previous,current)
+    require(version>=json.loads((previous/'manifest.json').read_bytes())['indexVersion'],'index version went backwards')
+    parents=rows(inspect(base)) if kind=='delta' else {}
+    if parents:
+        require(json.loads((base/'manifest.json').read_bytes()).get('kind','full') in ('full','monthly'),'need a full base')
+        guard(base,current)
+    raw=(current/INDEX).read_bytes()
+    meta=dict(kind=kind,created=datetime.now(timezone(timedelta(hours=9))).isoformat(),indexVersion=version,
+              indexHash=digest(raw),previousHash=digest((previous/INDEX).read_bytes()),
+              baseHash=digest((base/INDEX).read_bytes()) if parents else None,departments=len(rows(idx)),
+              as_of=idx['recorded'],source=idx['source'],counts={k:idx[k] for k in ('letters','deliveries','received','pending')})
+    with tempfile.TemporaryDirectory() as tmp:
+        draft=Path(tmp)/'draft.zip'
+        with zipfile.ZipFile(draft,'x',zipfile.ZIP_DEFLATED,compresslevel=9) as z:
+            z.writestr(INDEX,raw)
+            z.writestr('manifest.json',json.dumps(meta,ensure_ascii=False,indent=2))
+            for name,r in rows(idx).items():
+                f=r['file']
+                if name not in parents:
+                    z.write(current/f,f)
+                elif r['sha256']!=parents[name]['sha256']:
+                    old,new=(base/f).read_bytes(),(current/f).read_bytes()
+                    parts=[len(new).to_bytes(8,'big')]
+                    for i in range(0,len(new),PAGE):
+                        if old[i:i+PAGE]!=new[i:i+PAGE]:
+                            parts.extend([i.to_bytes(4,'big'),new[i:i+PAGE]])
+                    z.writestr(f+'.pages',b''.join(parts))
+        restored=Path(tmp)/'verified'
+        restore(draft,restored,base)
+        for f in [INDEX]+[r['file'] for r in rows(idx).values()]:
+            require((current/f).read_bytes()==(restored/f).read_bytes(),'input changed '+f)
+        data=draft.read_bytes()
+        with target.open('xb') as out:
+            out.write(data)
+        return dict(meta,sha256=digest(data),bytes=len(data))
+
+if __name__=='__main__':
+    cmd,*args=sys.argv[1:]
+    if cmd=='save':
+        kind,current,previous,base,version,target=args
+        result=save(kind,Path(current),Path(previous),Path(base),int(version),Path(target))
+    elif cmd=='restore':
+        result=restore(*map(Path,args))
+    else:
+        sys.exit('save full|monthly|delta CURRENT PREVIOUS FULL_BASE VERSION ZIP  /  restore ZIP NEW_DIR [FULL_BASE]')
+    print(json.dumps(result,ensure_ascii=False))

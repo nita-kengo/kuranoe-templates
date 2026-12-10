@@ -97,6 +97,16 @@ export function inspect(path,owner,month){
 }
 // Bind operator once. Sender can append only the sender's exact envelope to the receiving copy.
 // Cross-file and cross-host retries use the immutable outbox as the replay point.
+function accept(db,owner,key,summary,expectedDigest,now){
+ const msg=one(db,'SELECT * FROM mail JOIN route USING(key) WHERE key=? AND recipient=? AND direction=?',key,owner,'in');
+ assert(msg&&msg.digest===expectedDigest&&hash(msg.original)===expectedDigest,'wrong owner or stale letter');
+ if(one(db,'SELECT key FROM receipts WHERE key=? AND recipient=?',key,owner))return false;
+ const id='ack:'+key;
+ job(db,msg.job,owner);note(db,id,msg.job,'受領',summary,'owner',now);
+ run(db,'INSERT INTO receipts VALUES(?,?,?,?)',key,owner,id,now.slice(0,7));
+ assert(one(db,'SELECT receipt FROM history WHERE key=?',key).receipt===summary);
+ return true;
+}
 export function bind(owner,path) {
  const me=(f,ro=false)=>{const db=open(path,owner,false,ro);try{return ro?f(db):tx(db,()=>f(db))}finally{db.close()}};
  return Object.freeze({
@@ -115,15 +125,21 @@ export function bind(owner,path) {
   },
   receive(key,summary,expectedDigest){
    assert(owner!=='ThreadDeck'&&summary?.trim()&&expectedDigest);
+   return me(db=>accept(db,owner,key,summary,expectedDigest,stamp()));
+  },
+  receiveMany(items){
+   assert(owner!=='ThreadDeck'&&Array.isArray(items)&&items.length>0);
    return me(db=>{
-    const msg=one(db,'SELECT * FROM mail JOIN route USING(key) WHERE key=? AND recipient=? AND direction=?',key,owner,'in');
-    assert(msg&&msg.digest===expectedDigest,'wrong owner or stale letter');
-    if(one(db,'SELECT key FROM receipts WHERE key=? AND recipient=?',key,owner))return false;
-    const now=stamp(),id='ack:'+key;
-    job(db,msg.job,owner);note(db,id,msg.job,'受領',summary,'owner',now);
-    run(db,'INSERT INTO receipts VALUES(?,?,?,?)',key,owner,id,now.slice(0,7));
-    assert(one(db,'SELECT receipt FROM history WHERE key=?',key).receipt===summary);return true;
-   })
+    const pending=rows(db,'SELECT key FROM inbox ORDER BY (SELECT m.rowid FROM mail m WHERE m.key=inbox.key) LIMIT ?',items.length);
+    assert.deepEqual(items.map(x=>x.key),pending.map(x=>x.key),'stale or unordered batch');
+    const now=stamp();
+    for(const x of items){
+     assert.deepEqual(Object.keys(x).sort(),['digest','key','summary']);
+     assert(typeof x.summary==='string'&&x.summary.trim());
+     assert(accept(db,owner,x.key,x.summary,x.digest,now),'already received');
+    }
+    return items.map(x=>x.key);
+   });
   },
   send({caseId,number,to,subject,body,parents=[]}){
    assert(Object.hasOwn(aliases,owner)&&owner!=='ThreadDeck'&&/^[A-Z][A-Z0-9-]*-\d+$/.test(caseId)&&Number.isSafeInteger(number)&&number>0);

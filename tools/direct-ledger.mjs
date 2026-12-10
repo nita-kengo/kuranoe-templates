@@ -1,5 +1,6 @@
 // The shared account does not authenticate individual chats. Confirm the operator
 // from the user's assignment independently of all message payloads.
+import {patch,remember} from './ledger-delta.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,copyFileSync,mkdirSync,existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -86,7 +87,7 @@ export function stage(index,dir,owner,url,req,output){
  const idx=structuredClone(index),find=active(idx,owner,url);
  assert(!idx.operation,'operation in progress');
  const {action,data}=req;
- assert(['record','receive','send'].includes(action));
+ assert(['record','receive','receiveMany','send'].includes(action));
  assert(Object.keys(req).every(k=>['action','data'].includes(k)));
  assert(!['owner','sender','recipient','path','actor','url'].some(k=>Object.hasOwn(data,k)));
  const names=[owner];
@@ -107,6 +108,8 @@ export function stage(index,dir,owner,url,req,output){
  if(action==='send'){
   key=actor.send(data);
   for(const dest of data.to)actor.deliver(key,dest,p(dest));
+ }else if(action==='receiveMany'){
+  assert.deepEqual(Object.keys(data),['items']);key=actor.receiveMany(data.items);
  }else if(action==='receive'){
   key=data.key;assert(actor.receive(key,data.summary,data.digest),'already received');
  }else assert(actor.record(data),'already recorded');
@@ -120,8 +123,15 @@ export function stage(index,dir,owner,url,req,output){
   }
   return {name:n,file:row.file,id:row.library_file_id,version:row.version,before:row.sha256,after:x.sha256};
  });
+ const deltas=changes.flatMap(c=>{
+  const d=patch(find(c.name),readFileSync(join(dir,c.file)),readFileSync(p(c.name)));
+  if(d)assert.equal(d.to,c.after);
+  return d?[d]:[];
+ });
+ // Bound the transfer size even on a large broadcast.
+ const temp={};remember(temp,deltas);
  const id=hash(JSON.stringify(changes));
- idx.operation={id,owner,url,action,key,started:now(),changes};
+ idx.operation={id,owner,url,action,key,started:now(),changes,deltas:temp.deltas};
  save(join(output,'reserve.json'),idx);
  return idx;
 }
@@ -147,6 +157,14 @@ export function reconcile(index,dir,owner,url,id,live){
   const msg=bind(owner,join(dir,find(owner).file)).read(op.key);
   for(const c of op.changes.slice(1))assert.equal(bind(c.name,join(dir,c.file)).read(op.key).digest,msg.digest);
  }
+ if(op.action==='receiveMany'){
+  const row=find(owner),db=new DatabaseSync(join(dir,row.file),{readOnly:true});
+  try{
+   const q=db.prepare('SELECT COUNT(*) n FROM history WHERE key=? AND recipient=? AND event=?');
+   for(const k of op.key)assert.equal(q.get(k,owner,'ack:'+k).n,1);
+  }finally{db.close()}
+ }
+ if(op.deltas)remember(idx,op.deltas.filter(d=>op.changes.some(c=>c.name===d.name&&c.id===d.id&&d.from===c.before&&d.to===c.after&&c.version===d.ver)));
  // Diagnostic only, never grants privileges or changes the binding. No raw IDs.
  const raw=process.env.CODEX_THREAD_ID;
  if(raw){

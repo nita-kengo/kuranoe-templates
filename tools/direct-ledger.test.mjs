@@ -57,3 +57,44 @@ test('保存版の衝突・控えより先の着信・異なるファイルIDは
  commit(b);assert.throws(()=>check(r,a),/outbox/);
  commit(a);live[a].version++;assert.throws(()=>check(r,a),/unexpected/);
 });
+import {cached} from './ledger-delta.mjs';
+import {inspect} from './work-ledger.mjs';
+test('一括受領14件、順序・競合・ロールバック・再開、差分復元と読取専用',t=>{
+ const {dir,idx,prepare,check,commit,path,live}=setup(t);
+ let ix=idx;
+ for(let number=1;number<=14;number++){
+  const s=prepare(ix,a,{action:'send',data:{...msg.data,number,to:[b]}});
+  commit(a);commit(b);ix=check(s,a).index;
+ }
+ const old=readFileSync(path(b)),act=bind(b,path(b));
+ const items=read(ix,dir,b,'c/'+b).pending.map(({key},i)=>({key,digest:act.read(key).digest,summary:'内容'+i}));
+ const ack=items=>({action:'receiveMany',data:{items}});
+ const bad=structuredClone(items);bad[13].digest='bad';
+ assert.throws(()=>act.receiveMany(bad),/stale letter/);
+ assert.deepEqual(readFileSync(path(b)),old);
+ assert.throws(()=>prepare(ix,b,ack(items.toReversed())),/unordered/);
+ assert.throws(()=>prepare(ix,b,ack([items[0],items[0]])),/unordered/);
+ assert.throws(()=>prepare(ix,b,ack([])));
+ assert.throws(()=>prepare(ix,b,ack([{...items[0],owner:a}])));
+ const reserved=prepare(ix,b,ack(items));
+ assert.throws(()=>prepare(reserved,b,ack(items)),/progress/);
+ assert.deepEqual(check(reserved,b).missing,[b]);
+ commit(b);const n=check(reserved,b).index;
+ assert.equal(n.pending,0);assert.equal(n.received,14);
+ assert.equal(check(reserved,b).index.received,14);
+ assert.throws(()=>prepare(n,b,ack(items)),/unordered/);
+ const month=new Date(Date.now()+32400000).toISOString().slice(0,7);
+ const h=inspect(path(b),b,month).history;
+ assert.deepEqual(h.map(r=>r.receipt),items.map(r=>r.summary));
+ const use=(x,cache)=>cached(x,b,'c/'+b,cache,live[b]);
+ const delta=use(n,old);
+ assert.equal(delta.mode,'delta');assert.deepEqual(delta.bytes,readFileSync(path(b)));
+ assert.equal(use(n,delta.bytes).mode,'hit');
+ assert.equal(use(n,null).mode,'full');
+ const broken=structuredClone(n);broken.deltas.at(-1).data='broken';
+ assert.equal(use(broken,old).mode,'full');
+ assert.throws(()=>use(reserved,old),/pending/);
+ assert.throws(()=>use(ix,old),/version/);
+ assert.deepEqual(audit(n,dir).departments,n.departments);
+ assert.deepEqual(readFileSync(path(b)),delta.bytes);
+});
