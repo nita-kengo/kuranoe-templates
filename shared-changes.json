@@ -87,5 +87,13 @@
       "kuranoe-templates"
     ],
     "details": "開発業務のみ。DEV-047・048の手順を参照。アプリや専門知識DBの変更は不要。正式切替までは現用受信箱を維持する。"
+  },
+  {
+    "id": "direct-ledger-2026-12-10",
+    "title": "DEV-048 部署別受信欄に直接配信",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "details": "現行・新設全担当。確定記録後は旧受信箱を参照専用とし、tools/WORK-LEDGER.mdに従う。アプリの更新は不要。"
   }
 ]
