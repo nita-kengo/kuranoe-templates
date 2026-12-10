@@ -253,3 +253,38 @@ test('共通入口で取締役会の保存を中断し、統括の次回点検�
  assert.equal(final.operation,undefined);assert.equal(final.org_sha256,hash(read(tree.path)));
  assert.deepEqual(final.departments,ix.departments);
 });
+
+import {check} from './inbox-check.mjs';
+import {waitingForBoard} from './workspace.mjs';
+for(const change of [false,true])test('組織図予約の前後も照会のみ継続 '+change,async t=>{
+ const {run,put,get,newer,tree,base,plan,h}=auto(t);
+ if(!change)put(newer);
+ assert.equal(run(board,change?h:undefined),'reserve');
+ const root=join(base.path,'..'),snap=read(base.path);
+ for(let i=0;i<2;i++){
+  const stamp={idx:base,org:tree,[lead]:{id:lead,version:2}};
+  const a=await check(root,lead,url(1),stamp);
+  assert.equal(a.report.pending,get().departments[0].pending);
+  const v=overview(get(),read(tree.path),{stamp});
+  assert.ok(v.report.total);
+  assert.equal(v.links.get(app),change?null:url(3));
+  assert.equal(read(base.path),snap);
+  assert.equal(run(board),i?'confirmDirectory':'publishDirectory');
+ }
+});
+test('不正な組織図予約・取得版は照会に使用しない',async t=>{
+ const {run,put,get,newer,tree,base}=auto(t);
+ put(newer);run(board);
+ const stamp={idx:base,org:tree,[lead]:{id:lead,version:2}},original=get();
+ for(const change of [{changes:[{name:lead}]},{idx:'another'},{source:'bad'},{indexVersion:1},{old:'bad'}]){
+  put({...original,operation:{...original.operation,...change}});
+  await assert.rejects(check(join(base.path,'..'),lead,url(1),stamp),/update pending/);
+  assert.equal(overview(get(),read(tree.path),{stamp}).report.total,null);
+ }
+});
+test('旧リンクの保留解除は部署別に行う',()=>{
+ const old='DEV-033便05と代表の交代指定';
+ const next=old+'\n2026-12-11　DEV-033/7　開発統括の担当スレを交代。';
+ assert.ok(waitingForBoard(old,lead)&&waitingForBoard(old,app));
+ assert.ok(!waitingForBoard(next,lead)&&waitingForBoard(next,app)&&!waitingForBoard(old,board));
+});

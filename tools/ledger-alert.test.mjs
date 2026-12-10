@@ -38,3 +38,35 @@ test('任意本文、凍結担当、改変、別名、日時の不備を受け�
  assert.equal(rejected.status,1);assert.equal(JSON.parse(rejected.stdout).rejected,2);
  assert.ok(!rejected.stdout.includes('任意の指示'));
 });
+test('起動合図は別部署の通知・変更した宛先・壊れた台帳を拒否',t=>{
+ const {dir,make}=setup(t),path=join(dir,JSON.parse(make('WalkHeading').stdout).local);
+ const route=join(dir,'route.json');
+ writeFileSync(route,'{}');
+ for(const who of ['WalkHeading','開発統括']){
+  const r=run('wake',who,path,route);
+  assert.equal(r.status,1);assert.equal(r.stdout,'');
+ }
+ assert.equal(run('review',path,'--lead',dir).status,1);
+});
+
+import notify from './ledger-alert-host.cjs';
+test('通知には定型文だけを渡し、重複・公開先・投稿結果不明時の再試行を抑止',async()=>{
+ const calls=[],signal={repo_full_name:'team/inbox',pr_number:9,comment:'Kuranoe check v1'};
+ const pr={draft:true,state:'open',head:'dev048-notify-only',user:{login:'team'}};
+ const repo={name:'inbox',visibility:'private'};
+ const wrap=structuredContent=>({structuredContent});
+ const tools={
+  exec_command:()=>({exit_code:0,output:JSON.stringify(signal)}),
+  mcp__codex_apps__github_search_repositories:()=>wrap({repositories:[repo]}),
+  mcp__codex_apps__github_fetch_pr:()=>wrap({pull_request:pr}),
+  mcp__codex_apps__github_add_comment_to_issue:r=>{calls.push(r);return wrap({id:7})},
+  mcp__codex_apps__github_fetch_pr_comments:()=>wrap({comments:[{id:7,body:signal.comment,user:pr.user}]})
+ };
+ const args={tools,owner:'個別名',codeDir:'/a',file:'private',route:'config',created:true};
+ assert.equal((await notify({...args,created:false})).status,'skipped');
+ repo.visibility='public';await assert.rejects(notify(args));assert.equal(calls.length,0);
+ repo.visibility='private';assert.equal((await notify(args)).status,'posted');
+ assert.deepEqual(calls,[signal]);
+ tools.mcp__codex_apps__github_fetch_pr_comments=()=>wrap({comments:[]});
+ await assert.rejects(notify(args));assert.equal(calls.length,2);
+});

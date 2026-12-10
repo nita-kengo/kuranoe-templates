@@ -71,8 +71,15 @@ export async function check(dir,owner,url,receipts,{latest,next=false}={}){
   stamp[k]={id:v.id,version:v.version,sha256:sum};
   return raw;
  }
- const index=JSON.parse(load('idx',join(dir,names.idx)));
- const tree=load('org',join(dir,names.org)).toString('utf8');
+ const raw=JSON.parse(load('idx',join(dir,names.idx)));
+ const text=load('org',join(dir,names.org)).toString('utf8');
+ let index=raw,tree=text;
+ if(raw.operation?.action==='syncDirectory'){
+  try{
+   const {directoryView}=await import('./ledger-overview.mjs');
+   ({index,tree}=directoryView(raw,text,stamp));
+  }catch{throw Error('update pending')}
+ }
  need(index.mode==='direct'&&index.cutover?.at,'cutover');
  const ds=index.departments,d=ds.find(x=>x.name===owner);
  need(d&&d.url===url&&/^https:\/\/chatgpt\.com\/c\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(url),'conversation');

@@ -38,6 +38,12 @@ export function sameDirectory(index,tree){
    directoryDigest(tree,index.departments)===index.org_directory_sha256;
  }catch{return false}
 }
+// Board-confirmed cutovers retire these two outstanding predecessor links.
+export function waitingForBoard(tree,owner){
+ const key=owner==='開発統括'?'DEV-033/7':owner==='WalkHeading'?'DEV-033/6':null;
+ if(!key||!tree?.includes('DEV-033便05と代表の交代指定'))return false;
+ return !split(tree).base.includes('　'+key+'　'+owner+'の担当スレを交代。');
+}
 export function lookup(tree,cwd=process.cwd()){
  const key=folder(cwd);
  if(!key)return {status:'id-unavailable'};
@@ -46,6 +52,7 @@ export function lookup(tree,cwd=process.cwd()){
  if(!hits.length)return {status:'not-observed'};
  if(hits.length!==1||hits[0][0]==='保留')return {status:'ambiguous'};
  const [state,owner,id,,source,,successor]=hits[0];
+ if(waitingForBoard(tree,successor))return {status:'history-only',owner,successor,current:null};
  const matches=items.filter(x=>x[1]===id);
  if(state==='旧'){
   const next=[...new Set(rows.filter(r=>r[0]==='現行'&&r[6]===successor&&items.filter(x=>x[1]===r[2]).length===1).map(r=>r[2]))];

@@ -1,4 +1,4 @@
-"""Offline backup and isolated restore. Python 3.10+, Node 24. Never write live DBs."""
+"""Offline backup and isolated restore. Python 3.10+, Node 22.12+ (22.x) or 24.x. Never write live DBs."""
 import hashlib, json, sqlite3, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 from contextlib import closing
@@ -7,6 +7,7 @@ from datetime import datetime, timezone, timedelta
 INDEX='Kuranoe-Work-Index.json'
 PAGE=4096
 DIRECT=Path(__file__).resolve().with_name('direct-ledger.mjs')
+NODE=['node','--experimental-sqlite','--disable-warning=ExperimentalWarning']
 TABLES=('identity','journal','mail','route','receipts','edges','checkpoints')
 
 def require(ok, reason):
@@ -25,7 +26,7 @@ def inspect(root):
     for d in rows(idx).values():
         require(d['file']=='Kuranoe-Work-'+digest(d['name'].encode())[:16]+'.sqlite','unexpected ledger path')
         require(digest((root/d['file']).read_bytes())==d['sha256'],'checksum '+d['name'])
-    check=json.loads(subprocess.check_output(['node','--disable-warning=ExperimentalWarning',DIRECT,'audit',root/INDEX,root]))
+    check=json.loads(subprocess.check_output([*NODE,DIRECT,'audit',root/INDEX,root]))
     for k,v in check.items():
         if k!='recorded':
             require(idx.get(k)==v,'index mismatch '+k)
@@ -131,6 +132,8 @@ def save(kind,current,previous,base,version,target):
         return dict(meta,sha256=digest(data),bytes=len(data))
 
 if __name__=='__main__':
+    check=json.loads(subprocess.check_output([*NODE,DIRECT.with_name('ledger-runtime.mjs')]))
+    require(check.get('ok') is True,'runtime probe failed')
     cmd,*args=sys.argv[1:]
     if cmd=='save':
         kind,current,previous,base,version,target=args

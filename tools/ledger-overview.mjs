@@ -3,9 +3,10 @@ import {readFileSync,existsSync,writeFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {filename,hash} from './work-ledger.mjs';
-import {sameDirectory,directoryDigest,split} from './workspace.mjs';
+import assert from 'node:assert/strict';
+import {sameDirectory,directoryDigest,split,render,waitingForBoard} from './workspace.mjs';
 import {aliases} from './thread-inbox.mjs';
-import {summary,deadline,attentionDigest} from './direct-ledger.mjs';
+import {summary,deadline,attentionDigest,directoryReservation} from './direct-ledger.mjs';
 const job=k=>k.split('/')[0],unique=a=>[...new Set(a)];
 const num=n=>Number.isSafeInteger(n)&&n>=0;
 const ok=r=>Array.isArray(r.pendingKeys)&&unique(r.pendingKeys).length===r.pending&&
@@ -131,9 +132,38 @@ function recover(row,dir){
 }
 // Pass live only for departments where actual metadata was requested.
 // A missing value explicitly represented by null is a failed retrieval, never a zero.
-export function overview(index,tree,{now=Date.now(),previous,dir,live={},rebuild=false}={}){
+// Validate a directory-only reservation against acquisition receipts. Never
+// apply its planned roster to a read or let this view authorize a writer.
+export function directoryView(index,tree,stamp){
+ const {operation:op,...ix}=index;
+ if(op?.action!=='syncDirectory')return {index,tree};
+ const {old,target,handover:h}=op,v=Number(ix.org_version);
+ assert(stamp?.idx?.id&&stamp?.org?.id&&sameDirectory(ix,old));
+ assert(Number.isSafeInteger(stamp.idx.version)&&Number.isSafeInteger(stamp.org.version));
+ let next;
+ if(h){
+  const {name,from,to,key,date}=h.change;
+  assert.deepEqual(h,{change:{name,from,to,key,date},notice:h.notice});
+  assert(op.owner==='取締役会'&&target===v+1&&/^DEV-033\/[1-9]\d*$/.test(h.notice));
+  next=handoverPlan(ix,old,h.change).tree;
+ }else{
+  next=render(old,ix);
+  assert(next!==old);
+  syncAppendix(ix,old,next,target,hash(next),'開発統括');
+ }
+ assert(stamp.org.version===v?tree===old&&target===v+1:stamp.org.version===target&&tree===next);
+ assert.deepEqual(op,directoryReservation(ix,{idx:stamp.idx.id,org:stamp.org.id},
+   stamp.idx.version-1,op.owner,old,target,next,h));
+ return {index:ix,tree:old,held:h?.change.name};
+}
+export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},rebuild=false}={}){
  if(index?.mode!=='direct'||!index.cutover?.at||!index.departments?.length||!Number.isFinite(now))
   throw Error('最新の確定索引を確認できません');
+ let held;
+ if(index.operation?.action==='syncDirectory'){
+  try{({index,tree,held}=directoryView(index,tree,stamp))}
+  catch{index={...index,operation:{changes:[]}};tree=''}
+ }
  const ds=index.departments,links=linkMap(index,tree),warnings=[],affected=new Set(),changes=new Set();
  const inFlight=index.operation?.changes;
  const updating=new Set(index.operation&&(!Array.isArray(inFlight)||!inFlight.length||inFlight.some(x=>!ds.some(d=>d.name===x?.name)))
@@ -143,7 +173,7 @@ export function overview(index,tree,{now=Date.now(),previous,dir,live={},rebuild
  for(const d of ds){
   const n=d.name,meta=live[n],busy=updating.has(n);
   const ambiguous=names(n,ds)!==1||ds.filter(x=>x.library_file_id===d.library_file_id).length!==1;
-  const link=!d.handoverPending&&!ambiguous&&links.get(d.url)===n&&[...links.values()].filter(v=>v===n).length===1&&ds.filter(x=>x.url===d.url).length===1?d.url:null;
+  const link=n!==held&&!waitingForBoard(tree,n)&&!d.handoverPending&&!ambiguous&&links.get(d.url)===n&&[...links.values()].filter(v=>v===n).length===1&&ds.filter(x=>x.url===d.url).length===1?d.url:null;
   if(!link)issue(n,'リンク未確認');
   linksByName.set(n,link);
   const mismatch=Object.hasOwn(live,n)&&(!meta||meta.id!==d.library_file_id||meta.version!==d.version||

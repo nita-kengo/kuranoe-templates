@@ -1,5 +1,6 @@
 // The shared account does not authenticate individual chats. Confirm the operator
 // from the user's assignment independently of all message payloads.
+import {waitingForBoard} from './workspace.mjs';
 import {patch,remember} from './ledger-delta.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,copyFileSync,mkdirSync,existsSync} from 'node:fs';
@@ -235,7 +236,9 @@ export function stage(index,dir,owner,url,req,output,actual){
  idx.operation={id,owner,url,action,key,started:now(),changes,deltas:temp.deltas};
  // A successor may keep the same mailbox while awaiting board verification.
  // Do not label its folder with the predecessor's registered conversation.
- const pending=actual==='--handover-pending'||!!find(owner).handoverPending;
+ const roster=join(dir,'Kuranoe-Organization-Tree.md');
+ const pending=actual==='--handover-pending'||!!find(owner).handoverPending||
+   (existsSync(roster)&&waitingForBoard(readFileSync(roster,'utf8'),owner));
  if(actual&&actual!=='--handover-pending')assert(!pending&&canonical(actual)&&canonical(actual)===canonical(url),'conversation mismatch');
  const observed=pending?null:sample(idx.operation,idx,actual);
  if(observed)idx.operation.sample=observed;

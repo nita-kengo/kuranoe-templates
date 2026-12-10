@@ -44,7 +44,7 @@ export async function run(phase,dir,owner,url,input,latest,{changed,now=Date.now
  const tree=readSource(dir,'Kuranoe-Organization-Tree.md',stamp.org.sha256);
  const previous=isState&&prior.org.sha256===stamp.org.sha256?unpack(input.cache):undefined;
  // Recompute deadline bands even on an exact version hit.
- const view=overview(idx,tree,{now,previous});
+ const view=overview(idx,tree,{now,previous,stamp});
  const state={schema:'overview-1',phase,owner,url,stamp,cache:pack(view.cache)};
  state.digest=hash(JSON.stringify(state));
  const {report:r}=view;

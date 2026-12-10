@@ -300,3 +300,39 @@ test('受領側が14便を一括受領し、月別履歴と照合して二重受
  assert.deepEqual(end.lastOperation.key,items.map(m=>m.key));
  await assert.rejects(a.start());assert.deepEqual(a.writes,['index',to,'index']);
 });
+
+test('世代保存の完全版と差分を別々に復元し、予約中は拒否',t=>{
+ const {file,ix,spec}=setup(t);
+ const backup=(...args)=>execFileSync('python3',['-I',join(import.meta.dirname,'ledger-backup.py'),...args],{stdio:'pipe'});
+ const prev=file('prev'),full=file('full'),delta=file('delta');
+ mkdirSync(prev);
+ Object.assign(ix,{project:'test',source:'test',recorded:'2026-12-11'});
+ writeFileSync(file(idx),JSON.stringify(ix));
+ for(const f of [idx,...ix.departments.map(x=>x.file)])copyFileSync(file(f),join(prev,f));
+ writeFileSync(join(prev,'manifest.json'),JSON.stringify({indexVersion:3}));
+ backup('save','full',spec.root,prev,prev,'3',file('full.zip'));
+ backup('restore',file('full.zip'),full);
+ const path=file(filename(who));
+ bind(who,path).record({event:'backup',job:'DEV-100',kind:'保存',text:'差分',state:'完了'});
+ const row=ix.departments.find(d=>d.name===who);
+ row.version++;row.sha256=hash(readFileSync(path));
+ writeFileSync(file(idx),JSON.stringify(audit(ix,spec.root)));
+ backup('save','delta',spec.root,full,full,'4',file('delta.zip'));
+ backup('restore',file('delta.zip'),delta,full);
+ for(const f of [idx,...ix.departments.map(x=>x.file)])assert.deepEqual(readFileSync(file(f)),readFileSync(join(delta,f)));
+ writeFileSync(file(idx),JSON.stringify({...ix,operation:{}}));
+ assert.throws(()=>backup('save','full',spec.root,full,full,'5',file('bad.zip')),/uncommitted index/);
+});
+test('確認履歴を照合し、未確認と既確認を区別。通知は受領や復旧の証明にならない',t=>{
+ const {file,ix,spec}=setup(t);
+ const alert=(...args)=>JSON.parse(execFileSync('python3',['-I',join(import.meta.dirname,'ledger-alert.py'),...args]));
+ const a=alert('make',who,'busy','reserve',spec.root).local;
+ const review=()=>alert('review',file(a),'--lead',spec.root);
+ assert.deepEqual(review().unreviewed,[a]);
+ const row=ix.departments.find(d=>d.name===who);
+ bind(who,file(row.file)).record({event:'alert-review-'+a.slice(-29,-5),job:'DEV-048/点検',kind:'点検',text:'確認',state:'保留',hold:'確認中',resume:'復旧確認',artifact:a});
+ row.sha256=hash(readFileSync(file(row.file)));row.version++;
+ writeFileSync(file(idx),JSON.stringify(audit(ix,spec.root)));
+ assert.deepEqual(review().unreviewed,[]);
+ assert.equal(review().checked,1);
+});
