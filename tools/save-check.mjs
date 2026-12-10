@@ -2,11 +2,11 @@
 // No remote I/O. Only the host writer may use the result, once, immediately.
 import assert from 'node:assert/strict';
 import {basename,join,resolve,dirname} from 'node:path';
-import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,rmSync,existsSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,mkdirSync,rmSync,existsSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {hash,filename,inspect,bind} from './work-ledger.mjs';
-import {reconcile,summary} from './direct-ledger.mjs';
+import {reconcile,summary,stage} from './direct-ledger.mjs';
 import {sameDirectory,render,split} from './workspace.mjs';
 import {syncAppendix,handoverPlan} from './ledger-overview.mjs';
 const names={idx:'Kuranoe-Work-Index.json',org:'Kuranoe-Organization-Tree.md'};
@@ -132,6 +132,48 @@ function checkHandover(s,ix,treeText){
  }finally{cx.close()}
  return proposal;
 }
+// Reduce contention without ever reusing staged bytes after a lost race.
+// Only ordinary owner requests. Recovery, tree changes and migrations use
+// their separate verified paths. No input from a delivered envelope.
+export function preflight(s){
+ const {base,tree,pins,who,url,request}=s;
+ live(base,pins.idx,base.version,names.idx,base.sha256);
+ live(tree,pins.org,tree.version,names.org,tree.sha256);
+ const ix=json(base.path),text=readFileSync(tree.path,'utf8');
+ registry(ix,who,url,pins,text);
+ need(tree.version>=Number(ix.org_version)&&(tree.version!==Number(ix.org_version)||hash(text)===ix.org_sha256),'tree version');
+ const own=ix.departments.find(d=>d.name===who);
+ need(own.library_file_id===s.ownerId,'owner registration');
+ if(ix.operation){
+  const op=ix.operation;
+  operation(ix,op,op.owner,op.url,{action:op.action,id:op.id});
+  need(ix.departments.some(d=>d.name===op.owner&&d.url===op.url),'unknown reservation');
+  return {status:op.owner===who?'reconcile':'busy'};
+ }
+ const {action,data}=request;
+ need(['send','receive','receiveMany','record'].includes(action),'unsupported operation');
+ if(action==='send')need(data.number===(ix.nextNumbers[data.caseId]??1),'recheck number and outbox');
+ const participants=action==='send'?[who,...data.to]:[who];
+ need(participants.length===new Set(participants).size&&!participants.includes('ThreadDeck'),'invalid participants');
+ const targets=participants.map(name=>{
+  const d=ix.departments.find(x=>x.name===name);
+  need(d&&Number.isSafeInteger(d.version)&&hex(d.sha256),'unknown target');
+  return {name,id:d.library_file_id,version:d.version};
+ });
+ if(!s.originals)return {status:'ready',targets};
+ need(s.originals.length===targets.length,'missing target');
+ for(const [i,t] of targets.entries()){
+  const d=ix.departments.find(x=>x.name===t.name);
+  live(s.originals[i],t.id,t.version,d.file,d.sha256);
+  db(s.originals[i].path,t.name,d.sha256);
+ }
+ const root=mkdtempSync(join(dirname(base.path),'reservation-'));
+ for(const r of [base,tree,...s.originals])copyFileSync(r.path,join(root,basename(r.path)));
+ for(const dir of ['reserved','fetched'])mkdirSync(join(root,dir),{mode:0o700});
+ const {operation:op}=stage(ix,root,who,url,request,join(root,'stage'),s.pending?'--handover-pending':s.confirmedUrl);
+ return {status:'staged',root,id:op.id};
+}
+
 export function prepare(s){
  const {root,who,url,pins,phase,intent,base,tree,remote,slot=0,versions,repair}=s;
  const treeText=readFileSync(tree.path,'utf8'),source=join(root,names.idx);
@@ -222,6 +264,9 @@ export function prepare(s){
  return {request:{file:path,library_file_id:id,expected_current_version:version},before,after,phase,action:intent.action};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
- try{console.log(JSON.stringify(prepare(JSON.parse(readFileSync(0,'utf8')))))}
+ try{
+  const run=process.argv[2]==='--preflight'?preflight:prepare;
+  console.log(JSON.stringify(run(JSON.parse(readFileSync(0,'utf8')))));
+ }
  catch(e){console.error(e.code||e.message.split('\n')[0]);process.exitCode=1}
 }

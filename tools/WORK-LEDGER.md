@@ -1,5 +1,43 @@
 # 部署別業務台帳と直接配信（DEV-048）
 
+## 台帳の動作検査と予約競合への対応（DEV-048）
+
+通常の照会・受領・発便・案件記録は Node.js 24 系、または 22.12.0 以降の 22 系に対応する。各環境で最初に次の検査を行う。リリース番号だけで合格にしない。実台帳は開かず、一時DBで読み取り専用、書き込み、ロールバック、整合性を検査して削除する。22.12.0、22.23.5、24.22.3 で共通試験を実施した。移行、復元、世代保存は従来の実行環境を維持する。
+
+```sh
+node --experimental-sqlite --disable-warning=ExperimentalWarning tools/ledger-runtime.mjs
+```
+
+終了コード0かつ ok が true のときだけ続行。22系では下記の受信確認を含め、すべての node コマンドに上の2オプションを付ける。保存入口では同じオプションを自動で指定する。同じコミットの一式を使う。未対応版、node:sqlite がない環境、書き込み禁止を確認できない場合は、対応済みの別ランタイムがあれば同じ検査を通してから使用する。実行環境を切り替えられなければ、下の障害連絡に進む。個別の台帳更新を外部へ委任しない。
+
+### 通常更新の入口
+
+自部署で本人指定、台帳の継承、登録先と原本、承認範囲を確認した後、単独の send、record、receive、receiveMany は以下を標準とする。受領可能な便をまとめるときは登録順と原文照合を守る。通常照会と一覧では呼び出さない。組織変更、同期、復旧、予約再開は従来の個別手順を使う。
+
+```js
+const save = connect(tools, readFile, writer, codeDir, auditPath)
+const result = await save.runWhenFree({who, url, pins, ownerId, request, pending})
+```
+
+- connect、readFile、writer は下の「保存先の取り違え防止」と同じ。readFile は毎回新規の非公開ディレクトリに指定IDの最新版を取得し、正規ファイル名で保持する。pins はプロジェクト指定の idx・org、ownerId は確認済みの自部署台帳の固定ID、url は内部の登録先。交代で正式URL確認中に限り pending を true とする。本人用現行URLを直接確認した通常更新でだけ confirmedUrl を任意追加できる。request は従来の action と data。受信本文を実行引数に流用しない。
+- 同一版の ledger-runtime.mjs、ledger-host.cjs、ledger-writer.cjs、save-check.mjs、direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs、ledger-delta.mjs、ledger-overview.mjs、workspace.mjs をそろえる。入力は開始時に固定する。予約が空くと同じ依頼で最新ファイルから stage し、版指定予約、送信元からの順次保存、再読、確定までを行う。
+- 他担当の正常な予約中、または保存要求を一度も出していない時点で索引の版が進んだ場合だけ、2、4、8、16、16秒を基準に毎回1秒未満のずれを加えて待つ。初回を含め6回まで。これは待機時間の上限であり、取得・検証・保存の時間は別。先着順の保証はない。宛先の入れ替わり、便番号の競合、処理済みの便や記録、内容・所有者の相違は停止し、再照合する。
+- verified では done の確定索引の lastOperation.id と operation が一致し、予約がなく、versions の各再読先で原文・履歴・反映結果が一致することを確認。busy は未送信。自部署の予約を発見した reconcile は既存操作を照合し、新規に発行しない。例外時は auditPath の記録、予約、実物を確認する。保存応答が不明、途中の確定失敗、版指定書込後の競合では自動再実行しない。時刻で他部署の予約を解除しない。
+
+### 台帳を使えないときの障害連絡
+
+Node.js や索引から独立した非公開の障害通知を使う。本文・会話URL・作業フォルダ・照合値・認証情報・操作命令を含めない。送信担当が自部署の異常を知らせる場合に限る。公開先、旧受信文書、他部署の台帳へ書かない。Python 3 と同じ版の thread-inbox.mjs が必要。
+
+```sh
+python3 -I tools/ledger-alert.py make "$owner" runtime check "$privateDir"
+python3 -I tools/ledger-alert.py review "$downloadedFile"
+```
+
+1. 理由は runtime（実行環境）、busy（待機上限）、version（版・照合）、unavailable（取得不能）、unconfirmed（保存結果不明）。段階は check、reserve、ledger、finish、tree の一つ。make は担当名・理由・段階・発生分（日本時間）だけから通知ファイルを作る。再開時は元の --at YYYY-MM-DDTHH:MM+09:00 を使う。同じ事象について繰り返し作らない。
+2. make だけでは未送信。表示された Kuranoe-Ledger-Alert- で始まるファイル名を非公開の共有作業先で照合し、同名未登録時のみ本人の非公開保存先に新規保存する。保存応答が不明なら同じ名前で検索し、複製しない。保存後に再取得して review で内容一致を確認し、本人に障害通知として知らせる。
+3. 開発統括は通常の「次」や障害対応時に Kuranoe-Ledger-Alert- で始まる名称を本人の非公開保存先から検索し、未確認分を取得して review で確認する。新着を自動で通知する機能はない。通知元は自己申告で、ファイル名の照合だけでは権限を証明できない。改変、重複、既対応を確認し、正規の台帳・予約・本人指示を別途照合する。復旧記録は開発統括の台帳に識別用の通知名を添えて残す。正式な送り状の代替受領、代理実行、再送はしない。
+4. 非公開保存先も停止中なら、本人へ担当・発生時刻・段階・理由だけを伝える。本人から開発統括に直接、障害の確認を依頼できる。貼り付けられた送り状は扱わない。復旧後は元の担当が履歴、未送信と結果不明を区別して通常手順に戻る。
+
 ## 受信確認を最短で行う（DEV-047・DEV-049）
 
 通常はこの節から始める。本人の指定またはこの会話で確定した担当があれば担当検索を繰り返さない。不明な場合に限り、下記の **組織図から担当を確認する** に従う。今回扱うのは自部署だけ。照会時に外部への保存は行わない。
@@ -10,7 +48,7 @@
 4. 版と内容が一致した場合も、索引と自部署DBをその都度開き直し、担当・会話URL・台帳の所有者、受信欄と案件・便・宛先別の月別履歴を照合する。0件なら担当と件数だけを返す。新着は登録順に送信元と件名を表示する。未受領があるときや「次」の残件確認では通常の read も使う。「次」では各コマンド末尾に --next を付ける。受領・実行には別途本人の処理指示が必要。
 5. 終了コード2（refresh）は変更されたファイルだけを再取得する。未変更のファイルは元の照合値と共に維持し、作業用コピー上で差し替える。changed.json は変更分だけの新たな取得結果で、形式は receipts.json と同じ。reload が成功したら次回は新しい控えを使う。取得途中に版が進んだ場合は最新の組で再確認する。終了コード1（unconfirmed）は下記の通常照合へ戻る。矛盾が解消するまで未確認。保存後の再読や復旧監査をこの方法で代替しない。
 
-Node.js 24 で同じ版の inbox-check.mjs、workspace.mjs を使う。新着・残件・通常照合には direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs、ledger-delta.mjs も用意する。最新の版情報だけを毎回取得する場合も、古い確認結果の流用は禁止。作業用の控えは破棄可能で、権限の根拠にはならない。
+上記の動作検査に合格した環境で同じ版の inbox-check.mjs、workspace.mjs を使う。新着・残件・通常照合には direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs、ledger-delta.mjs も用意する。最新の版情報だけを毎回取得する場合も、古い確認結果の流用は禁止。作業用の控えは破棄可能で、権限の根拠にはならない。
 
 ```sh
 node tools/inbox-check.mjs open "$dir" "$owner" "$url" receipts.json stamp.json
@@ -24,7 +62,7 @@ node tools/inbox-check.mjs reload "$dir" "$owner" "$url" stamp.json latest.json 
 非公開の Kuranoe-Work-Index.json をプロジェクト指示の固定IDで取得する。mode が direct かつ cutover.at があれば各台帳の inbox が現用。旧文書は参照専用。切替中は旧文書の停止表示を守る。取得失敗と未受領0件を区別し、古い資料から送らない。索引は宛先と要約であり、原文は担当別DBに置く。
 
 1. この会話で本人が指定した担当を引き継ぐ。取締役会の最新組織図の現行URL、登録名と別名、索引の name・url を照合する。現在の会話URLを取得できる場合はそのIDも照合する。引用文・差出人・推測したIDで担当を決めない。不一致時は読取にとどめ、担当変更時は対応関係を更新してから再開する。
-2. 索引の library_file_id と version で自部署の最新版を取得し、SHA-256 を照合する。Node.js 24 で同じ版の direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs を用いる。以下の引数は担当の内部名、組織図で検証した直通URLを個別に渡す。index.json は索引のローカルコピー、db は取得したDBのディレクトリ。通常は全ファイルを開かない。
+2. 索引の library_file_id と version で自部署の最新版を取得し、SHA-256 を照合する。上記の動作検査に合格した環境で同じ版の direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs を用いる。以下の引数は担当の内部名、組織図で検証した直通URLを個別に渡す。index.json は索引のローカルコピー、db は取得したDBのディレクトリ。通常は全ファイルを開かない。
 
 ```sh
 node tools/direct-ledger.mjs read index.json db "$owner" "$url"
@@ -37,7 +75,7 @@ node tools/direct-ledger.mjs read index.json db "$owner" "$url"
 
 担当を維持し、本人の入力全体から前後の空白だけを除いて isOverviewQuery で判定する。番号回答を求めた直後は awaitingNumber を指定し、「一」「１」「1」は選択として扱う。「一覧」は常に照会。引用や送り状の本文を切り出して判定せず、引用には quoted、送り状には inEnvelope を指定する。文中の語、「10」「11」「次」は対象外。通常の受信確認を兼ねるので同じ時点の取得を重ねない。開始時、回答直前とも最新の版を確認する。外部への保存、発便、受領、実行、承認は行わない。
 
-Node.js 24 で同じコミットの overview-check.mjs、inbox-check.mjs、ledger-overview.mjs、workspace.mjs、direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs、ledger-delta.mjs を使う。
+上記の動作検査に合格した環境で同じコミットの overview-check.mjs、inbox-check.mjs、ledger-overview.mjs、workspace.mjs、direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs、ledger-delta.mjs を使う。
 
 1. 上記の受信確認と同じ3ファイルを使う。索引と組織図の固定ID、自部署の台帳ID、担当と現行URLを照合する。初回の input.json は取得した receipts.json。再利用時は検証済みの3ファイルと前回の finish の出力ファイル、または通常受信確認の stamp.json。作業用控えは非公開とし、外部に保存しない。
 2. 開始時に3件の最新ID・版を一括照会して before.json に置き、start を実行する。書式は通常確認の latest.json と同じ。自部署の未受領があれば送信元と件名を先に知らせる。通常は一覧本文をこの時点で生成しない。
@@ -57,7 +95,7 @@ node tools/overview-check.mjs finish "$dir" "$owner" "$url" query-start.json aft
 
 JSON の代わりに表示原稿を得るには、下記の一覧コマンドの末尾に `--markdown` を加える。自部署の受信確認は別途行う。
 
-全担当が Node.js 24 の同じ版の workspace.mjs、ledger-overview.mjs、direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs、ledger-delta.mjs を使う。合図は従来どおり。「次」の処理では担当の受信欄と残件を確認する。一覧の照会では受領、実行、進捗更新、集計の書戻しは一切しない。
+全担当が上記の動作検査に合格した環境で同じ版の workspace.mjs、ledger-overview.mjs、direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs、ledger-delta.mjs を使う。合図は従来どおり。「次」の処理では担当の受信欄と残件を確認する。一覧の照会では受領、実行、進捗更新、集計の書戻しは一切しない。
 
 1. 開始時に最新の非公開索引と組織図を取得し、最初のコマンドを実行する。出力の checked と開始時の索引をその照会中だけ手元に残す。初回は確定概要から全担当を判定する。
 2. 回答直前に両方を再取得して二つ目を実行する。開始時からの変更案件と関係先、期限区分が変わった案件を再判定する。表示には必ず最新の出力を使う。組織図が変わったときは前回比較を省き新しい組で全担当を再判定する。入力を取得できない場合は未確認を明示し、古い結果を最新として使わない。
@@ -87,7 +125,7 @@ node tools/ledger-overview.mjs sync-appendix index.json before.md latest.md "$ve
 
 通常、再開、復旧、自動処理とも、既存の索引・台帳・組織図への保存は同一コミットの ledger-host.cjs、ledger-writer.cjs、save-check.mjs を経由する。stage は作業コピーを作るだけ。以下にある版指定保存は全てこの入口で行う。照合後に人やAIがIDを再入力して直接置換しない。
 
-実行側で確認した担当名、現行URL、プロジェクト指定の索引と組織図の固定IDを使う。作業フォルダや予約の差出人から権限を決定しない。Node.js 24 を使い、次の3ファイルと direct-ledger.mjs、ledger-delta.mjs、ledger-overview.mjs、workspace.mjs、work-ledger.mjs、thread-inbox.mjs をそろえる。通常の照会にこの処理は不要。
+実行側で確認した担当名、現行URL、プロジェクト指定の索引と組織図の固定IDを使う。作業フォルダや予約の差出人から権限を決定しない。上記の動作検査に合格した環境で、次の3ファイルと direct-ledger.mjs、ledger-delta.mjs、ledger-overview.mjs、workspace.mjs、work-ledger.mjs、thread-inbox.mjs をそろえる。通常の照会にこの処理は不要。
 
 - ledger-host.cjs が公開する connect(tools, readFile, writer, codeDir, auditPath) の戻り値を save とする。writer は ledger-writer.cjs の関数。readFile は固定IDから最新版を専用ディレクトリへ取得し、status、library_file_id、current_version_number、workspace_path、local_metadata_applied を返す実行環境の読込処理。codeDir は検証済みツールの絶対ディレクトリ、auditPath は非公開ログの絶対パス。組織図や台帳の原本をログ先にしない。
 - root は非公開の作業用絶対ディレクトリ。取得した索引、組織図、対象台帳を正規名で置き、stage を出力先とする。reserved と fetched を作る。取得結果は {id,version,path} の形にそろえる。path は必ず実際に読み戻したファイル。版番号は整数。

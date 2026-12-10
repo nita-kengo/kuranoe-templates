@@ -1,7 +1,7 @@
 // Host entry point. Supply the platform's own read-by-ID helper as readFile.
 // codeDir must contain the verified save-check.mjs and its dependencies.
 // The connector, read helper and private log are trusted host configuration.
-module.exports=function connect(tools,readFile,writer,codeDir,auditPath){
+module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
  const shell=async cmd=>{
   const r=await tools.exec_command({cmd,max_output_tokens:2048});
   if(r.exit_code!==0)throw Error((r.output||'local check unavailable').slice(0,160));
@@ -47,5 +47,53 @@ try:
   assert os.getxattr(p,k).decode()==str(v)
 finally:
  os.chmod(p,0o400)`,[path,body.library_file_id,body.xattrs??[]]);
- return plan=>writer({tools,verify,read,latest,mark,log},plan);
+ const save=plan=>writer({tools,verify,read,latest,mark,log},plan);
+ const check=s=>shell(node+quote(codeDir+'/save-check.mjs')+" --preflight <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
+ const copy=(r,dir)=>shell('cp -- '+quote(r.path)+' '+quote(dir+'/'));
+ // Bounded, jittered waits only BEFORE a confirmed reservation. An unknown
+ // write outcome and our own reservation always require reconciliation.
+ save.runWhenFree=async input=>{
+  const {who,url,ownerId,pins,request,pending,confirmedUrl}=JSON.parse(JSON.stringify(input));
+  if(!ownerId||!who||!url||!pins?.idx||!pins.org||!request||pending&&confirmedUrl)throw Error('invalid request');
+  await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
+  let route;
+  for(let attempt=1;attempt<=6;attempt++){
+   if(attempt>1){
+    const delay=Math.min(16000,2000*2**(attempt-2))+Math.floor(Math.random()*1000);
+    await sleep(delay);
+   }
+   const base=await read(pins.idx),tree=await read(pins.org);
+   const s={who,url,ownerId,pins,request,pending,confirmedUrl,base,tree};
+   const result=await check(s);
+   if(result.status==='busy'){await log({status:'busy',attempt});continue}
+   if(result.status==='reconcile')return {status:'reconcile',attempt};
+   if(result.status!=='ready')throw Error('preflight');
+   const binding=JSON.stringify(result.targets.map(t=>[t.name,t.id]));
+   if(route&&route!==binding)throw Error('registration changed');
+   route=binding;
+   const originals=[];
+   for(const t of result.targets)originals.push(await read(t.id));
+   if(originals.some((r,i)=>r.version!==result.targets[i].version)){
+    const newer=await read(pins.idx);
+    if(newer.version>base.version)continue;
+    throw Error('ledger version mismatch');
+   }
+   const staged=await check({...s,originals});
+   if(staged.status!=='staged')throw Error('stale preparation');
+   const plan={root:staged.root,who,url,pins,base,tree,intent:{id:staged.id,action:request.action},versions:{}};
+   await log({status:'staged',attempt,operation:staged.id,root:plan.root});
+   try{plan.reservation=await save({...plan,phase:'reserve',remote:base})}
+   catch(e){if(e.code==='INDEX_ADVANCED'&&!e.unconfirmed)continue;throw e}
+   await copy(plan.reservation,plan.root+'/reserved');
+   for(const [slot,remote] of originals.entries()){
+    const saved=await save({...plan,phase:'ledger',slot,remote});
+    plan.versions[result.targets[slot].name]=saved;
+    await copy(saved,plan.root+'/fetched');
+   }
+   const done=await save({...plan,phase:'finish',remote:plan.reservation});
+   return {status:'verified',attempt,operation:staged.id,done,versions:plan.versions,root:plan.root};
+  }
+  return {status:'busy',attempt:6};
+ };
+ return save;
 };

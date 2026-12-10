@@ -167,5 +167,13 @@
       "kuranoe-templates"
     ],
     "details": "正式URL未確認時は旧リンクを外し、同一部署の台帳と受信履歴を維持。後継確認後に元の表示書式で復帰。tools/handover.test.mjsで二部署同時の交代を確認。アプリの再配布は不要。"
+  },
+  {
+    "id": "dev048-runtime-wait-alert-2026-12-11",
+    "title": "DEV-048 台帳のNode.js 22対応、予約待機、障害連絡",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "details": "通常更新は実行環境を検査してrunWhenFreeから開始。未確定結果は再送しない。独立した障害通知は照合のみ。Node 22.12、22系、24系で tools/*.test.mjs を実行。アプリ配布と設定欄の変更は不要。"
   }
 ]

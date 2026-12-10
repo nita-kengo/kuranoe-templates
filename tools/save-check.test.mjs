@@ -143,3 +143,91 @@ test('実際の共通入口と複製の保存・再読。照合に失敗した�
  assert.equal(got.version,4);assert.equal(JSON.parse(readFileSync(got.path)).operation.id,spec.intent.id);
  await assert.rejects(go({...spec,remote:spec.tree}));assert.equal(count,1);unchanged();
 });
+
+// Isolated fake object store. The real host, SQLite, stage, verifier and
+// versioned writer run unchanged. Only the clock and remote service are fake.
+function store(t,{busy=0,ours=false,race=false,uncertain=false,failLedger=false}={}){
+ const {ix,spec,file}=setup(t);
+ const objects=new Map(),writes=[],delays=[];
+ const indexText=JSON.stringify(ix);
+ const insert=(id,path,version=3)=>objects.set(id,{id,path,version});
+ insert('index',spec.base.path);insert('tree',spec.tree.path);
+ for(const d of ix.departments)insert(d.name,file(d.file));
+ const row=({id,path,version})=>({library_file_id:id,name:path.split('/').pop(),version_id:String(version)});
+ const api={
+  exec_command:async({cmd})=>{try{return {output:execSync(cmd,{encoding:'utf8',stdio:['pipe','pipe','pipe']}),exit_code:0}}
+    catch(e){return {exit_code:1,output:String(e.stderr)}}},
+  mcp__codex_apps__library_search:async()=>{
+   if(race){
+    race=false;
+    const target=objects.get('index');
+    target.version++;writeFileSync(target.path,indexText);
+   }
+   return {structuredContent:{results:[...objects.values()].map(row)}};
+  },
+  mcp__codex_apps__library_replace_library_file:async req=>{
+   const {library_file_id:id}=req,old=objects.get(id);
+   assert.equal(old.version,req.expected_current_version);
+   writes.push(id);
+   if(failLedger&&id===to)return {isError:true,structuredContent:{}};
+   const version=old.version+1;
+   insert(id,req.file,version);
+   if(uncertain)throw Object.assign(Error('upload outcome unknown'),{code:'INDEX_ADVANCED'});
+   return {structuredContent:{library_file_id:id,current_version_number:version,xattrs:[]}};
+  }
+ };
+ if(busy){
+  const staged=stage(ix,spec.root,ours?who:board,ours?spec.url:ix.departments[2].url,
+   {action:'record',data:{event:'OTHER',job:'DEV-102',kind:'test',state:'完了',text:'test'}},file('other'));
+  writeFileSync(spec.base.path,JSON.stringify(staged));
+ }
+ let reads=0;
+ const read=async id=>{
+  const entry=objects.get(id);
+  if(id==='index'&&busy>0&&reads++===busy){
+   writeFileSync(spec.base.path,indexText);entry.version++;busy=0;
+  }
+  const out=mkdtempSync(file('download-')),path=join(out,entry.path.split('/').pop());
+  copyFileSync(entry.path,path);
+  return {status:'succeeded',library_file_id:id,current_version_number:entry.version,workspace_path:path,local_metadata_applied:true};
+ };
+ const host=connect(api,read,save,import.meta.dirname,file('wait.log'),async ms=>delays.push(ms));
+ const input={who,ownerId:who,url:spec.url,pins:spec.pins,pending:true,
+  request:{action:'send',data:{caseId:'DEV-101',number:1,to:[to],subject:'連絡',body:'本文'}}};
+ return {start:()=>host.runWhenFree(input),input,writes,delays,objects};
+}
+test('他部署の予約解除後に新しい版で一度だけ配信し、再送を防ぐ',async t=>{
+ const x=store(t,{busy:2});
+ const result=await x.start();
+ assert.equal(result.status,'verified');assert.equal(result.attempt,3);
+ assert.deepEqual(x.writes,['index',who,to,'index']);
+ const final=JSON.parse(readFileSync(result.done.path));
+ assert.equal(final.operation,undefined);assert.equal(final.lastOperation.id,result.operation);
+ assert.equal(final.pending,1);assert.equal(final.received,0);
+ assert.equal(bind(to,result.versions[to].path).read('DEV-101/1').digest,bind(who,result.versions[who].path).read('DEV-101/1').digest);
+ await assert.rejects(x.start(),/number and outbox/);assert.equal(x.writes.length,4);
+});
+test('予約直前の索引改版だけを再読して作り直す',async t=>{
+ const x=store(t,{race:true});
+ assert.equal((await x.start()).attempt,2);assert.equal(x.writes.length,4);
+});
+test('上限で停止し他部署の予約を消さない。自部署の予約は再開照合へ',async t=>{
+ const x=store(t,{busy:99}),y=store(t,{busy:1,ours:true});
+ assert.equal((await x.start()).status,'busy');assert.equal(x.writes.length,0);
+ assert.deepEqual(x.delays.map(x=>Math.floor(x/1000)),[2,4,8,16,16]);
+ assert.equal((await y.start()).status,'reconcile');assert.equal(y.delays.length+y.writes.length,0);
+});
+test('送信結果不明・一部反映は再試行しない',async t=>{
+ const x=store(t,{uncertain:true}),y=store(t,{failLedger:true});
+ await assert.rejects(x.start(),e=>e.unconfirmed);assert.deepEqual(x.writes,['index']);
+ await assert.rejects(y.start(),e=>e.unconfirmed);assert.deepEqual(y.writes,['index',who,to]);
+ assert.equal((await y.start()).status,'reconcile');
+ assert.equal(x.delays.length+y.delays.length,0);
+});
+test('所有台帳の取り違え・凍結への送信は保存前に停止',async t=>{
+ const x=store(t);
+ x.input.ownerId=to;await assert.rejects(x.start(),/owner registration/);
+ x.input.ownerId=who;x.input.request.data.to=['ThreadDeck'];
+ await assert.rejects(x.start(),/invalid participants/);
+ assert.equal(x.writes.length,0);
+});

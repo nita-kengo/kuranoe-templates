@@ -9,6 +9,11 @@ module.exports=async function save({tools,verify,read,latest,log,mark},plan){
   const observed=await latest(s);
   for(const r of observed.required){
    const hits=observed.rows.filter(x=>x.id===r.id);
+   if(phase==='reserve'&&r.id===s.base.id&&hits.length===1&&hits[0].version>r.version&&
+      hits[0].file===r.path.split('/').pop()){
+    const e=Error('index advanced before write');
+    e.code='INDEX_ADVANCED';throw e;
+   }
    if(hits.length!==1||hits[0].version!==r.version||hits[0].file!==r.path.split('/').pop())throw Error('latest metadata mismatch');
   }
   const v=await verify(s);
@@ -29,6 +34,7 @@ module.exports=async function save({tools,verify,read,latest,log,mark},plan){
   return got;
  }catch(e){
   await log({phase,operation:s.intent.id,status:attempted?'unconfirmed':'stopped',reason:String(e.message).split('\n')[0].slice(0,160)});
+  if(attempted){const failure=Error(e.message);failure.unconfirmed=true;throw failure}
   throw e;
  }
 };
