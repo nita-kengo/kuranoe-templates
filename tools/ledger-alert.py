@@ -1,4 +1,4 @@
-"""DEV-048. Local incident signals only. No database, delivery, or receipt."""
+"""DEV-048. Local incident signals only. No writes to ledgers, delivery, or receipt."""
 import argparse
 import hashlib
 import json
@@ -10,7 +10,7 @@ from pathlib import Path
 PREFIX = 'Kuranoe-Ledger-Alert-'
 JST = timezone(timedelta(hours=9))
 REASONS = ('runtime', 'busy', 'version', 'unavailable', 'unconfirmed')
-STEPS = ('check', 'reserve', 'ledger', 'finish', 'tree')
+STEPS = ('check', 'reserve', 'ledger', 'finish', 'tree', 'fetch_index', 'fetch_tree', 'fetch_ledger', 'transfer', 'readback')
 # Read just the data declaration. Never execute JS or import from the work area.
 src = Path(__file__).with_name('thread-inbox.mjs').read_text(encoding='utf-8')
 OWNERS = set(json.JSONDecoder().raw_decode(src.split('export const aliases = ', 1)[1])[0]) - {'ThreadDeck'}

@@ -83,7 +83,7 @@ python3 -I tools/ledger-alert.py make "$owner" runtime check "$privateDir"
 python3 -I tools/ledger-alert.py review "$downloadedFile"
 ```
 
-1. 理由は runtime（実行環境）、busy（待機上限）、version（版・照合）、unavailable（取得不能）、unconfirmed（保存結果不明）。段階は check、reserve、ledger、finish、tree の一つ。make は担当名・理由・段階・発生分（日本時間）だけから通知ファイルを作る。再開時は元の --at YYYY-MM-DDTHH:MM+09:00 を使う。同じ事象について繰り返し作らない。
+1. 理由は runtime（実行環境）、busy（待機上限）、version（版・照合）、unavailable（取得不能）、unconfirmed（保存結果不明）。段階は check、reserve、ledger、finish、tree の一つ。取得対象が判明しているときは fetch_index、fetch_tree、fetch_ledger、転送時は transfer、保存後の再読時は readback を使う。make は担当名・理由・段階・発生分（日本時間）だけから通知ファイルを作る。再開時は元の --at YYYY-MM-DDTHH:MM+09:00 を使う。同じ事象について繰り返し作らない。
 2. make だけでは未送信。表示された Kuranoe-Ledger-Alert- で始まるファイル名を非公開の共有作業先で照合し、同名未登録時のみ本人の非公開保存先に新規保存する。保存応答が不明なら同じ名前で検索し、複製しない。保存後に再取得して review で内容一致を確認し、本人に障害通知として知らせる。
 3. 新規保存と再取得確認の直後に、報告元は非公開の Kuranoe-Ledger-Notify.json を取得し、同版の ledger-alert-host.cjs に一度だけ渡す。created は今回の新規保存成功時だけ true。既存・結果不明・再点検の場合は投稿しない。本人には保存と起動合図の成否を別々に伝える。
 
@@ -100,6 +100,14 @@ file は再取得した通知、route は設定ファイルの絶対パス。led
 組織図の同期中も、正しい取得票・変更前全文・予定変更と予約が一致する場合に限り、確定した旧索引で照会を続行する。交代中のリンクと DEV-033/6、/7 の旧リンクは未確認とし、旧会話の作業フォルダとして登録しない。正式な交代は取締役会の確定を待つ。書込みは全件待機する。
 
 ## 受信確認を最短で行う（DEV-047・DEV-049）
+
+開発統括は毎回の回答前と入力を戻す直前に、下記の照会と障害検索を独立に行う。ledger-alert-host.cjs の atBoundary を使う。inspectInbox はその回の最新索引と月別履歴の照合関数。previous は原本・照合履歴を確認した通知のメタデータだけ。初回や不明時は空配列で全件を確認する。
+
+```js
+const {alerts,inbox} = await notify.atBoundary({tools,previous,inspectInbox})
+```
+
+alerts.fresh は台帳が開けなくても直ちに上記の障害連絡手順で確認する。件数は送り状と別に扱う。片方の失敗・取りこぼし・重複は未確認。確認が済む前に既知リストに入れない。検索や台帳が使えないときは、もう一方だけでも確認し本人へ知らせる。一覧照会では記録を行わない。開発統括以外は自部署の受信確認だけを行う。
 
 通常はこの節から始める。本人の指定またはこの会話で確定した担当があれば担当検索を繰り返さない。不明な場合に限り、下記の **組織図から担当を確認する** に従う。今回扱うのは自部署だけ。照会時に外部への保存は行わない。
 
@@ -300,3 +308,10 @@ node tools/work-ledger.mjs inspect path/to/department.sqlite '内部名' 2026-12
 ```sh
 node tools/ledger-delta.mjs index.json "$owner" "$url" "$previous" "$file_id" "$version" "$new_path"
 ```
+
+## 互換性の自動検査と本番反映（DEV-048）
+
+- 変更前の完全検査は node --experimental-sqlite tools/compat-check.mjs。既知の小変更は CI が前後のコミットから影響する試験を選ぶ。共通部、手順、依存表、検査自体、新規ファイル、差分不明は全件検査する。追加の依存先は compat-check.mjs の groups に登録し、同じ変更で試験を追加する。
+- 組織図照合、取締役会の反映、リスク点検の配信、ラボ、負荷点検、世代保存、停止中の宛先同期、速報、補完点検の順で非公開の保存後設定を保持する。公開側は役割と必要な接続名だけを検査する。本文、台帳、復元用控えを CI に渡さない。
+- 検証用 dev048-ledger-compat に候補を置き、信頼済みの ledger-release.cjs の promote({git,base,head,readSettings,verifyOnly}) を実行側から使う。git は GitHub の操作名と引数を受けて構造化結果を返す接続関数。base は作業開始時の main、head は候補の完全なコミットID。readSettings は非公開控えを再取得して各全文のハッシュを照合し、保存順の snapshot と最新タスク一覧 live を返す。取得不能、設定の相違、対象外の差分、未処理の次回更新、実行待ち、失敗、検査版のずれ、競合時は反映しない。起動条件が再取得できない場合は送信時の控えと実際の起動履歴を別途照合する。
+- verifyOnly を true にすると照合だけを行う。反映時は false とし、同じ版の合格結果を再確認し、対象版を指定して main を進め再読する。結果不明なら再実行せず現在の版を確認する。通常の受信時にはこの検査を繰り返さない。CI の検査には本番の資格情報も AI も不要。

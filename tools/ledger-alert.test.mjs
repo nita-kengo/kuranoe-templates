@@ -70,3 +70,24 @@ test('通知には定型文だけを渡し、重複・公開先・投稿結果�
  tools.mcp__codex_apps__github_fetch_pr_comments=()=>wrap({comments:[]});
  await assert.rejects(notify(args));assert.equal(calls.length,2);
 });
+
+test('台帳停止時も別の通知を全ページ検索、既報の変化と同一部署の続報を拾う',async()=>{
+ const row=n=>({name:'Kuranoe-Ledger-Alert-'+String(n).padStart(24,'0')+'.json',modified_at:'now',library_file_id:'id'+n});
+ const tools={mcp__codex_apps__library_search:({cursor})=>({structuredContent:cursor?{results:[row(2)]}:{results:[row(1)],next_cursor:'next'}})};
+ const {alerts,inbox}=await notify.atBoundary({tools,inspectInbox:()=>{throw Error('down')}});
+ assert.equal(inbox.pending,null);assert.equal(alerts.fresh.length,2);
+ const previous=structuredClone(alerts.rows);
+ assert.equal((await notify.scan({tools,previous})).fresh.length,0);
+ previous[0].modified='before';
+ assert.equal((await notify.scan({tools,previous})).fresh.length,1);
+ tools.mcp__codex_apps__library_search=()=>({structuredContent:{results:[row(1)]}});
+ assert.equal((await notify.scan({tools,previous})).count,null);
+});
+test('受信0件のときも障害検索が失敗・重複・途中終了なら0件と表示しない',async()=>{
+ for(const data of [{isError:true},{structuredContent:{results:[],has_more:true}},
+   {structuredContent:{results:[],next_cursor:'same'}},{structuredContent:{results:[{name:'Kuranoe-Ledger-Alert-bad'}]}}]){
+  const tools={mcp__codex_apps__library_search:()=>data};
+  const res=await notify.atBoundary({tools,inspectInbox:()=>({pending:0})});
+  assert.equal(res.alerts.count,null);assert.equal(res.inbox.pending,0);
+ }
+});

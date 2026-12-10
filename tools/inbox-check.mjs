@@ -131,6 +131,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
    ?await reload(dir,owner,url,get(source),get(target),get(receipts),next)
    :await check(dir,owner,url,get(source),mode==='again'?{next,latest:get(target)}:{next});
   if(mode!=='again')writeFileSync(output||target,JSON.stringify(stamp),{mode:0o600,flag:'wx'});
+  if(owner==='開発統括')report.alerts='別途確認必須（ledger-alert-host.cjs の atBoundary）';
   console.log(JSON.stringify(report));
   if(report.status==='refresh')process.exitCode=2;
  }catch(e){

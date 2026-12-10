@@ -26,3 +26,44 @@ module.exports=async function notify({tools,codeDir,owner,file,route,created}){
  if(!comments?.some(c=>c.id===id&&c.body===comment&&c.user?.login===r.user.login))throw Error('unconfirmed');
  return {status:'posted',id};
 };
+
+// Independent of SQLite, the index, and any earlier inbox result. Keep this
+// snapshot private. Only pass rows previously verified against actual reports.
+module.exports.scan=async function scan({tools,previous=[]}){
+ const rows=[],cursors=new Set(),ids=new Set(),names=new Set();
+ const prefix='Kuranoe-Ledger-Alert-';
+ const query={search_query:[{q:prefix,search_title_only:true}],result_format:'metadata_only',top_k:50};
+ let cursor;
+ try{
+  do{
+   const result=await tools.mcp__codex_apps__library_search({...query,...(cursor?{cursor}:{})});
+   if(result?.isError)throw Error();
+   const data=result.structuredContent?.structuredContent??result.structuredContent??JSON.parse(result.content[0].text);
+   if(!Array.isArray(data?.results)||data.error||data.success===false)throw Error();
+   for(const x of data.results){
+    if(!x.name?.startsWith(prefix))continue;
+    const row={id:x.library_file_id,name:x.name,version:x.version_id??null,modified:x.modified_at};
+    rows.push(row);
+    if(!row.id||!row.modified||ids.has(row.id)||names.has(row.name)||!/^Kuranoe-Ledger-Alert-[a-f0-9]{24}\.json$/.test(row.name))
+     throw Error();
+    ids.add(row.id);names.add(row.name);
+   }
+   cursor=data.next_cursor;
+   if(cursor&&(typeof cursor!=='string'||cursors.has(cursor)))throw Error();
+   if(!cursor&&(data.has_more||data.truncated||data.results.length>=query.top_k))throw Error();
+   cursors.add(cursor);
+  }while(cursor);
+  if(previous.some(r=>!ids.has(r.id)))throw Error();
+  const fresh=rows.filter(x=>!previous.some(r=>r.id===x.id&&r.name===x.name&&r.modified===x.modified&&r.version===x.version));
+  return {status:'checked',count:rows.length,fresh,rows};
+ }catch{
+  return {status:'unconfirmed',count:null,fresh:rows,rows};
+ }
+};
+module.exports.atBoundary=async function atBoundary({tools,previous,inspectInbox}){
+ const [alerts,inbox]=await Promise.allSettled([
+  module.exports.scan({tools,previous}),Promise.resolve().then(inspectInbox)
+ ]);
+ return {alerts:alerts.status==='fulfilled'?alerts.value:{status:'unconfirmed',count:null},
+  inbox:inbox.status==='fulfilled'?inbox.value:{status:'unconfirmed',pending:null}};
+};
