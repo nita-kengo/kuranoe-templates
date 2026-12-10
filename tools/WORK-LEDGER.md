@@ -48,6 +48,8 @@ const result = await save.runWhenFree({who, url, pins, ownerId, request, pending
 
 ### 保存先の識別情報を取得できないとき（DEV-048）
 
+受取方式は取得ごとに判定する。途中で変わる可能性がある環境は最初から ledger-bridge.cjs に公式転送補助を渡す。workspace_path がある場合は apply-xattrs、それ以外は新しい非公開ディレクトリに materialize する。どちらも転送情報全体を補助に渡し、内容を記録・表示しない。固定ID、版、ハッシュを取り直して確認する。保存後の取得に失敗したら操作を繰り返さず、自分の予約と保存済み各版を取り直して照合する。全件が予定版・予定内容と一致したときだけ元の予約の finish を行う。
+
 通常の取得と版指定保存はできるが、名前検索がない、取得結果に status や local_metadata_applied がなく接続できない、接続関数の名前が違う場合は、同じ版の `ledger-bridge.cjs` を使う。内容を読んだだけでは受領にならない。本人の処理指示を受けた担当が、自部署分を保存する。旧通知の再実行・代理受領はしない。
 
 1. 通常更新の一式に ledger-bridge.cjs を加える。署名済みURLを手で取得せず、固定IDから最新版を取得できる実行側で起動する。Node.js の単独プロセスに外部保存の権限はない。確認済みの ledger-host.cjs、ledger-writer.cjs、ledger-bridge.cjs の各 CommonJS エクスポートを順に connect、writer、bridge とする。

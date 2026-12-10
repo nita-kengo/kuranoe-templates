@@ -37,15 +37,20 @@ module.exports=function bridge({tools,connect,writer,codeDir,auditPath,transferH
    need(path(base),'private read directory');
    const q=unwrap(await tools.mcp__codex_apps__library_prepare_materialize({
     items:[{library_file_id:id}],destination:{directory:base}}));
-   need(q.transfers?.length===1,'ambiguous download');
-   const t=q.transfers[0];
+   const transfers=q.result?.transfers??q.transfers;
+   need(transfers?.length===1,'ambiguous download');
+   const t=transfers[0];
    metadata(t,id);
-   need(path(t.workspace_path)&&t.workspace_path===base+'/'+t.file_name&&
-     !t.file_name.includes('/')&&!['.','..'].includes(t.file_name),'unexpected download path');
-   const got=await shell('python3 '+quote(transferHelper)+' apply-xattrs '+quote(t.workspace_path)+
+   // Resolve the mode for every transfer, including post-write readback.
+   // Only the official helper handles the opaque transfer descriptor.
+   need(/^Kuranoe-(?:Organization-Tree\.md|Work-(?:Index\.json|[a-f0-9]{16}\.sqlite))$/.test(t.file_name),'unexpected filename');
+   const p=base+'/'+t.file_name,local=t.workspace_path!=null;
+   need(local?t.workspace_path===p:typeof t.download_url==='string'&&t.download_url.length>0,'unexpected download path');
+   const mode=local?'apply-xattrs':'materialize';
+   const got=await shell('python3 '+quote(transferHelper)+' '+mode+' '+quote(p)+
     " <<'TRANSFER'\n"+JSON.stringify(t)+"\nTRANSFER");
-   need(got===t.workspace_path,'incomplete download');
-   return t;
+   need(got===p,'incomplete download');
+   return {...t,workspace_path:p};
   };
  }
  need(typeof readLatest==='function','missing read method');

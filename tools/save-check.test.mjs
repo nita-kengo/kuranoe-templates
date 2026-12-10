@@ -336,3 +336,34 @@ test('確認履歴を照合し、未確認と既確認を区別。通知は受�
  assert.deepEqual(review().unreviewed,[]);
  assert.equal(review().checked,1);
 });
+
+test('ファイルの取得形式が保存途中で変わっても、同じ固定ID・版を照合',async t=>{
+ const a=store(t),helper=a.file('fake-transfer.py');
+ writeFileSync(helper,`import sys,os,json,shutil
+mode,dst=sys.argv[1:]
+obj=json.load(sys.stdin)
+assert obj['proof']=='test-only'
+if obj['workspace_path'] is None:
+ assert mode=='materialize'
+ shutil.copyfile(obj['origin'],dst)
+else:
+ assert mode=='apply-xattrs' and dst==obj['workspace_path']
+os.chmod(dst,0o600)
+os.setxattr(dst,'user.library-file-id',obj['library_file_id'].encode())
+os.setxattr(dst,'user.library-file-version',str(obj['current_version_number']).encode())
+print(dst)`);
+ const modes=new Set();
+ const tools={...a.api,mcp__codex_apps__library_prepare_materialize:async({items,destination})=>{
+  const id=items[0].library_file_id,r=await a.read(id);
+  const local=a.writes.length%2===0;
+  const file_name=r.workspace_path.split('/').pop(),p=join(destination.directory,file_name);
+  if(local)copyFileSync(r.workspace_path,p);
+  modes.add(local);
+  const transfers=[{...r,workspace_path:local?p:null,file_name,proof:'test-only',
+   origin:r.workspace_path,download_url:local?null:'disposable-test'}];
+  return {structuredContent:local?{transfers}:{result:{transfers}}};
+ }};
+ const host=bridge({tools,connect,writer:save,codeDir:import.meta.dirname,auditPath:a.file('host.log'),transferHelper:helper});
+ assert.equal((await host.runWhenFree(a.input)).status,'verified');
+ assert.deepEqual(a.writes,['index',who,to,'index']);assert.equal(modes.size,2);
+});
