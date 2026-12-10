@@ -1,0 +1,192 @@
+// DEV-049. Verify the actual destination and make the exact private upload copy.
+// No remote I/O. Only the host writer may use the result, once, immediately.
+import assert from 'node:assert/strict';
+import {basename,join,resolve,dirname} from 'node:path';
+import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,rmSync,existsSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
+import {hash,filename,inspect,bind} from './work-ledger.mjs';
+import {reconcile,summary} from './direct-ledger.mjs';
+import {sameDirectory,render,split} from './workspace.mjs';
+import {syncAppendix} from './ledger-overview.mjs';
+const names={idx:'Kuranoe-Work-Index.json',org:'Kuranoe-Organization-Tree.md'};
+const sha=p=>hash(readFileSync(p)),json=p=>JSON.parse(readFileSync(p,'utf8'));
+const need=(x,msg)=>{if(!x)throw Error(msg)};
+const hex=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+function db(path,owner,digest){
+ need(basename(path)===filename(owner)&&sha(path)===digest,'ledger name or hash');
+ need(!['-wal','-shm','-journal'].some(s=>existsSync(path+s)),'open database');
+ inspect(path,owner);
+ const cx=new DatabaseSync(path,{readOnly:true});
+ try{
+  const rows=cx.prepare('select id,owner from identity').all();
+  need(rows.length===1&&rows[0].owner===owner&&rows[0].id===hash(owner).slice(0,16),'ledger identity');
+ }finally{cx.close()}
+}
+function live(r,id,version,file,digest){
+ need(id&&r?.id===id&&Number.isSafeInteger(version)&&version>=0&&r.version===version,'target id or version');
+ need(basename(r.path)===file&&hex(digest)&&sha(r.path)===digest,'target name or hash');
+}
+function registry(ix,who,url,pins,tree){
+ need(ix.mode==='direct'&&ix.cutover?.at&&who!=='ThreadDeck','mode or owner');
+ const ds=ix.departments;
+ need(pins.idx&&pins.org&&pins.idx!==pins.org,'fixed targets');
+ for(const field of ['name','url','library_file_id','file'])need(ds.length===new Set(ds.map(d=>d[field])).size,'duplicate registration');
+ for(const d of ds)need(d.library_file_id&&![pins.idx,pins.org].includes(d.library_file_id)&&d.file===filename(d.name),'protected target');
+ need(ds.some(d=>d.name===who&&d.url===url)&&sameDirectory(ix,tree),'owner or directory');
+}
+function operation(ix,op,who,url,intent){
+ need(op&&op.owner===who&&op.url===url&&op.action===intent.action&&op.id===intent.id&&
+  op.id===hash(JSON.stringify(op.changes))&&['send','receive','receiveMany','record'].includes(op.action),'reservation');
+ const dest=op.changes.map(c=>c.name);
+ need(dest[0]===who&&new Set(dest).size===dest.length,'owner first');
+ need(op.action==='send'?dest.length>1&&op.key&&Number(op.key.split('/')[1])===(ix.nextNumbers[op.key.split('/')[0]]??1):dest.length===1,'operation kind');
+ for(const c of op.changes){
+  const d=ix.departments.find(d=>d.name===c.name);
+  need(d&&d.file===c.file&&d.library_file_id===c.id&&d.version===c.version&&d.sha256===c.before&&hex(c.after)&&c.after!==c.before,'reservation target');
+ }
+}
+function delivery(src,actor,key,dest,before,after){
+ // Replay only the permitted append in a disposable copy. Any unrelated byte
+ // change, including a receipt, a job edit or a new envelope, fails comparison.
+ const tmp=mkdtempSync(join(dirname(after),'check-'));
+ try{
+  const p=join(tmp,filename(dest));
+  copyFileSync(before,p);
+  bind(actor,src).deliver(key,dest,p);
+  need(sha(p)===sha(after),'not an exact delivery');
+ }finally{rmSync(tmp,{recursive:true,force:true})}
+}
+// Coordinator-only index reconciliation. Never receive or change another DB.
+// A single missing version may contain ONLY pre-existing, ordered receipts.
+export function receiptProjection(ix,who,oldDir,actual,owner){
+ need(who==='開発統括'&&!ix.operation&&owner!==who&&owner!=='ThreadDeck','recovery role');
+ const next=structuredClone(ix),d=next.departments.find(r=>r.name===owner);
+ const old=join(oldDir,d.file),fresh=actual.path;
+ live(actual,d.library_file_id,d.version+1,d.file,sha(fresh));
+ db(old,owner,d.sha256);db(fresh,owner,sha(fresh));
+ const prev=summary(d,oldDir,true);
+ assert.deepEqual(prev,d);
+ const cx=new DatabaseSync(old,{readOnly:true});
+ try{
+  cx.exec('PRAGMA trusted_schema=OFF;PRAGMA query_only=ON');
+  cx.prepare('ATTACH DATABASE ? AS newer').run(fresh);
+  const all=q=>cx.prepare(q).all();
+  const none=q=>need(!all(q).length,'unrelated changes in receipt recovery');
+  for(const t of ['sqlite_master','identity','mail','route','edges','checkpoints','journal','receipts','jobs']){
+   none('select * from main.'+t+' except select * from newer.'+t);
+   if(!['journal','receipts','jobs'].includes(t))none('select * from newer.'+t+' except select * from main.'+t);
+  }
+  const added=t=>'select * from newer.'+t+' except select * from main.'+t;
+  const receipts=all('select * from newer.receipts where event in (select event from ('+added('receipts')+')) order by rowid');
+  need(receipts.length&&receipts.length===all(added('receipts')).length,'missing receipts');
+  const notes=all(added('journal')),jobs=new Set();
+  need(notes.length===receipts.length,'extra events');
+  for(const [i,r] of receipts.entries()){
+   const n=notes.find(x=>x.event===r.event),j=r.key.split('/')[0];
+   need(r.key===d.pendingKeys[i]&&r.recipient===owner&&r.event==='ack:'+r.key&&n?.kind==='受領'&&n.source==='owner'&&n.job===j&&
+    n.original.trim()&&/^\d{4}-(0[1-9]|1[0-2])$/.test(r.month)&&n.recorded.slice(0,7)===r.month,'invalid receipt');
+   jobs.add(j);
+  }
+  for(const j of all(added('jobs')))need(jobs.has(j.job)&&j.assignee===owner&&j.state==='状態未確認'&&
+   Object.entries(j).every(([k,v])=>['job','assignee','state'].includes(k)||v===null),'invalid job');
+  const after=summary(d,dirname(fresh),true);
+  assert.deepEqual(after.pendingKeys,d.pendingKeys.slice(receipts.length));
+  need(after.received===d.received+receipts.length,'receipt mismatch');
+  Object.assign(d,after,{version:actual.version});
+ }finally{cx.close()}
+ const keys=next.departments.flatMap(x=>x.pendingKeys);
+ next.pending=keys.length;next.uniquePending=new Set(keys).size;next.cases=new Set(keys.map(k=>k.split('/')[0])).size;
+ next.received=next.departments.reduce((s,d)=>s+d.received,0);
+ need(next.pending+next.received===next.deliveries,'total mismatch');
+ return next;
+}
+
+export function prepare(s){
+ const {root,who,url,pins,phase,intent,base,tree,remote,slot=0,versions,repair}=s;
+ const treeText=readFileSync(tree.path,'utf8'),source=join(root,names.idx);
+ live(tree,pins.org,tree.version,names.org,sha(join(root,names.org)));
+ live(base,pins.idx,base.version,names.idx,sha(source));
+ const ix=json(source);
+ need(typeof root==='string'&&resolve(root)===root,'absolute private directory');
+ registry(ix,who,url,pins,treeText);
+ need(tree.version>=Number(ix.org_version)&&(tree.version!==Number(ix.org_version)||hash(treeText)===ix.org_sha256),'tree version');
+ let id=pins.idx,version=base.version,file=names.idx,before=sha(source),bytes;
+ const encode=obj=>Buffer.from(JSON.stringify(obj)+'\n');
+ if(phase==='tree'){
+  need(who==='取締役会'&&!ix.operation&&intent.action==='tree','tree writer');
+  id=pins.org;version=tree.version;file=names.org;before=hash(treeText);
+  const next=render(treeText,ix);
+  need(split(next).base.trimEnd()===split(treeText).base.trimEnd(),'roster requires separate approval');
+  bytes=Buffer.from(next);
+ }else if(phase==='reserve'){
+  need(!ix.operation,'busy index');
+  const candidate=json(join(root,'stage','reserve.json'));
+  const {operation:op,...rest}=candidate;
+  let expected=ix;
+  if(s.sync){
+   expected=syncAppendix(ix,readFileSync(s.sync.old,'utf8'),treeText,tree.version,s.sync.digest,who);
+  }
+  if(repair)expected=receiptProjection(expected,who,repair.oldDir,repair.actual,repair.owner);
+  assert.deepEqual(rest,expected);
+  operation(expected,op,who,url,intent);
+  for(const c of op.changes){
+   const src=join(root,c.file),dst=join(root,'stage',c.file);
+   db(src,c.name,c.before);db(dst,c.name,c.after);
+   if(c.name!==who)delivery(join(root,'stage',filename(who)),who,op.key,c.name,src,dst);
+  }
+  bytes=encode(candidate);
+ }else{
+  const reserved=join(root,'reserved',file);
+  live(s.reservation,id,base.version+1,file,sha(reserved));
+  const current=json(reserved),op=current.operation;
+  registry(current,who,url,pins,treeText);
+  operation(current,op,who,url,intent);
+  version++;before=sha(reserved);
+  if(phase==='cancel'){
+   // An untouched reservation can be released by its owner only. In particular
+   // a partially saved outbox must be reconciled, never rolled back implicitly.
+   const {operation:ignored,...rest}=current;
+   assert.deepEqual(rest,ix);
+   for(const c of op.changes){
+    const r=versions[c.name];
+    live(r,c.id,c.version,c.file,c.before);db(r.path,c.name,c.before);
+   }
+   bytes=encode(rest);
+  }else if(phase==='ledger'){
+   const c=op.changes[slot];
+   need(c&&Number.isInteger(slot)&&slot>=0,'invalid slot');
+   ({id,version,file,before}=c);
+   live(remote,id,version,file,before);
+   const path=join(root,'stage',file);
+   db(remote.path,c.name,before);db(path,c.name,c.after);
+   for(const entry of op.changes.slice(0,slot)){
+    const r=versions[entry.name];
+    live(r,entry.id,entry.version+1,entry.file,entry.after);
+    db(r.path,entry.name,entry.after);
+   }
+   if(slot)delivery(versions[who].path,who,op.key,c.name,remote.path,path);
+   bytes=readFileSync(path);
+   need(hash(bytes)===c.after,'ledger replaced');
+  }else if(phase==='finish'){
+   for(const c of op.changes){
+    live(versions[c.name],c.id,c.version+1,c.file,c.after);
+    db(join(root,'fetched',c.file),c.name,c.after);
+   }
+   const result=reconcile(current,join(root,'fetched'),who,url,intent.id,versions);
+   need(result.index&&!result.missing.length,'incomplete operation');
+   bytes=encode(result.index);
+  }else throw Error('unsupported save');
+ }
+ live(remote,id,version,file,before);
+ const after=hash(bytes);
+ need(after!==before,'empty write');
+ const path=join(mkdtempSync(join(root,'verified-')),file);
+ writeFileSync(path,bytes,{mode:0o400,flag:'wx'});
+ need(sha(path)===after,'snapshot changed');
+ return {request:{file:path,library_file_id:id,expected_current_version:version},before,after,phase,action:intent.action};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
+ try{console.log(JSON.stringify(prepare(JSON.parse(readFileSync(0,'utf8')))))}
+ catch(e){console.error(e.code||e.message.split('\n')[0]);process.exitCode=1}
+}

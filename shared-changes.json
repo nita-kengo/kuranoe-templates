@@ -127,5 +127,13 @@
       "kuranoe-templates"
     ],
     "details": "全担当の業務手順。tools/WORK-LEDGER.md の overview-check.mjs を使う。変更なし・新着・期限通過・再取得時の表示を通常集計と照合する。受領や書込みはしない。アプリの再配布は不要。"
+  },
+  {
+    "id": "ledger-guard-2026-12-11",
+    "title": "DEV-049 保存直前に登録先と所有部署を照合",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "details": "既存の組織図・索引・台帳の更新に適用。tools/WORK-LEDGER.md の共通保存手順を使い、宛先が異なる場合に原本が変化しないことを複製で確認する。アプリ側の再配布不要。"
   }
 ]

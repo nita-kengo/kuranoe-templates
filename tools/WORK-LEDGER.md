@@ -83,6 +83,28 @@ db と live.json は省略可。通常の finish は更新した部署だけ、�
 node tools/ledger-overview.mjs sync-appendix index.json before.md latest.md "$version" "$sha256" 開発統括 synced.json
 ```
 
+## 保存先の取り違え防止（DEV-049）
+
+通常、再開、復旧、自動処理とも、既存の索引・台帳・組織図への保存は同一コミットの ledger-host.cjs、ledger-writer.cjs、save-check.mjs を経由する。stage は作業コピーを作るだけ。以下にある版指定保存は全てこの入口で行う。照合後に人やAIがIDを再入力して直接置換しない。
+
+実行側で確認した担当名、現行URL、プロジェクト指定の索引と組織図の固定IDを使う。作業フォルダや予約の差出人から権限を決定しない。Node.js 24 を使い、次の3ファイルと direct-ledger.mjs、ledger-delta.mjs、ledger-overview.mjs、workspace.mjs、work-ledger.mjs、thread-inbox.mjs をそろえる。通常の照会にこの処理は不要。
+
+- ledger-host.cjs が公開する connect(tools, readFile, writer, codeDir, auditPath) の戻り値を save とする。writer は ledger-writer.cjs の関数。readFile は固定IDから最新版を専用ディレクトリへ取得し、status、library_file_id、current_version_number、workspace_path、local_metadata_applied を返す実行環境の読込処理。codeDir は検証済みツールの絶対ディレクトリ、auditPath は非公開ログの絶対パス。組織図や台帳の原本をログ先にしない。
+- root は非公開の作業用絶対ディレクトリ。取得した索引、組織図、対象台帳を正規名で置き、stage を出力先とする。reserved と fetched を作る。取得結果は {id,version,path} の形にそろえる。path は必ず実際に読み戻したファイル。版番号は整数。
+- 共通の引数 plan は {root,who,url,pins:{idx,org},base,tree,intent:{id,action},versions:{}}。pins は固定ID、base と tree は取得結果。intent.id は発行した予約ID、action は本人が指示した操作。対象の原本を再確認し、保存は await save({...plan,phase,remote}) で行う。送信内容、宛先、発便番号、ファイル名を途中で変更しない。
+
+| phase | remote と追加引数 | 保存内容 |
+|---|---|---|
+| reserve | base | 変更前と差分を照合した予約。戻り値を reservation とし、読み戻した索引を reserved に原名で複写する |
+| ledger | 予約順の対象台帳の実取得結果。reservation、先頭0の slot を渡す | 所有部署、種別、ID、版、名前、変更前後のハッシュを照合。送信先は実際の控えから同じ原文だけを追記した複製との全バイト一致が必要。戻り値を versions[部署名] に置き、fetched に複写する |
+| finish | reservation。引数にも reservation を含める | 全保存先の再読結果と予約を突合し、確定索引を内部で生成する |
+| cancel | reservation。引数にも reservation を含める | 通常予約の全対象が変更前と一致する場合だけ。versions には再取得した全対象を指定。組織図同期や照合復旧を含む予約は自動解除しない |
+| tree | tree。取締役会が action を tree と指定 | 現行名簿を変えない照合欄の更新に限定する |
+
+開発統括が照合欄を同期する場合は、予約時に sync として {old,digest} を加える。old は索引に一致する組織図旧版のパス、digest は取締役会が通知した現行版の全文ハッシュ。syncAppendix で同期した作業用索引から stage し、base は元の確定版に保つ。受領だけが既に保存された台帳の復旧では、対象が1版差で旧版と原本の対比が可能な場合に限り receiptProjection で索引案を作る。repair に {oldDir,actual,owner} を与え、実取得結果 actual と前版から保存直前にも再検証する。対象台帳を再保存せず、受領操作も再実行しない。
+
+異常時は停止理由を記録する。送信後の確認不能時は同じ保存を繰り返さず、最新の予約と現物の照合を先に行う。保存前の複製や監査記録は確定まで保持する。取得不能、未対応の再編・移行、既存の手動置換や外部アプリには接続先そのものの強制力はない。管理外の経路から代替保存しない。組織再編は別途承認済み対応を照合し、未対応の更新は保留する。
+
 ## 書込みと復旧
 
 本人が同一アカウントでの操作制限を採用。送信元が他部署へ行える操作は送信控えからの受信追記だけ。受領と案件変更は自部署だけ。プログラム外でのファイル全体の置換や別担当のなりすましを物理的に防ぐ仕組みはない。台帳を直接編集しない。ThreadDeckは凍結を維持する。
