@@ -12,11 +12,14 @@ export function buildIndex(doc, groups=aliases) {
   let current;
   for (const p of doc.paragraphs) {
     if (p.text.startsWith('過去ログ参照 ')) {current=undefined;continue;}
-    const m=p.text.match(/^案件\s*([A-Z][A-Z0-9-]*-\d+)(?:\s*[／/]\s*|\s+)便\s*(\d+)(?:\s*[／/]\s*|\s+)(.+)$/);
-    if(m) {
-      current={caseId:m[1],number:Number(m[2]),status:m[3],start:p.startIndex,lines:[]};
+    const m=p.text.match(/^案件\s*([A-Z][A-Z0-9-]*-\d+)(?:\s*[／/]\s*|\s+)便\s*(\d+(?:\s*・\s*(?:便\s*)?\d+)*)(?:\s*[／/]\s*|\s+)(.+)$/);
+    // Preserve one source span per header, even for a batch of receipts.
+    const old=p.text.match(/^([^　\s／/]+)受領\s+([A-Z][A-Z0-9-]*-\d+)(?:\s*[／/]\s*|\s+)便\s*(\d+)(?=\s|$)/);
+    if(m || (old && alias.has(clean(old[1])))) {
+      const numbers=m ? m[2].match(/\d+/g).map(Number) : [Number(old[3])];
+      current={caseId:m?m[1]:old[2],number:numbers[0],numbers,status:m?m[3]:old[1]+'受領',start:p.startIndex,lines:[]};
       records.push(current);
-    } else if (/^案件\s+[A-Z][A-Z0-9-]*-\d+/.test(p.text)) warnings.push(p.text);
+    } else if (old || /^案件\s+[A-Z][A-Z0-9-]*-\d+/.test(p.text)) warnings.push(p.text);
     if(current){current.lines.push(p.text);current.end=p.endIndex;}
   }
   if (!records.length && !doc.paragraphs.some(p=>p.text.startsWith('過去ログ参照 '))) throw Error('形式を原文で確認してください');
@@ -26,14 +29,27 @@ export function buildIndex(doc, groups=aliases) {
     if (record.status.includes('未処理')) {
       const line=record.lines.find(s=>/^宛先[\s：:]/.test(s));
       const to=(line||'').replace(/^宛先[\s：:]+/,'').split(/[、,，]/).map(normalize).filter(Boolean);
+      if (record.numbers.length!==1) { warnings.push(record.lines[0]); continue; }
       if (!to.length || keys.has(key)) warnings.push(record.lines[0]);
       keys.add(key); letters.push({...record,key,to});
     } else {
       const reader=record.status.match(/^(.+?)受領/);
-      if (reader){if(!receipts.has(key)) receipts.set(key,new Set());receipts.get(key).add(normalize(reader[1].replace(/で$/,'')));}
+      if (!reader) continue;
+      let who=normalize(reader[1].replace(/で$/,''));
+      // Only these three BoxNote records use a generic signature. Do not infer other senders.
+      if (who==='専用スレ' && ['DEV-016/9','DEV-022/13','DEV-022/24'].includes(key)) {
+        const original=letters.find(l=>l.key===key);
+        if (record.numbers.length===1 && original?.to.length===1 &&
+            original.to[0]==='宅配番号管理アプリ作成プロジェクト') who=original.to[0];
+      }
+      for (const number of record.numbers) {
+        const id=record.caseId+'/'+number;
+        if (!receipts.has(id)) receipts.set(id,new Set());
+        receipts.get(id).add(who);
+      }
     }
   }
-  return {revision:doc.revisionId, records, letters, receipts, warnings, pending(recipient){
+  return {revision:doc.revisionId, records, letters, receipts, warnings, normalize, pending(recipient){
     const name=normalize(recipient), matches=[], review=[...warnings];
     if(!alias.has(clean(recipient))) review.push('宛先の旧称と後継名を原文で照合');
     for(const letter of letters){
@@ -52,7 +68,11 @@ export const aliases = {
     "★【総合】GPT人格共有基盤プロジェクト2",
     "★【開発統括】アプリ基盤プロジェクト2",
     "★【開発統括】アプリ基盤プロジェクト3",
-    "開発統括（旧・総合スレ）"
+    "開発統括（旧・総合スレ）",
+    "開発統括（指示改定担当）",
+    "アプリ開発プロジェクト・指示改定担当",
+    "★【総合】GPT人格共有基盤プロジェクト2・共通Worker配備担当",
+    "★【総合】GPT人格共有基盤プロジェクト2・ChatGPT会話でエラーを確認した開発担当"
   ],
   "WalkHeading": [
     "WalkHeading開発スレ",
@@ -61,32 +81,70 @@ export const aliases = {
   ],
   "業務改善室": [],
   "デバッグ専門スレ": [
-    "自宅実機検証スレ"
+    "自宅実機検証スレ",
+    "デバッグ部門"
   ],
   "再会メモ専用スレ": [
-    "知人の再認識支援アプリ企画スレ"
+    "知人の再認識支援アプリ企画スレ",
+    "再会メモ"
   ],
   "ThreadDeck": [
     "●ThreadDeck 開発専用スレ",
-    "ThreadDeck開発スレ"
+    "ThreadDeck開発スレ",
+    "ThreadDeck専用スレ"
   ],
   "Gateway開発専用スレ": [
-    "Gateway初期設定の検証スレ"
+    "Gateway初期設定の検証スレ",
+    "Gateway"
   ],
-  "家庭書類管理アプリ専用スレ": [],
-  "宅配番号管理アプリ作成プロジェクト": [],
+  "家庭書類管理アプリ専用スレ": [
+    "家庭書類管理アプリ専用スレ（仮称）",
+    "PaperDesk"
+  ],
+  "宅配番号管理アプリ作成プロジェクト": [
+    "宅配ボックス手帳専用スレ",
+    "BoxNote"
+  ],
   "プロダクトデザイン部": [],
   "システム管理部門": [],
   "セキュリティ部門": [],
-  "●Context Reader読み上げアプリプロジェクト": [],
-  "MelodyVault開発専用スレ": [],
-  "QueryRelay専用スレ": [],
-  "日本語入力・対話校正アプリ専用スレ": [],
+  "●Context Reader読み上げアプリプロジェクト": [
+    "Context Reader",
+    "Context Reader専用スレ",
+    "Context Reader専用開発スレ"
+  ],
+  "MelodyVault開発専用スレ": [
+    "Melody Vault"
+  ],
+  "QueryRelay専用スレ": [
+    "QueryRelay",
+    "AI通信制限回避アプリ作成プロジェクト1"
+  ],
+  "日本語入力・対話校正アプリ専用スレ": [
+    "KanjiGuide"
+  ],
   "経営戦略部門": [],
   "人格共有専門部会": [],
-  "オフラインAI・視覚支援機器研究部会": [],
+  "オフラインAI・視覚支援機器研究部会": [
+    "オフラインAI・視覚支援機器開発プロジェクト"
+  ],
   "マルチプラットフォーム開発専門部門": [],
-  "取締役会": []
+  "取締役会": [],
+  "AsaYomi専用開発スレ": [
+    "AsaYomi",
+    "AsaYomi専用スレ",
+    "AsaYomi（あさよみ）専用開発スレ"
+  ],
+  "探し物アプリ専用開発スレ": [
+    "ItemFinder",
+    "探し物アプリ専用スレ",
+    "「身の回りの探し物」（Kuranoe-ItemFinder）専用開発スレ"
+  ],
+  "探し物タグ開発プロジェクト": [
+    "FinderTag"
+  ],
+  "アバターアプリ開発専用スレ": [],
+  "法務部門": []
 };
 
 /** Keep this cache within one authorized inbox session. Always read the current revision first. */
@@ -99,6 +157,46 @@ export function inboxReader() {
     }
     return previous.index.pending(recipient);
   };
+}
+
+/** Match the complete user turn, without compatibility folding numbers or quotes. */
+export function isOverviewQuery(input, {awaitingNumber=false, quoted=false}={}) {
+  if (quoted || typeof input!=='string') return false;
+  const s=input.trim();
+  return s==='一覧' || (!awaitingNumber && (s==='一' || s==='１'));
+}
+
+/** Read-only receipt counts. The caller supplies the current organization tree.
+ * Interpret priority and progress from the source records, not from counts. */
+export function overview(index, organization) {
+  if (typeof organization!=='string' || !organization.trim()) throw Error('最新の組織図が必要です');
+  const rows=[], review=new Set(index.warnings), names=new Set(), ids=new Set();
+  for (const line of organization.split(/\r?\n/)) {
+    const m=line.match(/^\s*[-*]\s+\[([^\]]+)\]\((https:\/\/chatgpt\.com\/(?:g\/[^/ )]+\/)?c\/([a-f0-9-]+))\)/i);
+    if (!m) {
+      if (/^\s*[-*]\s+\[/.test(line)) review.add('リンク要確認 '+line.split(']')[0]);
+      continue;
+    }
+    const label=m[1], name=index.normalize(label.split('（')[0].trim()), url=m[2];
+    if (names.has(name) || ids.has(m[3])) throw Error('組織図の重複を確認してください '+label);
+    names.add(name); ids.add(m[3]);
+    rows.push({name,label,url,keys:[],cases:new Set()});
+  }
+  if (!rows.length) throw Error('組織図の担当リンクを照合できません');
+  const byName=new Map(rows.map(row=>[row.name,row]));
+  const unique=new Set(), cases=new Set();
+  for (const l of index.letters) {
+    for (const to of new Set(l.to)) {
+      const row=byName.get(to);
+      if (!row) {review.add(l.key+' 宛先要確認 '+to); continue;}
+      if (index.receipts.get(l.key)?.has(to) || row.keys.includes(l.key)) continue;
+      row.keys.push(l.key); row.cases.add(l.caseId);
+      unique.add(l.key); cases.add(l.caseId);
+    }
+  }
+  return {revision:index.revision, rows:rows.map(({cases,...row})=>({...row,
+    letters:row.keys.length, cases:cases.size})), deliveries:rows.reduce((n,r)=>n+r.keys.length,0),
+    letters:unique.size, cases:cases.size, review:[...review]};
 }
 
 export function archiveCandidates(index) {
