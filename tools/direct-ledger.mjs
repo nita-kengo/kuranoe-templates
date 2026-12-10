@@ -81,7 +81,8 @@ export function audit(index,dir){
   const row=summary(d,dir);assert.equal(d.sha256,row.sha256,d.name);
   const db=new DatabaseSync(join(dir,d.file),{readOnly:true});
   try{
-   for(const r of db.prepare('SELECT * FROM route JOIN mail USING(key)').iterate()){
+   const scan=db.prepare('SELECT key,job,seq,sender,digest,source,recipient,direction FROM route JOIN mail USING(key)');
+   for(const r of typeof scan.iterate==='function'?scan.iterate():scan.all()){
     find(r.recipient);find(r.sender);assert.equal(r.key,r.job+'/'+r.seq);
     const sig=JSON.stringify([r.sender,r.digest,r.source]);
     if(seen.has(r.key))assert.equal(seen.get(r.key),sig,'nonunique number');

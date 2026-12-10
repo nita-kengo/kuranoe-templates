@@ -1,4 +1,4 @@
-// DEV-048. Node 24+. All paths refer to a private, single-author working copy.
+// DEV-048. Node 24 or tested Node 22.12+ with node:sqlite. All paths refer to a private, single-author working copy.
 // Callers MUST bind the department from the authenticated context, never a letter.
 // Neither delivery nor import invokes a task, changes deployment or sends notifications.
 import {DatabaseSync} from 'node:sqlite';

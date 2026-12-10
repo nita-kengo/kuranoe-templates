@@ -9,7 +9,8 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath){
  };
  const quote=s=>"'"+s.replace(/'/g,"'\\''")+"'";
  const python=(script,args)=>shell('python3 -c '+quote('import json,os,sys\n'+script)+' <<\'DATA\'\n'+JSON.stringify(args)+'\nDATA');
- const verify=s=>shell('node '+quote(codeDir+'/save-check.mjs')+" <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
+ const node='node --experimental-sqlite --disable-warning=ExperimentalWarning ';
+ const verify=s=>shell(node+quote(codeDir+'/save-check.mjs')+" <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
  const log=event=>python(`p,event=json.load(sys.stdin)
 fd=os.open(p,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
 with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`,[auditPath,event]);
