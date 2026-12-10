@@ -1,0 +1,68 @@
+import {createHash} from 'node:crypto';
+import {readFileSync,writeFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import assert from 'node:assert/strict';
+const digest=s=>createHash('sha256').update(s).digest('hex');
+const marker='## 作業フォルダ照合（DEV-049）';
+const intro=marker+'\n\n先頭から、状態、当時の担当名、会話ID、作業フォルダの照合値、確認方法、初回記録、引継ぎ先の内部名。未登録は省略。旧記録は引継ぎ用。\n\n~~~jsonl\n';
+const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const valid=k=>typeof k==='string'&&/^[0-9a-f]{64}$/.test(k);
+const cid=url=>url?.match(/^https:\/\/chatgpt\.com\/(?:g\/g-[^/]+\/)?c\/([a-f0-9-]+)$/)?.[1];
+const url=id=>'https://chatgpt.com/c/'+id;
+export function folder(cwd=process.cwd()){
+ const id=/^\/workspace\/scratch\/([a-z0-9_-]+)(?:\/|$)/i.exec(cwd)?.[1];
+ return id?digest('kuranoe-workspace-v1:'+id):null;
+}
+export function split(tree){
+ const [base,tail,...extra]=tree.split(intro);
+ assert(!extra.length&&!base.includes(marker),'invalid directory');
+ if(tail===undefined)return {base,rows:[]};
+ const lines=tail.trimEnd().split('\n');
+ assert.equal(lines.pop(),'~~~');
+ const rows=lines.filter(Boolean).map(s=>JSON.parse(s));
+ for(const r of rows)assert(Array.isArray(r)&&r.length===7&&['現行','旧','保留'].includes(r[0])&&r[1]&&uuid.test(r[2])&&valid(r[3])&&['registry','direct'].includes(r[4])&&r[5]&&r[6]);
+ return {base,rows};
+}
+const links=t=>Array.from(t.matchAll(/^\s*- \[([^\]\n]+)\]\((https:\/\/chatgpt\.com\/[^)\s]+)\)/gm),m=>[m[1],cid(m[2])]);
+export function lookup(tree,cwd=process.cwd()){
+ const key=folder(cwd);
+ if(!key)return {status:'id-unavailable'};
+ const {rows,base}=split(tree),items=links(base);
+ const hits=rows.filter(r=>r[3]===key);
+ if(!hits.length)return {status:'not-observed'};
+ if(hits.length!==1||hits[0][0]==='保留')return {status:'ambiguous'};
+ const [state,owner,id,,source,,successor]=hits[0];
+ const matches=items.filter(x=>x[1]===id);
+ if(state==='旧'){
+  const next=rows.filter(r=>r[0]==='現行'&&r[6]===successor&&items.filter(x=>x[1]===r[2]).length===1);
+  return {status:'history-only',owner,former:url(id),successor,current:next.length===1?url(next[0][2]):null};
+ }
+ if(matches.length!==1||rows.filter(r=>r[0]==='現行'&&(r[2]===id||r[6]===successor)).length!==1)return {status:'ambiguous'};
+ return {status:'unique-'+source,owner:successor,title:matches[0][0],url:url(id)};
+}
+export function render(tree,index){
+ assert(!index.operation,'unconfirmed');
+ const {base,rows}=split(tree),items=links(base),deps=index.departments;
+ assert.equal(items.length,deps.length);
+ for(const d of deps)assert(cid(d.url)&&items.filter(x=>x[1]===cid(d.url)).length===1);
+ for(const r of index.urlIdPairs||[]){
+  if(!r.event||!r.at||!valid(r.workspace)||!['direct','registry'].includes(r.source)||!cid(r.url)||r.url!==r.registered)continue;
+  const id=cid(r.url),prev=rows.find(x=>x[1]===r.owner&&x[2]===id&&x[3]===r.workspace);
+  if(prev){if(r.source==='direct')prev[4]='direct';continue}
+  rows.push(['現行',r.owner,id,r.workspace,r.source,r.at,r.owner]);
+ }
+ for(const r of rows){
+  const current=deps.find(d=>d.name===r[6]);
+  if(r[0]==='旧')continue;
+  if(!items.some(x=>x[1]===r[2]))r[0]='旧';
+  else if(!current||cid(current.url)!==r[2]||rows.some(x=>x!==r&&(x[3]===r[3]||x[2]===r[2]&&x[0]!=='旧')))r[0]='保留';
+ }
+ return base.trimEnd()+'\n\n'+intro+rows.map(r=>JSON.stringify(r)).join('\n')+'\n~~~\n';
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
+ const [cmd,path,index,out]=process.argv.slice(2),tree=readFileSync(path,'utf8');
+ if(cmd==='lookup')console.log(JSON.stringify(lookup(tree)));
+ else if(cmd==='render')writeFileSync(out,render(tree,JSON.parse(readFileSync(index,'utf8'))),{flag:'wx'});
+ else throw Error('lookup | render');
+}
