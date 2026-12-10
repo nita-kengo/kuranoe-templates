@@ -90,7 +90,7 @@ function canonical(s){
 export function sample(op,idx,actual,env=process.env,cwd=process.cwd()){
  const registered=canonical(op.url),observed=canonical(actual);
  const workspace=/^\/workspace\/scratch\/([a-z0-9_-]+)(?:\/|$)/i.exec(cwd)?.[1];
- const project=/^https:\/\/chatgpt\.com\/g\/(g-p-[a-z0-9-]+)\/c\//i.exec(actual)?.[1]||
+ const project=/^https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9-]+)?\/c\//i.exec(actual)?.[1]||
    (/^g-p-[a-z0-9-]+$/i.test(env.KURANOE_PROJECT_ID)?env.KURANOE_PROJECT_ID:null);
  const round=['receive','receiveMany'].includes(op.action)&&[op.key].flat().includes('DEV-049/3');
  const initial=!(idx.urlIdPairs||[]).some(r=>r.owner===op.owner&&r.url===(observed||registered)&&r.schema===2);
