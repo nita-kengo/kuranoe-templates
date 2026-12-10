@@ -94,7 +94,8 @@ ICONS = [
     "#315652",
     "M8 1 H16 V4 H15 V10 L22 20 Q23 23 20 23 H4 Q1 23 2 20 L9 10 V4 H8 Z M11 12 L8 17 H16 L13 12 V4 H11 Z"
   ],
-  ["PaperDesk","折り返し付き書類","#294F70","M4 1 H14 L21 8 V23 H4 Z M13 4 V9 H18 Z M7 13 V15 H18 V13 Z M7 18 V20 H15 V18 Z"]
+  ["PaperDesk","折り返し付き書類","#294F70","M4 1 H14 L21 8 V23 H4 Z M13 4 V9 H18 Z M7 13 V15 H18 V13 Z M7 18 V20 H15 V18 Z"],
+  ["AvatarProbe", "顔の吹き出し", "#842F60", "M2 3 H22 V18 H12 L5 23 V18 H2 Z M6 8 V12 H9 V8 Z M15 8 V12 H18 V8 Z"]
 ]
 
 def vector(color, path, launcher=False):
