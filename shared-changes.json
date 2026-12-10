@@ -183,5 +183,13 @@
       "kuranoe-templates"
     ],
     "details": "取締役会の更新と開発統括の独立点検は save.syncDirectory を使用。追記と事前通知済みの同一部署交代に限定。中断後の再照合を tools/handover.test.mjs で検証。アプリの再配布は不要。"
+  },
+  {
+    "id": "dev048-storage-bridge-2026-12-11",
+    "title": "DEV-048 取得結果と保存機能の接続互換性",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "details": "ledger-bridge.cjs で固定IDと版を実ファイル属性に照合する。名前検索なしの受領・発便、一括受領、重複拒否を隔離試験。全担当の共通手順に適用し、アプリ再配布は不要。"
   }
 ]

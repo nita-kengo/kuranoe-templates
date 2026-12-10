@@ -194,7 +194,7 @@ function store(t,{busy=0,ours=false,race=false,uncertain=false,failLedger=false}
  const host=connect(api,read,save,import.meta.dirname,file('wait.log'),async ms=>delays.push(ms));
  const input={who,ownerId:who,url:spec.url,pins:spec.pins,pending:true,
   request:{action:'send',data:{caseId:'DEV-101',number:1,to:[to],subject:'連絡',body:'本文'}}};
- return {start:()=>host.runWhenFree(input),input,writes,delays,objects};
+ return {start:()=>host.runWhenFree(input),input,writes,delays,objects,api,read,file};
 }
 test('他部署の予約解除後に新しい版で一度だけ配信し、再送を防ぐ',async t=>{
  const x=store(t,{busy:2});
@@ -230,4 +230,73 @@ test('所有台帳の取り違え・凍結への送信は保存前に停止',asy
  x.input.ownerId=who;x.input.request.data.to=['ThreadDeck'];
  await assert.rejects(x.start(),/invalid participants/);
  assert.equal(x.writes.length,0);
+});
+
+import bridge from './ledger-bridge.cjs';
+import {execFileSync} from 'node:child_process';
+function portable(t,{damage,lose=false,alter=false}={}){
+ const a=store(t);
+ const exec=a.api.exec_command;
+ let reads=0;
+ const readLatest=async id=>{
+  const r=await a.read(id);
+  delete r.local_metadata_applied;delete r.status;
+  reads++;
+  if(damage==='missing')return r;
+  execFileSync('python3',['-c',`import os,sys
+p,i,v=sys.argv[1:]
+os.chmod(p,0o600)
+os.setxattr(p,'user.library-file-id',i.encode())
+os.setxattr(p,'user.library-file-version',v.encode())`,
+   r.workspace_path,damage==='identity'?'wrong':id,String(r.current_version_number+(damage==='version'?1:0))]);
+  if(damage==='failed')r.status='failed';
+  if(alter&&reads===5)writeFileSync(r.workspace_path,'{}');
+  return r;
+ };
+ const replaceVersioned=async req=>{
+  const r=await a.api.mcp__codex_apps__library_replace_library_file(req);
+  if(lose)throw Error('unknown outcome');
+  return {structuredContent:{structuredContent:{results:[r.structuredContent]}}};
+ };
+ const options={connect,writer:save,codeDir:import.meta.dirname,auditPath:a.file('bridge.log'),exec,readLatest,replaceVersioned};
+ const host=bridge(options);
+ return {...a,options,start:()=>host.runWhenFree(a.input)};
+}
+test('取得時に成功フラグも名前検索もない環境で識別情報を現物照合して送信',async t=>{
+ const a=portable(t);
+ assert.equal((await a.start()).status,'verified');
+ assert.deepEqual(a.writes,['index',who,to,'index']);
+});
+test('識別情報不足・別ID・版不一致・取得失敗・同版で内容変更のとき保存しない',async t=>{
+ for(const damage of ['missing','identity','version','failed']){
+  const a=portable(t,{damage});await assert.rejects(a.start());assert.deepEqual(a.writes,[]);
+ }
+ const b=portable(t,{alter:true});
+ await assert.rejects(b.start());assert.deepEqual(b.writes,[]);
+ assert.throws(()=>bridge({...b.options,replaceVersioned:undefined}));
+});
+test('保存応答が不明なら再試行しない',async t=>{
+ const a=portable(t,{lose:true});
+ await assert.rejects(a.start(),e=>e.unconfirmed);
+ assert.deepEqual(a.writes,['index']);
+});
+test('受領側が14便を一括受領し、月別履歴と照合して二重受領を防止',async t=>{
+ const a=portable(t);
+ const sender=bind(who,a.file(filename(who))),items=[];
+ for(let number=1;number<=14;number++){
+  const key=sender.send({caseId:'DEV-450',number,to:[to],subject:'案内',body:String(number)});
+  sender.deliver(key,to,a.file(filename(to)));
+  items.push({key,digest:sender.read(key).digest,summary:'確認'+number});
+ }
+ const ix=JSON.parse(readFileSync(a.file(idx)));
+ for(const d of ix.departments)d.sha256=hash(readFileSync(a.file(d.file)));
+ const ready=audit(ix,join(a.file(idx),'..'));
+ writeFileSync(a.file(idx),JSON.stringify(ready));
+ Object.assign(a.input,{who:to,ownerId:to,url:ready.departments.find(d=>d.name===to).url,request:{action:'receiveMany',data:{items}}});
+ const result=await a.start();
+ assert.equal(result.status,'verified');
+ const end=JSON.parse(readFileSync(result.done.path));
+ assert.equal(end.pending,0);assert.equal(end.received,14);
+ assert.deepEqual(end.lastOperation.key,items.map(m=>m.key));
+ await assert.rejects(a.start());assert.deepEqual(a.writes,['index',to,'index']);
 });

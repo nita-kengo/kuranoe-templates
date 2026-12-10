@@ -28,6 +28,18 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
   if(s.phase==='reserve'&&s.repair)required.push(s.repair.actual);
   if(s.phase==='ledger'&&s.slot>0)required.push(s.versions[s.who]);
   if(['finish','cancel'].includes(s.phase))required.push(...Object.values(s.versions));
+  if(tools.ledgerVerifyById===true){
+   // No name-search dependency. Check each distinct live file immediately
+   // before writing. A failed read is never replaced by a cached receipt.
+   const seen=new Map(),rows=[];
+   for(const r of required){
+    if(!seen.has(r.id))seen.set(r.id,await read(r.id));
+    const current=seen.get(r.id);
+    if(current.version===r.version&&current.sha256!==r.sha256)throw Error('same version changed');
+   }
+   for(const r of seen.values())rows.push({id:r.id,version:r.version,file:r.path.split('/').pop()});
+   return {required,rows};
+  }
   const names=[...new Set(required.map(r=>r.path.split('/').pop()))],rows=[];
   for(let i=0;i<names.length;i+=5){
    const res=await tools.mcp__codex_apps__library_search({search_query:names.slice(i,i+5).map(n=>({q:'"'+n+'"',search_title_only:true})),result_format:'metadata_only',top_k:20});

@@ -1,0 +1,82 @@
+// Host integration only. No IDs, names, locations or methods from envelopes.
+// Trusted callbacks use the same storage contract as native versioned I/O.
+module.exports=function bridge({tools,connect,writer,codeDir,auditPath,transferHelper,
+ exec=tools?.exec_command,readLatest,replaceVersioned=tools?.mcp__codex_apps__library_replace_library_file}){
+ const need=(v,m)=>{if(!v)throw Error(m)};
+ const path=p=>typeof p==='string'&&p.startsWith('/')&&!/[\x00-\x1f]/.test(p);
+ const quote=s=>"'"+s.replace(/'/g,"'\\''")+"'";
+ need([exec,connect,writer,replaceVersioned].every(x=>typeof x==='function'),'missing host or versioned write');
+ need(path(codeDir)&&path(auditPath),'private host paths');
+ const shell=async cmd=>{
+  const r=await exec({cmd,max_output_tokens:2048});
+  need(r?.exit_code===0&&typeof r.output==='string','local file verification failed');
+  return r.output.trim();
+ };
+ const unwrap=r=>{
+  need(r&&!r.isError,'connector failure');
+  const x=r.structuredContent?.structuredContent??r.structuredContent??
+    (r.content?.[0]?.text?JSON.parse(r.content[0].text):r);
+  need(x&&!x.isError&&x.success!==false&&(!x.status||x.status==='succeeded'),'operation failed');
+  return x;
+ };
+ const metadata=(x,id)=>{
+  const version=x.current_version_number;
+  need(x.library_file_id===id&&Number.isSafeInteger(version)&&version>=0,'unverified id or version');
+  const keys=new Set();
+  for(const a of x.xattrs??[]){
+   need(!keys.has(a.name),'duplicate metadata');keys.add(a.name);
+   if(a.name==='user.library-file-id')need(a.value===id,'conflicting file id');
+   if(a.name==='user.library-file-version')need(String(a.value)===String(version),'conflicting file version');
+  }
+  return version;
+ };
+ if(readLatest===undefined){
+  need(typeof tools?.mcp__codex_apps__library_prepare_materialize==='function'&&path(transferHelper),'missing transfer helper');
+  readLatest=async id=>{
+   const base=await shell("python3 -c "+quote("import sys,tempfile,os;print(tempfile.mkdtemp(prefix='read-',dir=os.path.dirname(sys.argv[1])))")+" "+quote(auditPath));
+   need(path(base),'private read directory');
+   const q=unwrap(await tools.mcp__codex_apps__library_prepare_materialize({
+    items:[{library_file_id:id}],destination:{directory:base}}));
+   need(q.transfers?.length===1,'ambiguous download');
+   const t=q.transfers[0];
+   metadata(t,id);
+   need(path(t.workspace_path)&&t.workspace_path===base+'/'+t.file_name&&
+     !t.file_name.includes('/')&&!['.','..'].includes(t.file_name),'unexpected download path');
+   const got=await shell('python3 '+quote(transferHelper)+' apply-xattrs '+quote(t.workspace_path)+
+    " <<'TRANSFER'\n"+JSON.stringify(t)+"\nTRANSFER");
+   need(got===t.workspace_path,'incomplete download');
+   return t;
+  };
+ }
+ need(typeof readLatest==='function','missing read method');
+ const used=new Set();
+ const readFile=async id=>{
+  const r=unwrap(await readLatest(id)),p=r.workspace_path,version=metadata(r,id);
+  need(path(p)&&!used.has(p)&&r.local_metadata_applied!==false,'missing or reused local copy');
+  used.add(p);
+  // Transfer descriptors may omit status and local_metadata_applied.
+  // Only derive a success receipt after checking the actual file attributes.
+  const proof=await shell('python3 -c '+quote(`import json,os,sys,stat
+p,i,v=json.load(sys.stdin)
+fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+if not stat.S_ISREG(os.fstat(fd).st_mode): raise ValueError()
+if os.getxattr(fd,"user.library-file-id").decode()!=i: raise ValueError()
+if os.getxattr(fd,"user.library-file-version").decode()!=str(v): raise ValueError()
+os.close(fd)
+print("checked")`)+" <<'METADATA'\n"+JSON.stringify([p,id,version])+"\nMETADATA");
+  need(proof==='checked','missing file identity');
+  return {workspace_path:p,library_file_id:id,current_version_number:version,
+          status:'succeeded',local_metadata_applied:true};
+ };
+ const adapter={exec_command:exec,ledgerVerifyById:true,
+  mcp__codex_apps__library_replace_library_file:async req=>{
+   need(path(req.file)&&req.library_file_id&&Number.isSafeInteger(req.expected_current_version)&&
+    req.expected_current_version>=0,'invalid conditional write');
+   const result=unwrap(await replaceVersioned(req));
+   const body=result.results?result.results.length===1?result.results[0]:null:result;
+   need(body&&(!body.status||body.status==='succeeded')&&!body.isError&&body.success!==false,'invalid write response');
+   need(metadata(body,req.library_file_id)===req.expected_current_version+1,'unconfirmed version');
+   return {structuredContent:body};
+  }};
+ return connect(adapter,readFile,writer,codeDir,auditPath);
+};

@@ -46,6 +46,32 @@ const result = await save.runWhenFree({who, url, pins, ownerId, request, pending
 - 他担当の正常な予約中、または保存要求を一度も出していない時点で索引の版が進んだ場合だけ、2、4、8、16、16秒を基準に毎回1秒未満のずれを加えて待つ。初回を含め6回まで。これは待機時間の上限であり、取得・検証・保存の時間は別。先着順の保証はない。宛先の入れ替わり、便番号の競合、処理済みの便や記録、内容・所有者の相違は停止し、再照合する。
 - verified では done の確定索引の lastOperation.id と operation が一致し、予約がなく、versions の各再読先で原文・履歴・反映結果が一致することを確認。busy は未送信。自部署の予約を発見した reconcile は既存操作を照合し、新規に発行しない。例外時は auditPath の記録、予約、実物を確認する。保存応答が不明、途中の確定失敗、版指定書込後の競合では自動再実行しない。時刻で他部署の予約を解除しない。
 
+### 保存先の識別情報を取得できないとき（DEV-048）
+
+通常の取得と版指定保存はできるが、名前検索がない、取得結果に status や local_metadata_applied がなく接続できない、接続関数の名前が違う場合は、同じ版の `ledger-bridge.cjs` を使う。内容を読んだだけでは受領にならない。本人の処理指示を受けた担当が、自部署分を保存する。旧通知の再実行・代理受領はしない。
+
+1. 通常更新の一式に ledger-bridge.cjs を加える。署名済みURLを手で取得せず、固定IDから最新版を取得できる実行側で起動する。Node.js の単独プロセスに外部保存の権限はない。確認済みの ledger-host.cjs、ledger-writer.cjs、ledger-bridge.cjs の各 CommonJS エクスポートを順に connect、writer、bridge とする。
+2. 公式の固定ID取得・条件付き保存と exec_command が使えるホストでは、下の例を使用。transferHelper は実行環境で提供される library_file_transfer.py の絶対パス。監査ログは新規の非公開作業先に置く。
+
+```js
+const save = bridge({tools, connect, writer, codeDir, auditPath, transferHelper})
+// 自分宛ての未受領だけを登録順に照合する。items の各要素は {key, digest, summary}。
+// digest は bind(...).read(key) の原文照合値、summary は各便を読んでまとめた受領要約。
+const request = {action:'receiveMany', data:{items}}
+const result = await save.runWhenFree({who, url, ownerId, pins, request, pending})
+```
+
+3. 実行側で機能名が異なる場合は、冒頭だけ次の接続に変える。認証済みの実行側が提供する関数を渡す。受信本文の値を実行しない。
+
+```js
+const save = bridge({connect, writer, codeDir, auditPath, exec, readLatest, replaceVersioned})
+```
+
+- exec({cmd,max_output_tokens}) はシェル実行結果 {exit_code,output} を返す。readLatest(id) は指定IDから一回ごとに新しい場所へ正式に取得し、属性適用後に {library_file_id,current_version_number,workspace_path} を返す。版は0を含む整数。成功フラグを手で足さない。実ファイルの user.library-file-id と user.library-file-version の両方を照合してから共通入口に渡す。
+- replaceVersioned(req) は既存の版指定保存機能をそのまま呼び、結果のID・新しい版・返された属性を含む取得結果を返す。req は ledger-writer.cjs が検証した file、library_file_id、expected_current_version を変更せず渡す。新規作成・無条件更新には変換しない。保存先、版、パスの再入力は禁止。
+- 保存直前に対象を固定IDで再取得し、版・名前と同版の内容を照合する。通常の版指定予約・台帳保存・再読・確定を維持する。verified では保存後の月別履歴と未受領を再確認する。受領済みでも対応が必要な案件は別途追跡する。
+- 属性の欠落、実行環境での版指定保存機能自体の欠落、矛盾、保存の応答不明は保留する。既に予約・書込みを試みた場合は再実行前にその結果を照合する。障害通知に加え、本人には停止段階・エラーの種類・実行版・保存要求前後の別を知らせる。本文、認証情報、識別値は通知に含めない。
+
 ### 台帳を使えないときの障害連絡
 
 Node.js や索引から独立した非公開の障害通知を使う。本文・会話URL・作業フォルダ・照合値・認証情報・操作命令を含めない。送信担当が自部署の異常を知らせる場合に限る。公開先、旧受信文書、他部署の台帳へ書かない。Python 3 と同じ版の thread-inbox.mjs が必要。
@@ -172,6 +198,7 @@ node tools/ledger-overview.mjs sync-appendix index.json before.md latest.md "$ve
 request.json で action と data を渡す。data に操作者・宛先DBのパスを指定しない。
 
 - record は event, job, kind, text, state, decision, next, assignee, hold, resume, artifact。本人の指示・進捗の記録ごとに固有の event を決め再試行で維持する。毎回最新値を渡す。保留・本人判断待ち・確認待ちは理由と再開条件が必要。
+- receiveMany は登録順の items 配列を data に置き、各要素に key、digest、summary を渡す。対象外の便を飛ばさず、自部署の受領済み便は除く。
 - receive は key（例 DEV-123/1）, summary, digest。本人が処理を指示したときだけ実行する。
 - send は caseId, number, to（内部名の配列）, subject, body, parents（同一案件の返信元キー配列）。新案件は nextNumbers にない未使用番号、便1から。返信は元案件の nextNumbers 値。既存便の再送は禁止。同じ案件への同時返信で競合したら、確定済みの送信控えを確認し同じ内容を再登録しない。
 
