@@ -82,8 +82,56 @@ function active(index,owner,url){
  assert(owner!=='ThreadDeck','frozen');
  const find=registry(index);assert.equal(find(owner).url,url,'conversation mismatch');return find;
 }
+// DEV-049. Diagnostics only. Neither a URL source nor authorization.
+function canonical(s){
+ const m=/^https:\/\/chatgpt\.com\/(?:g\/g-[^/?#\s]+\/)?c\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?(?:[?#].*)?$/i.exec(s);
+ return m?'https://chatgpt.com/c/'+m[1].toLowerCase():null;
+}
+export function sample(op,idx,actual,env=process.env){
+ const registered=canonical(op.url),observed=canonical(actual);
+ const fp=(prefix,s)=>s?hash(prefix+s):null;
+ return {event:op.id,at:op.started,owner:op.owner,orgVersion:idx.org_version,
+  registered,url:observed||registered,source:observed?'direct':actual?'invalid':'registry',
+  thread:fp('kuranoe-dept-probe-v1:',env.CODEX_THREAD_ID),
+  session:fp('kuranoe-session-v1:',env.CODEX_SESSION_ID),
+  environment:fp('kuranoe-env-v1:',env.CODEX_ENVIRONMENT_ID)};
+}
+export function probeReport(idx){
+ const seen=new Set(),alerts=[],groups=new Map(),byUrl=new Map(),byId=new Map(),previous=new Map(),moves=[];
+ const rows=idx.urlIdPairs||[];
+ for(const r of rows){
+  if(!r.event||seen.has(r.event))continue;
+  seen.add(r.event);
+  const warn=(type,field,old)=>alerts.push({type,field,prior:old?.event,current:r.event,
+    evidence:old?.source==='direct'&&r.source==='direct'?'direct':'review'});
+  if(!r.url||r.source==='invalid'){warn('invalid-url','url');continue}
+  if(r.url!==r.registered)warn('registry-mismatch','url');
+  const prev=previous.get(r.owner);
+  if(prev&&prev.url!==r.url)moves.push({from:prev.event,to:r.event,owner:r.owner,
+   evidence:prev.source==='direct'&&r.source==='direct'?'direct':'review',
+   threadChanged:prev.thread&&r.thread?prev.thread!==r.thread:null});
+  previous.set(r.owner,r);
+  for(const field of ['thread','session','environment']){
+   const value=r[field];if(!value)continue;
+   const uk=field+':'+r.url,ik=field+':'+value;
+   const gk=JSON.stringify([r.owner,r.url,field,r.source]);
+   let g=groups.get(gk);
+   if(!g){g={owner:r.owner,url:r.url,field,source:r.source,first:r.at,count:0,same:0,changed:0};groups.set(gk,g)}
+   if(g.count)g.lastHash===value?g.same++:g.changed++;
+   g.count++;g.last=r.at;g.lastHash=value;
+   // Compare independent direct evidence separately, even after unconfirmed observations.
+   for(const scope of r.source==='direct'?['all','direct']:['all']){
+    const a=byUrl.get(scope+uk),b=byId.get(scope+ik);
+    if(a&&a[field]!==value&&(scope==='direct'||a.source!=='direct'||r.source!=='direct'))warn('url-many-ids',field,a);
+    if(b&&b.url!==r.url&&(scope==='direct'||b.source!=='direct'||r.source!=='direct'))warn('id-many-urls',field,b);
+    byUrl.set(scope+uk,r);byId.set(scope+ik,r);
+   }
+  }
+ }
+ return {groups:[...groups.values()],moves,alerts,unobserved:idx.departments.filter(d=>!rows.some(r=>r.owner===d.name&&r.thread&&r.url===canonical(d.url))).map(d=>d.name)};
+}
 // No cloud changes here. Publish the reservation with a version check BEFORE uploading any file.
-export function stage(index,dir,owner,url,req,output){
+export function stage(index,dir,owner,url,req,output,actual){
  const idx=structuredClone(index),find=active(idx,owner,url);
  assert(!idx.operation,'operation in progress');
  const {action,data}=req;
@@ -132,6 +180,7 @@ export function stage(index,dir,owner,url,req,output){
  const temp={};remember(temp,deltas);
  const id=hash(JSON.stringify(changes));
  idx.operation={id,owner,url,action,key,started:now(),changes,deltas:temp.deltas};
+ idx.operation.sample=sample(idx.operation,idx,actual);
  save(join(output,'reserve.json'),idx);
  return idx;
 }
@@ -165,13 +214,11 @@ export function reconcile(index,dir,owner,url,id,live){
   }finally{db.close()}
  }
  if(op.deltas)remember(idx,op.deltas.filter(d=>op.changes.some(c=>c.name===d.name&&c.id===d.id&&d.from===c.before&&d.to===c.after&&c.version===d.ver)));
- // Diagnostic only, never grants privileges or changes the binding. No raw IDs.
- const raw=process.env.CODEX_THREAD_ID;
- if(raw){
-  const fingerprint=hash('kuranoe-dept-probe-v1:'+raw),day=now().slice(0,10);
-  idx.observations??=[];
-  if(!idx.observations.some(r=>r.day===day&&r.owner===owner&&r.fingerprint===fingerprint))
-   idx.observations.push({owner,day,fingerprint});
+ // Keep the original stage snapshot even if recovery runs elsewhere.
+ const r=op.sample;
+ if(r&&r.event===id&&r.owner===owner&&r.registered===canonical(url)&&r.at===op.started){
+  idx.urlIdPairs??=[];
+  if(!idx.urlIdPairs.some(x=>x.event===id))idx.urlIdPairs.push(r);
  }
  idx.lastOperation={id,owner,action:op.action,key:op.key,at:now()};
  delete idx.operation;
@@ -181,9 +228,10 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  const [cmd,file,dir,owner,url,a,b,c]=process.argv.slice(2),index=get(file);
  if(cmd==='read')console.log(JSON.stringify(read(index,dir,owner,url)));
  else if(cmd==='audit')console.log(JSON.stringify(audit(index,dir),null,2));
- else if(cmd==='stage')console.log(JSON.stringify(stage(index,dir,owner,url,get(a),b).operation));
+ else if(cmd==='probe')console.log(JSON.stringify(probeReport(index)));
+ else if(cmd==='stage')console.log(JSON.stringify(stage(index,dir,owner,url,get(a),b,c).operation));
  else if(cmd==='finish'){
   const r=reconcile(index,dir,owner,url,a,get(b));if(r.index)save(c,r.index);
-  console.log(JSON.stringify({missing:r.missing,ready:!!r.index}));
- }else throw Error('read | audit | stage | finish');
+  console.log(JSON.stringify({missing:r.missing,ready:!!r.index,DEV049:r.index?probeReport(r.index).alerts.filter(x=>x.current===a):[]}));
+ }else throw Error('read | audit | probe | stage | finish');
 }
