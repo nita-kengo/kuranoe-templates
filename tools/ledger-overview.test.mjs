@@ -135,8 +135,8 @@ test('凍結と受領の境界、保留中に届いた便、別担当への影�
  assert.equal(late.report.holds[0][2],'本人判断待ち');
 });
 test('一覧の合図は変更しない',()=>{
- for(const x of ['一覧',' 一 ','１'])assert.ok(isOverviewQuery(x));
- for(const x of ['1','次','「一」','一覧にして'])assert.ok(!isOverviewQuery(x));
+ for(const x of ['一覧',' 一 ','１',' 1 '])assert.ok(isOverviewQuery(x));
+ for(const x of ['10','11','次','「一」','一覧にして'])assert.ok(!isOverviewQuery(x));
  assert.ok(!isOverviewQuery('１',{awaitingNumber:true}));
  assert.ok(!isOverviewQuery('一覧',{quoted:true}));
 });

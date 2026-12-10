@@ -171,10 +171,10 @@ export function inboxReader() {
 }
 
 /** Match the complete user turn, without compatibility folding numbers or quotes. */
-export function isOverviewQuery(input, {awaitingNumber=false, quoted=false}={}) {
-  if (quoted || typeof input!=='string') return false;
+export function isOverviewQuery(input, {awaitingNumber=false, quoted=false, inEnvelope=false}={}) {
+  if (quoted || inEnvelope || typeof input!=='string') return false;
   const s=input.trim();
-  return s==='一覧' || (!awaitingNumber && (s==='一' || s==='１'));
+  return s==='一覧' || (!awaitingNumber && (s==='一' || s==='１' || s==='1'));
 }
 
 /** Read-only receipt counts. The caller supplies the current organization tree.

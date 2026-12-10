@@ -31,11 +31,11 @@ node tools/direct-ledger.mjs read index.json db "$owner" "$url"
 ```
 
 3. 発言ごとに冒頭と入力を戻す直前に読み直す。明確な質問で回答待ちなら終了直前だけ省略できる。受領前に自部署の bind(owner,path).read(key) で全文と digest を確認する。履歴は history の month を指定して参照し、受領と仕事の完了を分ける。送信側は sent、受領確認は宛先の history または確定済み索引の pendingKeys で照合する。旧受領の複写を新規受領の根拠にしない。edges は本文参照と返信を分ける。
-4. 「一覧」「一」「１」は最新の組織図と索引を読み取り専用で使う。departments の progress、pending、cases、pendingKeys を参照し、同報の延べ件数 pending と実便数 uniquePending を分ける。unchecked は完了も停滞も未確認。operation 中の関係先、版のずれ、取得失敗は未確定と示し、必要な台帳だけを照合する。冒頭・終了時とも更新しない。「次」では未受領を登録順に処理し、60秒以上ならすぐ再確認する。
+4. 「一覧」「一」「１」「1」は最新の組織図と索引を読み取り専用で使う。departments の progress、pending、cases、pendingKeys を参照し、同報の延べ件数 pending と実便数 uniquePending を分ける。unchecked は完了も停滞も未確認。operation 中の関係先、版のずれ、取得失敗は未確定と示し、必要な台帳だけを照合する。冒頭・終了時とも更新しない。「次」では未受領を登録順に処理し、60秒以上ならすぐ再確認する。
 
-## 「一覧」「一」「１」の標準手順（DEV-047）
+## 「一覧」「一」「１」「1」の標準手順（DEV-047）
 
-担当を維持し、単独の合図で使う。直前の番号選択を優先する。「次」や半角の 1 では起動しない。通常の受信確認を兼ねるので同じ時点の取得を重ねない。開始時、回答直前とも最新の版を確認する。外部への保存、発便、受領、実行、承認は行わない。
+担当を維持し、本人の入力全体から前後の空白だけを除いて isOverviewQuery で判定する。番号回答を求めた直後は awaitingNumber を指定し、「一」「１」「1」は選択として扱う。「一覧」は常に照会。引用や送り状の本文を切り出して判定せず、引用には quoted、送り状には inEnvelope を指定する。文中の語、「10」「11」「次」は対象外。通常の受信確認を兼ねるので同じ時点の取得を重ねない。開始時、回答直前とも最新の版を確認する。外部への保存、発便、受領、実行、承認は行わない。
 
 Node.js 24 で同じコミットの overview-check.mjs、inbox-check.mjs、ledger-overview.mjs、workspace.mjs、direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs、ledger-delta.mjs を使う。
 

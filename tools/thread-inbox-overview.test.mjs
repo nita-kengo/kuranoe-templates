@@ -19,11 +19,18 @@ const tree=['PaperDesk（家庭書類庫）','システム管理部門','開発�
   '- ['+n+'](https://chatgpt.com/c/a-'+i+')').join('\n');
 
 test('照会と番号回答と引用の区別',()=>{
-  for (const s of [' 一覧\n','　１　','一']) assert.ok(isOverviewQuery(s));
-  for (const s of ['一','１']) assert.ok(!isOverviewQuery(s,{awaitingNumber:true}));
+  for (const s of [' 一覧\n','　１　','一','1','　1　',' 1\n']) assert.ok(isOverviewQuery(s));
+  for (const s of ['一','１','1']) assert.ok(!isOverviewQuery(s,{awaitingNumber:true}));
   assert.ok(isOverviewQuery('一覧',{awaitingNumber:true}));
   assert.ok(!isOverviewQuery('一覧',{quoted:true}));
-  for (const s of ['1','①','「一」','一覧を表示','便１','次','次の1件','次に進みましょう','']) assert.ok(!isOverviewQuery(s));
+  for (const s of ['10','11','1件','１1','「1」','> 1','案件 DEV-047 ／ 便 14\n1','①','「一」','一覧を表示','便１','次','次の1件','次に進みましょう','']) assert.ok(!isOverviewQuery(s));
+});
+test('合図を含む引用・送り状と数値型は照会しない',()=>{
+  for (const s of ['一覧','一','１','1']) {
+    assert.equal(isOverviewQuery(s,{quoted:true}),false);
+    assert.equal(isOverviewQuery(s,{inEnvelope:true}),false);
+  }
+  for (const s of [1,null,undefined]) assert.equal(isOverviewQuery(s),false);
 });
 test('一括受領は各便に限定、同報先の個別受領、異なる記法、重複しない集計',()=>{
   const index=buildIndex(doc), before=JSON.stringify([...index.receipts].map(([k,v])=>[k,[...v]]));
