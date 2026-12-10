@@ -135,5 +135,13 @@
       "kuranoe-templates"
     ],
     "details": "既存の組織図・索引・台帳の更新に適用。tools/WORK-LEDGER.md の共通保存手順を使い、宛先が異なる場合に原本が変化しないことを複製で確認する。アプリ側の再配布不要。"
+  },
+  {
+    "id": "security-dispatch-2026-12-11",
+    "title": "DEV-048 セキュリティ定期点検の部署別配信",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "details": "セキュリティ定期点検だけが対象。復元後は設定全文と実行条件を照合し、共通保存の模擬試験で宛先と再開手順を確認。アプリ再配布不要。"
   }
 ]
