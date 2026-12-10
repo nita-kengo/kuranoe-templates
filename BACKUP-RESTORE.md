@@ -107,3 +107,7 @@
 python3 tools/ledger-backup.py save "$kind" current previous base "$index_version" "$new_zip"
 python3 tools/ledger-backup.py restore "$new_zip" verified base
 ```
+
+### 負荷点検の直接配信（DEV-048）
+
+「開発サービスの負荷と利用制限を点検」は非公開の設定控えから指示全文と周期を復元し、保存後に再読する。部署別台帳の複製で登録先、送信控えと受信原文の一致、重複防止を検証する。旧受信箱の便を再送しない。
