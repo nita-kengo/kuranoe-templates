@@ -1,0 +1,131 @@
+// Private, read-only inbox check. The caller resolves the operator independently.
+// Never trust old metadata as the live observation. No receipt authorizes a write.
+import {readFileSync,writeFileSync,existsSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {sameDirectory} from './workspace.mjs';
+const sha=b=>createHash('sha256').update(b).digest('hex');
+const get=p=>JSON.parse(readFileSync(p,'utf8'));
+const need=(ok,reason)=>{if(!ok)throw Error(reason)};
+const names={idx:'Kuranoe-Work-Index.json',org:'Kuranoe-Organization-Tree.md'};
+const valid=v=>v&&typeof v.id==='string'&&v.id.length>0&&Number.isSafeInteger(v.version)&&v.version>=0;
+
+// Compare latest metadata by stable file ID, even if an upload temporarily changed the name.
+export function refresh(saved,latest){
+ if(!Array.isArray(latest)){
+  const rows=(latest?.structuredContent||latest)?.results;
+  need(Array.isArray(rows),'metadata');
+  latest=rows.map(x=>({id:x.library_file_id,version:/^(0|[1-9][0-9]*)$/.test(String(x.version_id))?Number(x.version_id):NaN}));
+ }
+ need(Object.keys(saved).length===3,'receipt count');
+ const changed=[];
+ for(const [key,v] of Object.entries(saved)){
+  need(valid(v),'local receipt');
+  const hits=latest.filter(x=>x?.id===v.id);
+  need(hits.length===1&&valid(hits[0])&&hits[0].version>=v.version,'missing, ambiguous or older metadata');
+  if(hits[0].version!==v.version)changed.push(key);
+ }
+ return changed;
+}
+
+// Reopen the verified local file every time. The history view joins the mail,
+// recipient and receipt journal. Do not fetch originals or jobs for an empty inbox.
+function empty(path,d){
+ need(!['-wal','-shm','-journal'].some(s=>existsSync(path+s)),'not a closed snapshot');
+ const db=new DatabaseSync(path,{readOnly:true});
+ try{
+  db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
+  const ids=db.prepare('SELECT id,owner FROM identity').all();
+  need(ids.length===1&&ids[0].owner===d.name&&ids[0].id===sha(d.name).slice(0,16),'wrong owner');
+  need(!db.prepare('SELECT 1 FROM inbox LIMIT 1').get(),'inbox changed');
+  const stats=db.prepare(`SELECT count(*) n,
+   count(CASE WHEN r.recipient=? AND m.key=m.job||'/'||m.seq AND EXISTS(
+    SELECT 1 FROM history h WHERE h.key=r.key AND h.job=m.job AND h.seq=m.seq
+      AND h.recipient=r.recipient AND h.month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'
+      AND substr(h.month,6,2) BETWEEN '01' AND '12') THEN 1 END) confirmed
+   FROM route r LEFT JOIN mail m USING(key) WHERE r.direction='in'`).get(d.name);
+  need(stats.n===stats.confirmed&&stats.n===d.incoming&&stats.n===d.received,'monthly history mismatch');
+ }finally{db.close()}
+}
+
+// For the initial observation, receipts come from fresh downloads of the fixed
+// project files and the owner's DB. For a repeat, supply the earlier local stamp
+// and an independent fresh batch of latest IDs and versions.
+export async function check(dir,owner,url,receipts,{latest,next=false}={}){
+ const keys=['idx','org',owner],first=latest===undefined;
+ need(owner&&url&&new Set(keys).size===3&&keys.every(k=>valid(receipts[k]))&&
+  new Set(keys.map(k=>receipts[k].id)).size===3,'incomplete receipts');
+ const pinned=Object.fromEntries(keys.map(k=>[k,receipts[k]]));
+ if(!first){
+  const changed=refresh(pinned,latest);
+  if(changed.length)return {report:{status:'refresh',files:changed}};
+ }
+ const stamp=Object.create(null);
+ function load(k,path){
+  const raw=readFileSync(path),sum=sha(raw),v=pinned[k];
+  need(first&&v.sha256===undefined||v.sha256===sum,'local copy changed');
+  stamp[k]={id:v.id,version:v.version,sha256:sum};
+  return raw;
+ }
+ const index=JSON.parse(load('idx',join(dir,names.idx)));
+ const tree=load('org',join(dir,names.org)).toString('utf8');
+ need(index.mode==='direct'&&index.cutover?.at,'cutover');
+ const ds=index.departments,d=ds.find(x=>x.name===owner);
+ need(d&&d.url===url&&/^https:\/\/chatgpt\.com\/c\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(url),'conversation');
+ need(sameDirectory(index,tree)&&stamp.org.version>=Number(index.org_version)&&
+   (stamp.org.version!==Number(index.org_version)||stamp.org.sha256===index.org_sha256),'directory');
+ for(const k of ['url','name','file','library_file_id'])need(ds.filter(x=>x[k]===d[k]).length===1,'ambiguous '+k);
+ const changes=index.operation?.changes;
+ if(index.operation)need(Array.isArray(changes)&&changes.length&&changes.every(c=>c?.name!==owner&&
+   ds.some(x=>x.name===c?.name&&x.library_file_id===c.id&&x.file===c.file)),'update pending');
+ need(d.file==='Kuranoe-Work-'+sha(owner).slice(0,16)+'.sqlite'&&d.library_file_id===pinned[owner].id&&
+  d.version===pinned[owner].version,'ledger version');
+ const path=join(dir,d.file);
+ load(owner,path);
+ need(stamp[owner].sha256===d.sha256,'ledger hash');
+ need(Array.isArray(d.pendingKeys)&&d.pending===d.pendingKeys.length&&
+  d.cases===new Set(d.pendingKeys.map(x=>x.split('/')[0])).size&&
+  Number.isSafeInteger(d.received)&&d.received>=0&&d.incoming===d.pending+d.received,'summary');
+ if(d.pending===0)empty(path,d);
+ if(d.pending||next){
+  const {read}=await import('./direct-ledger.mjs');
+  const full=read(index,dir,owner,url);
+  need(!full.updating&&JSON.stringify(full.pending.map(m=>m.key))===JSON.stringify(d.pendingKeys),'pending keys');
+  return {stamp,report:{owner,pending:d.pending,letters:full.pending,...(next?{jobs:full.jobs}:{})}};
+ }
+ return {stamp,report:{owner,pending:0}};
+}
+
+// Reuse unchanged bytes only if the earlier stamp still matches them. The
+// changed files must have actual acquisition receipts matching the latest batch.
+export async function reload(dir,owner,url,stamp,latest,fetched,next=false){
+ const required=refresh(stamp,latest),merged={...stamp};
+ need(Object.keys(fetched).length===required.length,'refresh set');
+ for(const key of required){
+  const v=fetched[key];
+  need(valid(v)&&v.id===stamp[key].id&&v.version>stamp[key].version,'wrong replacement');
+  merged[key]=v;
+ }
+ need(refresh(merged,latest).length===0,'version moved during refresh');
+ return check(dir,owner,url,merged,{next});
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
+ try{
+  const args=process.argv.slice(2),next=args.at(-1)==='--next';
+  if(next)args.pop();
+  const [mode,dir,owner,url,source,target,receipts,output]=args;
+  need((mode==='reload'&&args.length===8)||(['open','again'].includes(mode)&&args.length===6),'usage');
+  const {stamp,report}=mode==='reload'
+   ?await reload(dir,owner,url,get(source),get(target),get(receipts),next)
+   :await check(dir,owner,url,get(source),mode==='again'?{next,latest:get(target)}:{next});
+  if(mode!=='again')writeFileSync(output||target,JSON.stringify(stamp),{mode:0o600,flag:'wx'});
+  console.log(JSON.stringify(report));
+  if(report.status==='refresh')process.exitCode=2;
+ }catch(e){
+  console.log(JSON.stringify({status:'unconfirmed',reason:e.code||'verify input and use full read'}));
+  process.exitCode=1;
+ }
+}
