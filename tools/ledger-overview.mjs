@@ -32,6 +32,18 @@ function linkMap(index,tree){
  }
  return links;
 }
+// Pending offices retain the verified internal routing key only. Their
+// public roster entry is plain text, never a link to a previous conversation.
+const pendingLine=name=>name+'（後継URL確認中）';
+function matchesRoster(ds,tree,links){
+ const active=ds.filter(d=>!d.handoverPending);
+ if(links.size!==active.length||active.some(d=>links.get(d.url)!==d.name))return false;
+ const {base}=split(tree);
+ const stripped=base.split('\n').map(l=>l.trim()).filter(l=>l.startsWith('- ')&&l.includes('（後継URL確認中）'));
+ return stripped.length===ds.length-active.length&&ds.filter(d=>d.handoverPending).every(d=>
+  !links.has(d.url)&&stripped.filter(l=>l.startsWith('- '+pendingLine(d.name))&&
+    ['','（'].includes(l.slice(2+pendingLine(d.name).length,3+pendingLine(d.name).length))).length===1);
+}
 // Only for the coordinator's explicit, version-checked sync of a directory
 // with no roster changes. No writes here. Preserve history, routing and jobs.
 export function syncAppendix(index,oldTree,tree,version,expectedHash,owner){
@@ -45,9 +57,9 @@ export function syncAppendix(index,oldTree,tree,version,expectedHash,owner){
  const result={...index,org_version:String(version),org_sha256:expectedHash,
   org_directory_sha256:directoryDigest(tree,ds)};
  const links=linkMap(result,tree);
- if(links.size!==ds.length||new Set(ds.map(d=>d.name)).size!==ds.length||
-   ds.some(d=>!d.name||links.get(d.url)!==d.name)||
-   next.rows.some(r=>r[0]==='現行'&&(!ds.some(d=>d.name===r[6]&&d.url==='https://chatgpt.com/c/'+r[2])||
+ if(!matchesRoster(ds,tree,links)||new Set(ds.map(d=>d.name)).size!==ds.length||
+   ds.some(d=>!d.name)||
+   next.rows.some(r=>r[0]==='現行'&&(!ds.some(d=>!d.handoverPending&&d.name===r[6]&&d.url==='https://chatgpt.com/c/'+r[2])||
      next.rows.some(n=>n!==r&&n[3]===r[3]&&n[2]!==r[2]))))
   throw Error('ambiguous directory');
  return result;
@@ -57,25 +69,41 @@ export function syncAppendix(index,oldTree,tree,version,expectedHash,owner){
 // roster. Both sides independently reproduce exactly the same bytes.
 export function handoverPlan(index,oldTree,{name,from,to,key,date}){
  const id=url=>url?.match(/^https:\/\/chatgpt\.com\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/)?.[1];
- const a=id(from),b=id(to),ds=index.departments,d=ds.find(x=>x.name===name);
+ const pause=to===null,a=id(from),b=id(to),ds=index.departments,d=ds.find(x=>x.name===name);
  const version=Number(index.org_version)+1,links=linkMap(index,oldTree);
  if(index.operation||index.mode!=='direct'||!index.cutover?.at||!Number.isSafeInteger(version)||version<1||
-    hash(oldTree)!==index.org_sha256||!sameDirectory(index,oldTree)||!a||!b||a===b||d?.url!==from||
+    hash(oldTree)!==index.org_sha256||!sameDirectory(index,oldTree)||!a||(!pause&&!b)||a===b||d?.url!==from||
+    (d?.handoverPending&&(pause||d.handoverPending.key!==key))||
     !d?.library_file_id||['ThreadDeck','取締役会'].includes(name)||!Object.hasOwn(aliases,name)||
     !/^DEV-033\/[1-9]\d*$/.test(key)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||
     new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date||
-    links.size!==ds.length||ds.some(r=>links.get(r.url)!==r.name)||
-    oldTree.includes(b)||(index.urlIdPairs||[]).some(r=>[r.url,r.registered].includes(to)))
+    !matchesRoster(ds,oldTree,links)||
+    (!pause&&(oldTree.includes(b)||(index.urlIdPairs||[]).some(r=>[r.url,r.registered].includes(to)))))
   throw Error('unconfirmed handover');
  const {base,rows}=split(oldTree);
- if(rows.some(r=>r[2]===a&&(r[6]!==name||r[0]!=='現行'))||
+ if(rows.some(r=>r[2]===a&&(r[6]!==name||r[0]!== (d.handoverPending?'旧':'現行')))||
     rows.some(r=>r[0]==='現行'&&r[6]===name&&r[2]!==a))
   throw Error('ambiguous predecessor');
  let count=0;
- const body=base.replace(/^(\s*- \[[^\]\n]+\]\(https:\/\/chatgpt\.com\/(?:g\/g-[^/\s]+\/)?c\/)([a-f0-9-]+)\)/gm,
-   (line,prefix,value)=>value===a?(count++,prefix+b+')'):line);
+ let body,departments,template;
+ if(d.handoverPending){
+  const {handoverPending,...rest}=d;
+  if(!/^\[[^\]\n]+\]\(https:\/\/chatgpt\.com\/(?:g\/g-[^/\s]+\/)?c\/$/.test(handoverPending.template))
+   throw Error('invalid roster label');
+  body=base.split('\n').map(line=>{
+   const marker='- '+pendingLine(name);
+   if(!line.trimStart().startsWith(marker))return line;
+   count++;
+   return line.replace(marker,()=>'- '+handoverPending.template+b+')');
+  }).join('\n');
+  departments=ds.map(r=>r===d?{...rest,url:to}:r);
+ }else{
+  body=base.replace(/^(\s*- )(\[[^\]\n]+\]\(https:\/\/chatgpt\.com\/(?:g\/g-[^/\s]+\/)?c\/)([a-f0-9-]+)\)/gm,
+   (line,start,prefix,value)=>value===a?(count++,template=prefix,start+(pause?pendingLine(name):prefix+b+')')):line);
+  departments=ds.map(r=>r!==d?r:pause?{...d,handoverPending:{key,template}}:{...d,url:to});
+ }
  if(count!==1)throw Error('missing predecessor');
- const line=date+'　'+key+'　'+name+'の担当スレを交代。旧URL '+from+' は履歴専用。台帳と受信宛名は継続。';
+ const line=date+'　'+key+'　'+name+(pause?'の後継URLを確認中。':'の担当スレを交代。')+'旧URL `'+from+'` は履歴専用。台帳と受信宛名は継続。';
  let tail=oldTree.slice(base.length);
  for(const row of rows.filter(r=>r[2]===a)){
   const match='\n'+JSON.stringify(row)+'\n';
@@ -83,13 +111,13 @@ export function handoverPlan(index,oldTree,{name,from,to,key,date}){
   tail=tail.replace(match,'\n'+JSON.stringify(['旧',...row.slice(1)])+'\n');
  }
  const tree=body.trimEnd()+'\n\n'+line+'\n\n'+tail;
- const departments=ds.map(r=>r===d?{...r,url:to}:r);
+
  const next={...index,departments,org_sha256:hash(tree),org_version:String(version),
   org_directory_sha256:directoryDigest(tree,departments)};
  const current=linkMap(next,tree);
- if(current.size!==ds.length||departments.some(r=>current.get(r.url)!==r.name)||
+ if(!matchesRoster(departments,tree,current)||
     split(tree).rows.some(r=>r[2]===a&&r[0]!=='旧'))throw Error('ambiguous successor');
- const notice='交代照合　'+[name,key,from,to,version,index.org_sha256,next.org_sha256].join('　');
+ const notice='交代照合　'+[name,key,from,to??'確認中',version,index.org_sha256,next.org_sha256].join('　');
  return {tree,index:next,notice};
 }
 function recover(row,dir){
@@ -115,7 +143,7 @@ export function overview(index,tree,{now=Date.now(),previous,dir,live={},rebuild
  for(const d of ds){
   const n=d.name,meta=live[n],busy=updating.has(n);
   const ambiguous=names(n,ds)!==1||ds.filter(x=>x.library_file_id===d.library_file_id).length!==1;
-  const link=!ambiguous&&links.get(d.url)===n&&[...links.values()].filter(v=>v===n).length===1&&ds.filter(x=>x.url===d.url).length===1?d.url:null;
+  const link=!d.handoverPending&&!ambiguous&&links.get(d.url)===n&&[...links.values()].filter(v=>v===n).length===1&&ds.filter(x=>x.url===d.url).length===1?d.url:null;
   if(!link)issue(n,'リンク未確認');
   linksByName.set(n,link);
   const mismatch=Object.hasOwn(live,n)&&(!meta||meta.id!==d.library_file_id||meta.version!==d.version||

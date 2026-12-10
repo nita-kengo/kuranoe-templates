@@ -159,5 +159,13 @@
       "kuranoe-templates"
     ],
     "details": "開発統括第5スレ・WalkHeading第3スレの別名を追加。交代時の作業フォルダ記録の保留、取締役会の事前通知と開発統括の照合を追加。tools/handover.test.mjs と共通試験で確認。アプリの再配布は不要。"
+  },
+  {
+    "id": "dev033-pending-roster-2026-12-11",
+    "title": "DEV-033 交代後の確認中表示と旧リンクの除外",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "details": "正式URL未確認時は旧リンクを外し、同一部署の台帳と受信履歴を維持。後継確認後に元の表示書式で復帰。tools/handover.test.mjsで二部署同時の交代を確認。アプリの再配布は不要。"
   }
-]
+]\n

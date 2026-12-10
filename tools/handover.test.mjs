@@ -5,14 +5,14 @@ import {tmpdir} from 'node:os';
 import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,rmSync,copyFileSync} from 'node:fs';
 import {hash,filename,bind,init} from './work-ledger.mjs';
 import {buildIndex} from './thread-inbox.mjs';
-import {handoverPlan} from './ledger-overview.mjs';
+import {handoverPlan,overview,syncAppendix} from './ledger-overview.mjs';
 import {audit,stage} from './direct-ledger.mjs';
 import {directoryDigest,render,split} from './workspace.mjs';
 import {prepare} from './save-check.mjs';
 const lead='開発統括',board='取締役会',app='WalkHeading';
 const url=n=>'https://chatgpt.com/c/00000000-0000-0000-0000-'+String(n).padStart(12,'0');
 const read=p=>readFileSync(p,'utf8');
-function setup(t,name=lead){
+function setup(t,name=lead,to=url(4)){
  const root=mkdtempSync(join(tmpdir(),'transfer-'));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const path=(...xs)=>join(root,...xs);
@@ -22,7 +22,7 @@ function setup(t,name=lead){
   return {name,url:url(i+1),file,library_file_id:name,version:2};
  });
  const from=departments.find(x=>x.name===name).url;
- const change={name,from,to:url(4),date:'2026-12-11',key:'DEV-033/6'};
+ const change={name,from,to,date:'2026-12-11',key:'DEV-033/6'};
  const table=departments.map(d=>'- ['+d.name+']('+d.url+')').join('\n')+'\n';
  const pairs=['a','b'].map(x=>({owner:name,url:from,registered:from,workspace:x.repeat(64),at:'t',source:'direct',event:x}));
  const original=render(table,{departments,urlIdPairs:pairs});
@@ -101,4 +101,37 @@ test('別の変更の混入・旧URLでの同期・根拠の取り違えを拒�
  assert.throws(()=>prepare({...s,handover:null}));
  const altered=read(s.tree.path)+'追記';rmSync(s.tree.path);writeFileSync(s.tree.path,altered);
  assert.throws(()=>prepare(s));
+});
+test('確認中の表示で旧リンクと照合値を無効にし、後で同じ台帳に正式リンクを設定',t=>{
+ const {ix,spec,sync,change,original}=setup(t,lead,null);
+ const held=handoverPlan(ix,original,change);
+ const s=sync();
+ assert.equal(read(spec.tree.path),held.tree);
+ assert.equal(JSON.parse(read(prepare(s).request.file)).departments[0].handoverPending.key,change.key);
+ assert.ok(held.tree.includes('開発統括（後継URL確認中）'));
+ assert.ok(!held.tree.includes(']('+change.from+')'));
+ assert.equal(overview(held.index,held.tree).links.get(lead),null);
+ assert.equal(render(held.tree,held.index),held.tree);
+ assert.throws(()=>handoverPlan(held.index,held.tree,change));
+ assert.throws(()=>handoverPlan(held.index,held.tree,{...change,to:url(7),key:'DEV-033/1'}));
+ const ready=handoverPlan(held.index,held.tree,{...change,to:url(7)});
+ assert.equal(overview(ready.index,ready.tree).links.get(lead),url(7));
+ assert.equal(ready.index.departments[0].handoverPending,undefined);
+ assert.equal(ready.index.departments[0].library_file_id,ix.departments[0].library_file_id);
+ assert.deepEqual(ready.index.urlIdPairs,ix.urlIdPairs);
+ assert.deepEqual(split(ready.tree).rows.map(r=>r[0]),['旧','旧']);
+});
+test('二部署の確認中と照合欄の追記を両立、別部署の交代に影響しない',t=>{
+ const {ix,change,original}=setup(t,lead,null);
+ const first=handoverPlan(ix,original,change);
+ const second=handoverPlan(first.index,first.tree,{...change,key:'DEV-033/5',name:app,from:url(3)});
+ const observed={owner:board,url:url(2),registered:url(2),event:'b2',at:'t',source:'direct',workspace:'c'.repeat(64)};
+ const latest={...second.index,urlIdPairs:[...second.index.urlIdPairs,observed]};
+ const appended=render(second.tree,latest);
+ const synced=syncAppendix(latest,second.tree,appended,11,hash(appended),lead);
+ const after=handoverPlan(synced,appended,{...change,to:url(6)});
+ const v=overview(after.index,after.tree);
+ assert.equal(v.links.get(app),null);assert.equal(v.links.get(lead),url(6));
+ assert.equal(v.links.get(board),url(2));
+ assert.deepEqual(after.index.departments[2].pendingKeys,ix.departments[2].pendingKeys);
 });

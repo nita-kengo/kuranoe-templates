@@ -29,7 +29,7 @@ const links=t=>Array.from(t.matchAll(/^\s*- \[([^\]\n]+)\]\((https:\/\/chatgpt\.
 // the validated DEV-049 appendix. Whitespace at EOF is normalized by render().
 export function directoryDigest(tree,departments){
  const {base}=split(tree);
- const pairs=departments.map(d=>[d.name,d.url]).sort(([a],[b])=>a<b?-1:a>b?1:0);
+ const pairs=departments.map(d=>d.handoverPending?[d.name,d.url,d.handoverPending.key,d.handoverPending.template]:[d.name,d.url]).sort(([a],[b])=>a<b?-1:a>b?1:0);
  return digest(JSON.stringify([base.trimEnd(),pairs]));
 }
 export function sameDirectory(index,tree){
@@ -56,7 +56,7 @@ export function lookup(tree,cwd=process.cwd()){
 }
 export function render(tree,index){
  assert(!index.operation,'unconfirmed');
- const {base,rows}=split(tree),items=links(base),deps=index.departments;
+ const {base,rows}=split(tree),items=links(base),deps=index.departments.filter(d=>!d.handoverPending);
  assert.equal(items.length,deps.length);
  for(const d of deps)assert(cid(d.url)&&items.filter(x=>x[1]===cid(d.url)).length===1);
  for(const r of index.urlIdPairs||[]){

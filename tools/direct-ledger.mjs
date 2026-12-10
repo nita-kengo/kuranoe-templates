@@ -234,8 +234,8 @@ export function stage(index,dir,owner,url,req,output,actual){
  idx.operation={id,owner,url,action,key,started:now(),changes,deltas:temp.deltas};
  // A successor may keep the same mailbox while awaiting board verification.
  // Do not label its folder with the predecessor's registered conversation.
- const pending=actual==='--handover-pending';
- if(actual&&!pending)assert(canonical(actual)&&canonical(actual)===canonical(url),'conversation mismatch');
+ const pending=actual==='--handover-pending'||!!find(owner).handoverPending;
+ if(actual&&actual!=='--handover-pending')assert(!pending&&canonical(actual)&&canonical(actual)===canonical(url),'conversation mismatch');
  const observed=pending?null:sample(idx.operation,idx,actual);
  if(observed)idx.operation.sample=observed;
  save(join(output,'reserve.json'),idx);
