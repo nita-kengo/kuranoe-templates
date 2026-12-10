@@ -22,6 +22,7 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
  };
  const latest=async s=>{
   const required=[s.reservation||s.base,s.tree,s.remote];
+  if(s.handover&&['tree','reserve'].includes(s.phase))required.push(s.handover.evidence);
   if(s.phase==='reserve'&&s.repair)required.push(s.repair.actual);
   if(s.phase==='ledger'&&s.slot>0)required.push(s.versions[s.who]);
   if(['finish','cancel'].includes(s.phase))required.push(...Object.values(s.versions));

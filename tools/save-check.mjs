@@ -8,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {hash,filename,inspect,bind} from './work-ledger.mjs';
 import {reconcile,summary} from './direct-ledger.mjs';
 import {sameDirectory,render,split} from './workspace.mjs';
-import {syncAppendix} from './ledger-overview.mjs';
+import {syncAppendix,handoverPlan} from './ledger-overview.mjs';
 const names={idx:'Kuranoe-Work-Index.json',org:'Kuranoe-Organization-Tree.md'};
 const sha=p=>hash(readFileSync(p)),json=p=>JSON.parse(readFileSync(p,'utf8'));
 const need=(x,msg)=>{if(!x)throw Error(msg)};
@@ -102,6 +102,36 @@ export function receiptProjection(ix,who,oldDir,actual,owner){
  return next;
 }
 
+// The declaration and the board notice must exist in this office's verified
+// ledger. Never treat a pasted message, folder, or input URL as authority.
+function checkHandover(s,ix,treeText){
+ const h=s.handover,board=s.phase==='tree',owner=board?'取締役会':'開発統括';
+ need(s.who===owner&&!s.sync&&!s.repair&&s.intent.action===(board?'tree':'record')&&
+      (board||['reserve','ledger','finish'].includes(s.phase)),'handover role');
+ const proposal=handoverPlan(ix,board?treeText:readFileSync(h.old,'utf8'),h.change);
+ need(s.tree.version===Number(board?ix.org_version:proposal.index.org_version)&&
+      (board||treeText===proposal.tree),'handover version or bytes');
+ const d=ix.departments.find(x=>x.name===owner),r=h.evidence;
+ live(r,d.library_file_id,d.version,d.file,d.sha256);
+ db(r.path,owner,d.sha256);
+ const cx=new DatabaseSync(r.path,{readOnly:true});
+ try{
+  cx.exec('PRAGMA trusted_schema=OFF;PRAGMA query_only=ON');
+  function letter(key,sender,recipient){
+   const direction=sender===owner?'out':'in';
+   const m=cx.prepare("SELECT m.* FROM mail m JOIN route r USING(key) WHERE m.key=? AND m.sender=? AND r.recipient=? AND r.direction=? AND m.source='direct'").get(key,sender,recipient,direction);
+   need(m&&hash(m.original)===m.digest,'missing confirmed letter');
+   return m.original;
+  }
+  const {key,name,from}=h.change;
+  const declared=letter(key,name,board||name===owner?'取締役会':owner);
+  need(declared.includes(from)&&/^DEV-033\/[1-9]\d*$/.test(h.notice)&&Number(h.notice.split('/')[1])>Number(key.split('/')[1]),
+   'handover declaration');
+  const lines=letter(h.notice,'取締役会','開発統括').split('\n').filter(x=>x.startsWith('交代照合　'));
+  need(lines.length===1&&lines[0]===proposal.notice,'board notice mismatch');
+ }finally{cx.close()}
+ return proposal;
+}
 export function prepare(s){
  const {root,who,url,pins,phase,intent,base,tree,remote,slot=0,versions,repair}=s;
  const treeText=readFileSync(tree.path,'utf8'),source=join(root,names.idx);
@@ -109,21 +139,22 @@ export function prepare(s){
  live(base,pins.idx,base.version,names.idx,sha(source));
  const ix=json(source);
  need(typeof root==='string'&&resolve(root)===root,'absolute private directory');
- registry(ix,who,url,pins,treeText);
+ const proposal=s.handover?checkHandover(s,ix,treeText):null;
+ registry(proposal&&phase!=='tree'?proposal.index:ix,who,url,pins,treeText);
  need(tree.version>=Number(ix.org_version)&&(tree.version!==Number(ix.org_version)||hash(treeText)===ix.org_sha256),'tree version');
  let id=pins.idx,version=base.version,file=names.idx,before=sha(source),bytes;
  const encode=obj=>Buffer.from(JSON.stringify(obj)+'\n');
  if(phase==='tree'){
   need(who==='取締役会'&&!ix.operation&&intent.action==='tree','tree writer');
   id=pins.org;version=tree.version;file=names.org;before=hash(treeText);
-  const next=render(treeText,ix);
-  need(split(next).base.trimEnd()===split(treeText).base.trimEnd(),'roster requires separate approval');
+  const next=proposal?proposal.tree:render(treeText,ix);
+  if(!proposal)need(split(next).base.trimEnd()===split(treeText).base.trimEnd(),'roster requires separate approval');
   bytes=Buffer.from(next);
  }else if(phase==='reserve'){
   need(!ix.operation,'busy index');
   const candidate=json(join(root,'stage','reserve.json'));
   const {operation:op,...rest}=candidate;
-  let expected=ix;
+  let expected=proposal?proposal.index:ix;
   if(s.sync){
    expected=syncAppendix(ix,readFileSync(s.sync.old,'utf8'),treeText,tree.version,s.sync.digest,who);
   }
@@ -141,6 +172,10 @@ export function prepare(s){
   live(s.reservation,id,base.version+1,file,sha(reserved));
   const current=json(reserved),op=current.operation;
   registry(current,who,url,pins,treeText);
+  if(proposal){
+   const {operation:ignored,...rest}=current;
+   assert.deepEqual(rest,proposal.index);
+  }
   operation(current,op,who,url,intent);
   version++;before=sha(reserved);
   if(phase==='cancel'){

@@ -52,6 +52,46 @@ export function syncAppendix(index,oldTree,tree,version,expectedHash,owner){
   throw Error('ambiguous directory');
  return result;
 }
+// DEV-033. One confirmed conversation replacement, same office and ledger.
+// The board publishes a fingerprint to the coordinator before changing the
+// roster. Both sides independently reproduce exactly the same bytes.
+export function handoverPlan(index,oldTree,{name,from,to,key,date}){
+ const id=url=>url?.match(/^https:\/\/chatgpt\.com\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/)?.[1];
+ const a=id(from),b=id(to),ds=index.departments,d=ds.find(x=>x.name===name);
+ const version=Number(index.org_version)+1,links=linkMap(index,oldTree);
+ if(index.operation||index.mode!=='direct'||!index.cutover?.at||!Number.isSafeInteger(version)||version<1||
+    hash(oldTree)!==index.org_sha256||!sameDirectory(index,oldTree)||!a||!b||a===b||d?.url!==from||
+    !d?.library_file_id||['ThreadDeck','取締役会'].includes(name)||!Object.hasOwn(aliases,name)||
+    !/^DEV-033\/[1-9]\d*$/.test(key)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||
+    new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date||
+    links.size!==ds.length||ds.some(r=>links.get(r.url)!==r.name)||
+    oldTree.includes(b)||(index.urlIdPairs||[]).some(r=>[r.url,r.registered].includes(to)))
+  throw Error('unconfirmed handover');
+ const {base,rows}=split(oldTree);
+ if(rows.some(r=>r[2]===a&&(r[6]!==name||r[0]!=='現行'))||
+    rows.some(r=>r[0]==='現行'&&r[6]===name&&r[2]!==a))
+  throw Error('ambiguous predecessor');
+ let count=0;
+ const body=base.replace(/^(\s*- \[[^\]\n]+\]\(https:\/\/chatgpt\.com\/(?:g\/g-[^/\s]+\/)?c\/)([a-f0-9-]+)\)/gm,
+   (line,prefix,value)=>value===a?(count++,prefix+b+')'):line);
+ if(count!==1)throw Error('missing predecessor');
+ const line=date+'　'+key+'　'+name+'の担当スレを交代。旧URL '+from+' は履歴専用。台帳と受信宛名は継続。';
+ let tail=oldTree.slice(base.length);
+ for(const row of rows.filter(r=>r[2]===a)){
+  const match='\n'+JSON.stringify(row)+'\n';
+  if(!tail.includes(match))throw Error('unrecognized history');
+  tail=tail.replace(match,'\n'+JSON.stringify(['旧',...row.slice(1)])+'\n');
+ }
+ const tree=body.trimEnd()+'\n\n'+line+'\n\n'+tail;
+ const departments=ds.map(r=>r===d?{...r,url:to}:r);
+ const next={...index,departments,org_sha256:hash(tree),org_version:String(version),
+  org_directory_sha256:directoryDigest(tree,departments)};
+ const current=linkMap(next,tree);
+ if(current.size!==ds.length||departments.some(r=>current.get(r.url)!==r.name)||
+    split(tree).rows.some(r=>r[2]===a&&r[0]!=='旧'))throw Error('ambiguous successor');
+ const notice='交代照合　'+[name,key,from,to,version,index.org_sha256,next.org_sha256].join('　');
+ return {tree,index:next,notice};
+}
 function recover(row,dir){
  if(!dir||row.file!==filename(row.name))return;
  const file=join(dir,row.file);
