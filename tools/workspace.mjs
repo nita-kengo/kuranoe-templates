@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const marker='## 作業フォルダ照合（DEV-049）';
-const intro=marker+'\n\n先頭から、状態、当時の担当名、会話ID、作業フォルダの照合値、確認方法、初回記録、引継ぎ先の内部名。未登録は省略。旧記録は引継ぎ用。\n\n~~~jsonl\n';
+const intro=marker+'\n\n先頭から、状態、当時の担当名、会話ID、作業フォルダの照合値、確認方法、初回記録、引継ぎ先の内部名。未登録は省略。同じ会話の複数値は併存。旧記録は引継ぎ用。\n\n~~~jsonl\n';
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const valid=k=>typeof k==='string'&&/^[0-9a-f]{64}$/.test(k);
 const cid=url=>url?.match(/^https:\/\/chatgpt\.com\/(?:g\/g-[^/]+\/)?c\/([a-f0-9-]+)$/)?.[1];
@@ -35,10 +35,10 @@ export function lookup(tree,cwd=process.cwd()){
  const [state,owner,id,,source,,successor]=hits[0];
  const matches=items.filter(x=>x[1]===id);
  if(state==='旧'){
-  const next=rows.filter(r=>r[0]==='現行'&&r[6]===successor&&items.filter(x=>x[1]===r[2]).length===1);
-  return {status:'history-only',owner,former:url(id),successor,current:next.length===1?url(next[0][2]):null};
+  const next=[...new Set(rows.filter(r=>r[0]==='現行'&&r[6]===successor&&items.filter(x=>x[1]===r[2]).length===1).map(r=>r[2]))];
+  return {status:'history-only',owner,former:url(id),successor,current:next.length===1?url(next[0]):null};
  }
- if(matches.length!==1||rows.filter(r=>r[0]==='現行'&&(r[2]===id||r[6]===successor)).length!==1)return {status:'ambiguous'};
+ if(matches.length!==1||rows.some(r=>r[0]==='現行'&&((r[2]===id)!==(r[6]===successor))))return {status:'ambiguous'};
  return {status:'unique-'+source,owner:successor,title:matches[0][0],url:url(id)};
 }
 export function render(tree,index){
@@ -56,7 +56,8 @@ export function render(tree,index){
   const current=deps.find(d=>d.name===r[6]);
   if(r[0]==='旧')continue;
   if(!items.some(x=>x[1]===r[2]))r[0]='旧';
-  else if(!current||cid(current.url)!==r[2]||rows.some(x=>x!==r&&(x[3]===r[3]||x[2]===r[2]&&x[0]!=='旧')))r[0]='保留';
+  else if(!current||cid(current.url)!==r[2]||rows.some(x=>x!==r&&(x[3]===r[3]&&x[2]!==r[2])))r[0]='保留';
+  else r[0]='現行';
  }
  return base.trimEnd()+'\n\n'+intro+rows.map(r=>JSON.stringify(r)).join('\n')+'\n~~~\n';
 }
