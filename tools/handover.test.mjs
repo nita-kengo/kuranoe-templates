@@ -135,3 +135,9 @@ test('二部署の確認中と照合欄の追記を両立、別部署の交代�
  assert.equal(v.links.get(board),url(2));
  assert.deepEqual(after.index.departments[2].pendingKeys,ix.departments[2].pendingKeys);
 });
+
+test('共通変更一覧を読み取れ、変更IDが重複しない',()=>{
+ const changes=JSON.parse(read(new URL('../shared-changes.json',import.meta.url)));
+ assert.ok(changes.some(x=>x.id==='dev033-pending-roster-2026-12-11'));
+ assert.equal(new Set(changes.map(x=>x.id)).size,changes.length);
+});
