@@ -1,0 +1,142 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,readFileSync,copyFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {bind,hash,filename,init} from './work-ledger.mjs';
+import {stage,audit,reconcile,deadline} from './direct-ledger.mjs';
+import {overview} from './ledger-overview.mjs';
+const a='開発統括',b='業務改善室',c='取締役会',z='ThreadDeck';
+const now=Date.parse('2026-01-01T08:30:00+09:00');
+function setup(t){
+ const dir=mkdtempSync(join(tmpdir(),'view-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ let tree='',seq=0;
+ const live={},path=n=>join(dir,filename(n));
+ const departments=[a,b,c,z].map((name,i)=>{
+  init(path(name),name);live[name]={id:name,version:0};
+  const url='https://chatgpt.com/c/00000000-0000-0000-0000-00000000000'+i;
+  tree+='- ['+name+']('+url+')\n';
+  return {name,url,library_file_id:name,version:0,file:filename(name),sha256:hash(readFileSync(path(name)))};
+ });
+ const idx=audit({mode:'direct',cutover:{at:'t'},org_sha256:hash(tree),departments},dir);
+ const update=(ix,actor,req)=>{
+  const out=join(dir,'out'+(++seq)),url=departments.find(x=>x.name===actor).url;
+  const reserved=stage(ix,dir,actor,url,req,out);
+  for(const {name,file} of reserved.operation.changes){
+   copyFileSync(join(out,file),path(name));live[name].version++;
+  }
+  return {reserved,after:reconcile(reserved,dir,actor,url,reserved.operation.id,live).index};
+ };
+ const send=(ix,to=[b,c],number=1)=>update(ix,a,{action:'send',data:{caseId:'DEV-888',number,
+  to,subject:'要回答',body:'回答期限　2026-01-02 09:00\n本文は集計しない'}});
+ return {idx,dir,path,live,tree,send,update};
+}
+test('初回、変更なし、照会中の同報、期限通過、宛先別の受領。原文・差分・生IDを出さない',t=>{
+ const {idx,tree,dir,path,send,update,live}=setup(t);
+ const first=overview(idx,tree,{now});
+ const {reserved,after}=send(idx);
+ const during=overview(reserved,tree,{previous:first.cache,now});
+ assert.equal(during.report.total,null);
+ assert.deepEqual(during.report.counts[1].slice(1,4),[null,null,null]);
+ const before=JSON.stringify(after),bytes=readFileSync(path(b));
+ const result=overview(after,tree,{previous:first.cache,now,live});
+ assert.deepEqual(result.report.total,{letters:1,deliveries:2,cases:1});
+ assert.match(result.report.priority[0].reason,/要回答/);
+ assert.deepEqual(result.report.counts[3].slice(1,4),[0,0,0]);
+ assert.equal(result.report.priority.length,2);
+ assert.doesNotMatch(JSON.stringify(result.report),/本文は集計しない|deltas|sha256|urlIdPairs|library_file_id/);
+ const same=overview(after,tree,{previous:result.cache,now});
+ assert.deepEqual(same.report.review,[]);
+ assert.equal(JSON.stringify(after),before);assert.deepEqual(bytes,readFileSync(path(b)));
+ const late=overview(after,tree,{previous:same.cache,now:now+90000000});
+ assert.deepEqual(late.report.review.sort(),[b,c].sort());
+ assert.match(late.report.priority[0].reason,/期限到来/);
+ const key='DEV-888/1',digest=bind(b,path(b)).read(key).digest;
+ const done=update(after,b,{action:'receiveMany',data:{items:[{key,digest,summary:'確認'}]}}).after;
+ const next=overview(done,tree,{now:now+90000000,previous:late.cache});
+ assert.ok(next.report.review.includes(c));
+ assert.deepEqual(next.report.total,{letters:1,deliveries:1,cases:1});
+ assert.deepEqual(next.report.counts[1].slice(1,4),[0,0,1]);
+ assert.equal(next.report.holds.length,0);
+ assert.deepEqual(audit(done,dir).departments,done.departments);
+});
+test('版違い、欠損、旧版の再集計、組織図の不一致、同一時点の重複',t=>{
+ const {idx,tree,send,dir,live}=setup(t);
+ const {after}=send(idx);
+ const d=after.departments[1];delete d.attention;
+ const warn=overview(after,tree,{now});assert.match(JSON.stringify(warn.report.warnings),/再集計/);
+ const fixed=overview(after,tree,{dir,live,now,rebuild:true});
+ assert.equal(fixed.report.warnings.length,0);assert.equal(fixed.report.priority.length,2);
+ assert.equal(overview(after,tree+'x',{now}).report.priority[0].url,null);
+ const unknown=overview(after,tree,{now,live:{[b]:null,[c]:{id:c,version:99}}});
+ assert.equal(unknown.report.total,null);assert.equal(unknown.report.counts[1][1],null);
+ d.pendingKeys.push(d.pendingKeys[0]);
+ assert.equal(overview(after,tree,{now}).report.total,null);
+ assert.equal(overview(after,tree,{now,dir}).report.total.letters,1);
+ d.sha256='0'.repeat(64);
+ assert.equal(overview(after,tree,{now,dir}).report.total,null);
+ assert.throws(()=>overview(null,tree));
+});
+test('本人判断待ち、確認待ち、凍結は自動再開せず、未確認は停滞にしない',t=>{
+ const {idx,tree,update}=setup(t);
+ let ix=idx;
+ for(const [i,state] of ['本人判断待ち','確認待ち','凍結'].entries())
+  ix=update(ix,b,{action:'record',data:{event:'x'+i,job:'DEV-70'+i,kind:'test',text:'非公開',state,hold:'理由',resume:'条件'}}).after;
+ const {report}=overview(ix,tree,{now});
+ assert.deepEqual(report.holds.map(x=>x[2]),['本人判断待ち','確認待ち','凍結']);
+ assert.equal(report.priority.length,0);
+ assert.equal(deadline('期限 2026-02-30'),null);
+ assert.equal(deadline('回答期限　2026-01-01 08:30'),now);
+ assert.equal(deadline('期限 2026-01-01 98:30'),null);
+});
+import {seedOverview} from './direct-ledger.mjs';
+import {isOverviewQuery} from './thread-inbox.mjs';
+test('移行は同じ確定処理で全版を照合し、台帳や旧索引を変えない',t=>{
+ const {idx,tree,dir,path,send,live}=setup(t);
+ const {after,reserved}=send(idx);
+ for(const d of after.departments)delete d.attention;
+ const before=JSON.stringify(after),raw=after.departments.map(d=>readFileSync(path(d.name)));
+ const seeded=seedOverview(after,dir,live);
+ assert.deepEqual(overview(seeded,tree,{now}).report,overview(after,tree,{dir,now,rebuild:true}).report);
+ assert.equal(JSON.stringify(after),before);
+ assert.deepEqual(seeded.departments.map(d=>readFileSync(path(d.name))),raw);
+ assert.throws(()=>seedOverview(reserved,dir,live));
+ assert.throws(()=>seedOverview(after,dir,{...live,[a]:null}));
+ assert.throws(()=>seedOverview({...after,received:999},dir,live));
+ assert.equal(overview({...after,operation:{}},tree,{now}).report.confirmed,null);
+});
+test('組織図のURL入れ替え、古いヒント、時刻書式の誤認を検出',t=>{
+ const {idx,tree,dir,send}=setup(t);
+ const {after}=send(idx);
+ const [,x,y]=after.departments;
+ [x.url,y.url]=[y.url,x.url];
+ x.attention.items[0]=null;
+ const r=overview(after,tree,{now}).report;
+ assert.ok(r.priority.every(p=>p.url===null));
+ assert.ok(r.warnings.some(([name,w])=>name===b&&w.includes('再集計')));
+ assert.ok(overview(after,tree,{now,dir}).report.priority.every(p=>p.due===now+88200000));
+ assert.equal(deadline('回答期限 2026-01-01 09:00:00'),null);
+ assert.equal(deadline('締切 2026-01-01'),Date.parse('2026-01-01T23:59:59+09:00'));
+});
+test('凍結と受領の境界、保留中に届いた便、別担当への影響',t=>{
+ const {idx,tree,send,update}=setup(t);
+ let ix=update(idx,b,{action:'record',data:{event:'hold',job:'DEV-888',kind:'test',text:'確認',state:'本人判断待ち',hold:'判断',resume:'指示',assignee:c}}).after;
+ const first=overview(ix,tree,{now});
+ const current=send(ix,[b,z]).after;
+ const changed=overview(current,tree,{now,previous:first.cache});
+ assert.deepEqual(changed.report.priority.map(p=>p.name),[b]);
+ assert.match(changed.report.priority[0].reason,/保留維持/);
+ assert.ok(changed.report.review.includes(c));
+ assert.equal(changed.report.total.deliveries,2);
+ assert.equal(changed.report.counts.find(r=>r[0]===z)[1],1);
+ const late=overview(current,tree,{now:now+1800000,previous:changed.cache});
+ assert.match(late.report.priority[0].reason,/24時間以内/);
+ assert.equal(late.report.holds[0][2],'本人判断待ち');
+});
+test('一覧の合図は変更しない',()=>{
+ for(const x of ['一覧',' 一 ','１'])assert.ok(isOverviewQuery(x));
+ for(const x of ['1','次','「一」','一覧にして'])assert.ok(!isOverviewQuery(x));
+ assert.ok(!isOverviewQuery('１',{awaitingNumber:true}));
+ assert.ok(!isOverviewQuery('一覧',{quoted:true}));
+});

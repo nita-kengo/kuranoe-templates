@@ -1,0 +1,152 @@
+// Read-only projection of the latest confirmed index. No DB writes or outgoing calls.
+import {readFileSync,existsSync} from 'node:fs';
+import {resolve,join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {filename,hash} from './work-ledger.mjs';
+import {aliases} from './thread-inbox.mjs';
+import {summary,deadline,attentionDigest} from './direct-ledger.mjs';
+const job=k=>k.split('/')[0],unique=a=>[...new Set(a)];
+const num=n=>Number.isSafeInteger(n)&&n>=0;
+const ok=r=>Array.isArray(r.pendingKeys)&&unique(r.pendingKeys).length===r.pending&&
+ r.pendingKeys.length===r.pending&&r.pendingKeys.every(k=>typeof k==='string'&&/^[A-Z][A-Z0-9-]*-\d+\/\d+$/.test(k))&&
+ unique(r.pendingKeys.map(job)).length===r.cases&&num(r.unchecked)&&num(r.version)&&num(r.received)&&
+ r.incoming===r.received+r.pending&&Array.isArray(r.progress)&&r.progress.every(p=>p?.job&&p.state);
+const hints=r=>r.attention?.schema===1&&r.attention.digest===attentionDigest(r,r.attention.items)&&Array.isArray(r.attention.items)&&r.attention.items.length===r.pending&&
+ r.attention.items.every(a=>a===null||Array.isArray(a)&&a.length===5&&typeof a[0]==='string'&&[a[1],a[2],a[4]].every(x=>x===0||x===1)&&(a[3]===null||num(a[3])));
+const day=86400000;
+const clock=(t,now)=>!t?0:t<=now?3:t<=now+day?2:1;
+const names=(s,ds)=>ds.filter(x=>x.name===s).length;
+function linkMap(index,tree){
+ const links=new Map(),norm=s=>s.normalize('NFKC').replace(/^[★●◎■]/,'').replace(/\s/g,'').toLowerCase();
+ const labels=new Map();
+ for(const [name,list] of Object.entries(aliases))for(const label of [name,...list]){
+  const key=norm(label);
+  labels.set(key,labels.has(key)&&labels.get(key)!==name?null:name);
+ }
+ if(!tree||hash(tree)!==index.org_sha256)return links;
+ for(const [,label,id] of tree.matchAll(/^\s*-\s+\[([^\]\n]+)\]\(https:\/\/chatgpt\.com\/(?:g\/g-[^/\s]+\/)?c\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\)/gmi)){
+  const u='https://chatgpt.com/c/'+id;
+  const key=norm(label.split('（')[0]),name=labels.has(key)?labels.get(key):label;
+  links.set(u,links.has(u)?null:name);
+ }
+ return links;
+}
+function recover(row,dir){
+ if(!dir||row.file!==filename(row.name))return;
+ const file=join(dir,row.file);
+ try{
+  if(!existsSync(file)||hash(readFileSync(file))!==row.sha256)return;
+  const r=summary(row,dir,true);
+  if(r.sha256===row.sha256&&ok(r)&&hints(r))return r;
+ }catch{ /* report below, no fallback to stale values */ }
+}
+// Pass live only for departments where actual metadata was requested.
+// A missing value explicitly represented by null is a failed retrieval, never a zero.
+export function overview(index,tree,{now=Date.now(),previous,dir,live={},rebuild=false}={}){
+ if(index?.mode!=='direct'||!index.cutover?.at||!index.departments?.length||!Number.isFinite(now))
+  throw Error('最新の確定索引を確認できません');
+ const ds=index.departments,links=linkMap(index,tree),warnings=[],affected=new Set(),changes=new Set();
+ const inFlight=index.operation?.changes;
+ const updating=new Set(index.operation&&(!Array.isArray(inFlight)||!inFlight.length||inFlight.some(x=>!ds.some(d=>d.name===x?.name)))
+  ?ds.map(x=>x.name):(inFlight||[]).map(x=>x.name));
+ const data=[],fingerprints=new Map(),owners=new Map(),byCase=new Map(),keys=[],counts=[],linksByName=new Map();
+ const issue=(name,why)=>{warnings.push([name,why])};
+ for(const d of ds){
+  const n=d.name,meta=live[n],busy=updating.has(n);
+  const ambiguous=names(n,ds)!==1||ds.filter(x=>x.library_file_id===d.library_file_id).length!==1;
+  const link=!ambiguous&&links.get(d.url)===n&&[...links.values()].filter(v=>v===n).length===1&&ds.filter(x=>x.url===d.url).length===1?d.url:null;
+  if(!link)issue(n,'リンク未確認');
+  linksByName.set(n,link);
+  const mismatch=Object.hasOwn(live,n)&&(!meta||meta.id!==d.library_file_id||meta.version!==d.version||
+    (meta.sha256!==undefined&&meta.sha256!==d.sha256));
+  const bad=ambiguous||!d.library_file_id||d.file!==filename(n)||!num(d.version)||!/^[a-f0-9]{64}$/.test(d.sha256)||mismatch;
+  let r=d,why=busy?'更新中':bad?'版・取得未確認':null;
+  if(!why&&(rebuild||!ok(d)||(!hints(d)&&d.pending&&dir))){
+   const restored=recover(d,dir);
+   if(restored)r=restored;
+   else if(rebuild||!ok(d))why='再集計未確定';
+  }
+  if(!why&&!ok(r))why='集計不明';
+  if(!why&&r===d&&dir&&d.pending&&!hints(d))why='台帳再取得が必要';
+  if(why)issue(n,why);
+  const trusted=!why&&hints(r);
+  const missing=!why&&r.pending>0&&!trusted;
+  if(missing)issue(n,'期限・返信指定の再集計が必要');
+  counts.push([n,...(why?[null,null,null]:[r.pending,r.cases,r.unchecked]),why]);
+  const jobs=why?[]:unique([...r.pendingKeys.map(job),...r.progress.map(p=>p.job)]);
+  const times=why?[]:[...r.progress.map(p=>deadline(p.next_step)),...(trusted?r.attention.items.map(x=>x?.[3]):[])];
+  const sig=JSON.stringify([d.version,d.sha256,link,why,missing,counts.at(-1),!why&&[r.progress,r.pendingKeys,r.attention],times.map(t=>clock(t,now))]);
+  fingerprints.set(n,sig);
+  const old=previous?.fingerprints.get(n);
+  if(old!==sig){
+   affected.add(n);
+   for(const j of [...jobs,...(previous?.owners.get(n)||[])])changes.add(j);
+  }
+  owners.set(n,jobs);
+  if(why)continue;
+  for(const j of jobs){if(!byCase.has(j))byCase.set(j,new Set());byCase.get(j).add(n)}
+  keys.push(...r.pendingKeys);
+  data.push(trusted?r:{...r,attention:undefined});
+ }
+ for(const [n,js] of previous?.owners||[])if(!owners.has(n)){affected.add(n);for(const j of js)changes.add(j)}
+ for(const [n,old] of previous?.evaluated||[])if(affected.has(n))
+  for(const h of old.holds)if(owners.has(h[4]))affected.add(h[4]);
+ for(const j of changes)for(const n of byCase.get(j)||[])affected.add(n);
+ for(const r of data)for(const p of r.progress)if(changes.has(p.job)&&owners.has(p.assignee))affected.add(p.assignee);
+ const ranked=[],blocked=[],evaluated=new Map();
+ for(const r of data){
+  let entry=previous?.evaluated.get(r.name);
+  if(!entry||affected.has(r.name)){
+   const paused=new Set(),holds=[],candidates=[];
+   const candidate=(j,reason,score,t)=>{
+    const c=clock(t,now);
+    if(c>=2){score+=c===3?200:100;reason=(c===3?'期限到来':'24時間以内')+'・'+reason}
+    candidates.push({job:j,reason,score,due:t||null});
+   };
+   for(const p of r.progress){
+    const {job:j,state,assignee,next_step,hold_reason,resume_when}=p;
+    if(['凍結','本人判断待ち','保留','確認待ち','情報不足'].includes(state)){
+     paused.add(j);
+     holds.push([r.name,j,state,hold_reason||'理由未確認',assignee||r.name,resume_when||'条件未確認',next_step]);
+    }else if(['進行中','未着手'].includes(state)&&(!assignee||assignee===r.name)){
+     candidate(j,next_step||state,20,deadline(next_step));
+    }else holds.push([r.name,j,state,hold_reason||'要確認',assignee,resume_when,next_step]);
+   }
+   if(r.name!=='ThreadDeck'){
+    r.pendingKeys.forEach((key,i)=>{
+     const j=job(key);
+     if(paused.has(j)&&r.progress.some(p=>p.job===j&&p.state==='凍結'))return;
+     const [sender,urgent=0,reply=0,due,unknown]=r.attention?.items[i]??[];
+     const impact=byCase.get(j)?.size||1;
+     const reasons=[paused.has(j)?'新着確認のみ・保留維持':null,urgent?'緊急指定':null,reply?'要回答（'+sender+'）':null,unknown?'期限要確認':null,
+      impact>1?impact+'担当に関連':null].filter(Boolean);
+     candidate(key,reasons.join('・')||'未受領の内容確認',1+urgent*80+reply*45+Math.min(impact-1,12),due);
+    });
+    candidates.sort((a,b)=>b.score-a.score||(a.due??Infinity)-(b.due??Infinity)||a.job.localeCompare(b.job));
+   }
+   entry={holds,best:r.name==='ThreadDeck'?null:candidates[0]};
+  }
+  evaluated.set(r.name,entry);
+  if(entry.best)ranked.push({name:r.name,url:linksByName.get(r.name),...entry.best});
+  blocked.push(...entry.holds);
+ }
+ ranked.sort((a,b)=>b.score-a.score||(a.due??Infinity)-(b.due??Infinity)||a.name.localeCompare(b.name,'ja'));
+ const complete=data.length===ds.length;
+ const total={deliveries:keys.length,letters:unique(keys).length,cases:unique(keys.map(job)).length};
+ const inconsistent=complete&&(total.deliveries!==index.pending||total.letters!==index.uniquePending||total.cases!==index.cases);
+ if(inconsistent)issue('全体','索引と内訳不一致。最新版で再集計');
+ const report={asOf:index.recorded,checked:new Date(now).toISOString(),priority:ranked,holds:blocked,
+  columns:['担当','未受領便','未受領案件','状態未確認案件','注記'],counts,
+  total:complete&&!inconsistent?total:null,confirmed:data.length&&!inconsistent?total:null,warnings,
+  review:previous?[...affected]:['初回'],changedCases:previous?[...changes]:[]};
+ return {report,cache:{fingerprints,owners,evaluated}};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
+ const [idx,org,old,at,dir,meta,flag]=process.argv.slice(2),get=p=>JSON.parse(readFileSync(p,'utf8'));
+ let tree;
+ try{tree=readFileSync(org,'utf8')}catch{tree=null}
+ const opts={dir:dir&&dir!=='-'?dir:undefined,live:meta&&meta!=='-'?get(meta):{},rebuild:flag==='--rebuild'};
+ let previous;
+ if(old&&old!=='-')previous=overview(get(old),tree,{now:Date.parse(at)}).cache;
+ console.log(JSON.stringify(overview(get(idx),tree,{...opts,previous}).report));
+}

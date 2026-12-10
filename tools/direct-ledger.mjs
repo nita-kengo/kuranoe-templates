@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {hash,bind,filename,inspect} from './work-ledger.mjs';
 const now=()=>new Date(Date.now()+32400000).toISOString().slice(0,19)+'+09:00';
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
-const save=(p,x)=>writeFileSync(p,JSON.stringify(x,null,2)+'\n',{flag:'wx'});
+const save=(p,x)=>writeFileSync(p,JSON.stringify(x)+'\n',{flag:'wx'});
 const sha=p=>hash(readFileSync(p));
 const group=k=>k.split('/')[0];
 function registry(index){
@@ -21,7 +21,25 @@ function registry(index){
  for(const d of rows)assert(d.file===filename(d.name) && Number.isSafeInteger(d.version) && d.version>=0);
  return name=>{const d=rows.find(r=>r.name===name);assert(d,'unknown department');return d};
 }
-function summary(row,dir){
+// DEV-047. Derive routing hints from explicit labels only. No letter text in the projection.
+export function deadline(text){
+ const m=/(?:回答期限|提出期限|期限|締切|締め切り)[ 　:：]*(\d{4}-\d{2}-\d{2})(?:[T 　](\d{2}:\d{2})(?![:+\-Z\d]))?(?![T\d]|[ 　]\d)/u.exec(text||'');
+ if(!m)return null;
+ const iso=m[1]+'T'+(m[2]||'23:59')+':'+(m[2]?'00':'59')+'+09:00',t=Date.parse(iso);
+ return Number.isFinite(t)&&new Date(t+32400000).toISOString().slice(0,19)===iso.slice(0,19)?t:null;
+}
+function hint({sender,subject,original}){
+ const labels=original.split('\n').slice(1).filter(x=>/^(?:回答期限|提出期限|期限|締切|締め切り|優先度|対応|返信|回答)[ 　:：]/.test(x));
+ const text=[subject,...labels].join('\n');
+ const urgent=/(?:【緊急】|【至急】|優先度[ 　:：]+(?:緊急|至急)|^件名[ 　:：]+(?:緊急|至急))/m.test(text);
+ const reply=/(?:要回答|要返信|回答依頼|返信依頼|(?:回答|返信)[ 　:：]+(?:必須|必要)|回答期限)/.test(text)&&!/(?:回答|返信)[ 　:：]*(?:不要|なし)/.test(text);
+ const due=deadline(text);
+ const unclear=!due&&/(?:期限|締切|締め切り)[ 　:：]/.test(text);
+ return urgent||reply||due||unclear?[reply?sender:'',Number(urgent),Number(reply),due,Number(unclear)]:null;
+}
+// Old snapshots must still reproduce exactly during backup verification.
+export const attentionDigest=(r,items)=>hash(JSON.stringify([r.sha256,r.pendingKeys,items]));
+export function summary(row,dir,withHints=!!row.attention&&row.attention.digest===attentionDigest(row,row.attention.items)){
  const p=join(dir,row.file),i=inspect(p,row.name),db=new DatabaseSync(p,{readOnly:true});
  try{
   const all=q=>db.prepare(q).all();
@@ -31,7 +49,17 @@ function summary(row,dir){
   assert(incoming.every(x=>x.recipient===row.name));
   assert(all("SELECT DISTINCT sender FROM sent").every(x=>x.sender===row.name));
   const pendingKeys=i.pending.map(m=>m.key);
-  return {...row,sha256:sha(p),incoming:incoming.length,received:incoming.length-pendingKeys.length,
+  const extra={},digest=sha(p);
+  if(withHints){
+   const byKey=new Map(all('SELECT key,sender,subject,original FROM inbox').map(m=>[m.key,hint(m)]));
+   const missing=all(`SELECT key FROM route r WHERE direction='in' AND NOT EXISTS
+    (SELECT 1 FROM inbox i WHERE i.key=r.key AND i.recipient=r.recipient) AND NOT EXISTS
+    (SELECT 1 FROM history h WHERE h.key=r.key AND h.recipient=r.recipient AND month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]' AND substr(month,6,2) BETWEEN '01' AND '12')`);
+   assert.equal(missing.length,0,'missing monthly receipt');
+   const items=pendingKeys.map(k=>byKey.get(k));
+   extra.attention={schema:1,digest:attentionDigest({sha256:digest,pendingKeys},items),items};
+  }
+  return {...row,...extra,sha256:digest,incoming:incoming.length,received:incoming.length-pendingKeys.length,
    pending:pendingKeys.length,pendingKeys,cases:new Set(pendingKeys.map(group)).size,
    sent:all('SELECT DISTINCT key FROM sent').length,unchecked:i.jobs.filter(x=>x.state==='状態未確認').length,
    progress:i.jobs.filter(x=>x.state!=='状態未確認').map(({job,state,assignee,next_step,hold_reason,resume_when})=>
@@ -69,6 +97,20 @@ export function audit(index,dir){
  idx.nextNumbers=numbers;
  assert.equal(totals(idx).letters,seen.size);
  return idx;
+}
+// Optional one-time projection during a normal commit. Never mutate the input or a ledger.
+// Reject any change outside the projection, including an inconsistent historical count.
+export function seedOverview(index,dir,live){
+ assert(!index.operation&&index.mode==='direct'&&index.cutover?.at);
+ const seeded=structuredClone(index);
+ for(const row of seeded.departments){
+  const info=live[row.name];
+  assert(info&&row.library_file_id===info.id&&row.version===info.version,'unconfirmed version');
+  row.attention=summary(row,dir,true).attention;
+ }
+ const verified=audit(seeded,dir);
+ assert.deepEqual({...verified,recorded:seeded.recorded},seeded);
+ return seeded;
 }
 export function read(index,dir,owner,url){
  const d=registry(index)(owner);
@@ -230,7 +272,7 @@ export function reconcile(index,dir,owner,url,id,live){
   if(v.version===c.version&&digest===c.before){missing.push(c.name);continue}
   assert(v.version===c.version+1&&digest===c.after,'unexpected update');
   assert(!missing.includes(owner),'outbox must be saved first');
-  Object.assign(row,summary(row,dir),{version:v.version});
+  Object.assign(row,summary(row,dir,true),{version:v.version});
  }
  if(missing.length)return {missing};
  if(op.action==='send'){
@@ -258,14 +300,14 @@ export function reconcile(index,dir,owner,url,id,live){
  return {missing,index:totals(idx)};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
- const [cmd,file,dir,owner,url,a,b,c]=process.argv.slice(2),index=get(file);
+ const [cmd,file,dir,owner,url,a,b,c,flag]=process.argv.slice(2),index=get(file);
  if(cmd==='read')console.log(JSON.stringify(read(index,dir,owner,url)));
  else if(cmd==='audit')console.log(JSON.stringify(audit(index,dir),null,2));
  else if(cmd==='lookup')console.log(JSON.stringify(lookup(index,readFileSync(dir,'utf8'))));
  else if(cmd==='probe')console.log(JSON.stringify(probeReport(index)));
  else if(cmd==='stage')console.log(JSON.stringify(stage(index,dir,owner,url,get(a),b,c).operation));
  else if(cmd==='finish'){
-  const r=reconcile(index,dir,owner,url,a,get(b));if(r.index)save(c,r.index);
+  const r=reconcile(index,dir,owner,url,a,get(b));if(r.index)save(c,flag==='--seed-overview'?seedOverview(r.index,dir,get(b)):r.index);
   console.log(JSON.stringify({missing:r.missing,ready:!!r.index,DEV049:r.index?probeReport(r.index).alerts.filter(x=>x.current===a):[]}));
  }else throw Error('read | audit | lookup | probe | stage | finish');
 }

@@ -14,6 +14,24 @@ node tools/direct-ledger.mjs read index.json db "$owner" "$url"
 3. 発言ごとに冒頭と入力を戻す直前に読み直す。明確な質問で回答待ちなら終了直前だけ省略できる。受領前に自部署の bind(owner,path).read(key) で全文と digest を確認する。履歴は history の month を指定して参照し、受領と仕事の完了を分ける。送信側は sent、受領確認は宛先の history または確定済み索引の pendingKeys で照合する。旧受領の複写を新規受領の根拠にしない。edges は本文参照と返信を分ける。
 4. 「一覧」「一」「１」は最新の組織図と索引を読み取り専用で使う。departments の progress、pending、cases、pendingKeys を参照し、同報の延べ件数 pending と実便数 uniquePending を分ける。unchecked は完了も停滞も未確認。operation 中の関係先、版のずれ、取得失敗は未確定と示し、必要な台帳だけを照合する。冒頭・終了時とも更新しない。「次」では未受領を登録順に処理し、60秒以上ならすぐ再確認する。
 
+## 一覧の集計と再確認（DEV-047 便07）
+
+全担当が Node.js 24 の同じ版の ledger-overview.mjs、direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs、ledger-delta.mjs を使う。合図は従来どおり。「次」の処理では担当の受信欄と残件を確認する。一覧の照会では受領、実行、進捗更新、集計の書戻しは一切しない。
+
+1. 開始時に最新の非公開索引と組織図を取得し、最初のコマンドを実行する。出力の checked と開始時の索引をその照会中だけ手元に残す。初回は確定概要から全担当を判定する。
+2. 回答直前に両方を再取得して二つ目を実行する。開始時からの変更案件と関係先、期限区分が変わった案件を再判定する。表示には必ず最新の出力を使う。組織図が変わったときは前回比較を省き新しい組で全担当を再判定する。入力を取得できない場合は未確認を明示し、古い結果を最新として使わない。
+3. priority の理由・直通リンク、holds の案件・状態・原因・次担当・再開条件、counts の全担当を0件も含めて表示する。未受領便数、未受領案件数、状態未確認案件数を別の列にする。状態未確認は停滞や完了を意味しない。total は宛先別延べ数、実便数、実案件数。null のときは確定分 confirmed の範囲と未確認の理由を示す。リンクが null なら「リンク未確認」とする。
+4. AIには原文・復元差分・識別値を含まない report 出力だけを渡し、追加判断は review・changedCases・warnings を中心に行う。優先度は助言であり、保留の解除や承認はできない。期限到来、24時間以内、緊急、要回答、進行中、同じ案件に関わる担当数を考慮する。期限は明記された YYYY-MM-DD または YYYY-MM-DD HH:mm（日本時間、日だけなら当日末）を使う。自由文や曖昧な期限は断定しない。
+5. 版・取得情報が判明した担当は任意引数 live.json に部署名ごとの id・version・任意の sha256 を与える。取得失敗は null にする。更新中の関係先、版不一致は未確定。旧形式や不整合は最新の版を取り直し、必要な台帳だけ db に置いて再照合する。全件の再集計が必要な場合は、全版のメタデータと台帳をそろえて三つ目のコマンドを使う。案件・便・宛先別の受領と月別履歴を照合し、原本は変更しない。
+
+```sh
+node tools/ledger-overview.mjs start.json organization.md
+node tools/ledger-overview.mjs latest.json organization.md start.json "$checked" db live.json
+node tools/ledger-overview.mjs latest.json organization.md - - db live.json --rebuild
+```
+
+db と live.json は省略可。通常の finish は更新した部署だけ、未受領順に対応する要回答・緊急・期限情報を同じ確定保存に含める。導入時に限り開発統括が通常更新で全件の版とハッシュを確認し、全台帳を fetched、全担当分の取得結果を versions.json に用意して finish の末尾に --seed-overview を付けられる。変更部署は必ず保存後の実ファイルを使用する。全件監査と一致しない場合は追加集計を中止し、通常の予約照合に戻る。別部署の案件・受領欄は変更しない。
+
 ## 書込みと復旧
 
 本人が同一アカウントでの操作制限を採用。送信元が他部署へ行える操作は送信控えからの受信追記だけ。受領と案件変更は自部署だけ。プログラム外でのファイル全体の置換や別担当のなりすましを物理的に防ぐ仕組みはない。台帳を直接編集しない。ThreadDeckは凍結を維持する。
