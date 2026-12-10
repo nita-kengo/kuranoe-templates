@@ -52,3 +52,12 @@ test('不明宛先、別名、重複、空の名簿',()=>{
   assert.equal(idx.normalize('オフラインAI・視覚支援機器開発プロジェクト'),idx.normalize('オフラインAI・視覚支援機器研究部会'));
   assert.equal(idx.normalize('AsaYomi専用スレ'),idx.normalize('AsaYomi'));
 });
+
+test('組織図を変えず既知の会話だけを直通表示',()=>{
+  const src=tree.replace('com/c/a-0','com/g/g-p-example/c/a-0');
+  const report=overview(buildIndex(doc),src+'\n- [不明](https://chatgpt.com/g/g-p-example/project)');
+  assert.equal(report.rows[0].url,'https://chatgpt.com/c/a-0');
+  assert.equal(report.rows.length,3);
+  assert.match(report.review.join(' '),/不明/);
+  assert.match(src,/g-p-example/);
+});

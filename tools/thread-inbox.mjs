@@ -33,6 +33,14 @@ export function buildIndex(doc, groups=aliases) {
       if (!to.length || keys.has(key)) warnings.push(record.lines[0]);
       keys.add(key); letters.push({...record,key,to});
     } else {
+      // Historical round-trip: the author signed the second line instead of the heading.
+      if(key==='DEV-001/1' && record.status==='受領・専用スレの処理完了' &&
+        record.lines[1]==='●WalkHeading歩行ナビアプリ開発プロジェクト2が受領。返信を便02に記録。' &&
+        letters.some(l=>l.key===key && l.to.length===1 && l.to[0]==='WalkHeading')) {
+        if(!receipts.has(key))receipts.set(key,new Set());
+        receipts.get(key).add('WalkHeading');
+        continue;
+      }
       const reader=record.status.match(/^(.+?)受領/);
       if (!reader) continue;
       let who=normalize(reader[1].replace(/で$/,''));
@@ -177,7 +185,7 @@ export function overview(index, organization) {
       if (/^\s*[-*]\s+\[/.test(line)) review.add('リンク要確認 '+line.split(']')[0]);
       continue;
     }
-    const label=m[1], name=index.normalize(label.split('（')[0].trim()), url=m[2];
+    const label=m[1], name=index.normalize(label.split('（')[0].trim()), url='https://chatgpt.com/c/'+m[3];
     if (names.has(name) || ids.has(m[3])) throw Error('組織図の重複を確認してください '+label);
     names.add(name); ids.add(m[3]);
     rows.push({name,label,url,keys:[],cases:new Set()});

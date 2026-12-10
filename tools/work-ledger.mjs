@@ -1,0 +1,307 @@
+// DEV-048. Node 24+. All paths refer to a private, single-author working copy.
+// Callers MUST bind the department from the authenticated context, never a letter.
+// Neither delivery nor import invokes a task, changes deployment or sends notifications.
+import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {mkdirSync,existsSync,readFileSync,writeFileSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import assert from 'node:assert/strict';
+import {aliases,buildIndex,overview} from './thread-inbox.mjs';
+export const hash=s=>createHash('sha256').update(s).digest('hex');
+const json=p=>JSON.parse(readFileSync(p,'utf8'));
+const stamp=()=>new Date(Date.now()+32400000).toISOString().slice(0,19)+'+09:00';
+const schema=`
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS identity (id TEXT PRIMARY KEY, owner TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS jobs (
+ job TEXT PRIMARY KEY, state TEXT NOT NULL, decision TEXT, next_step TEXT,
+ assignee TEXT, hold_reason TEXT, resume_when TEXT, artifact TEXT, updated TEXT);
+CREATE TABLE IF NOT EXISTS journal (
+ event TEXT PRIMARY KEY, job TEXT NOT NULL, kind TEXT NOT NULL, original TEXT NOT NULL,
+ source TEXT NOT NULL, recorded TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mail (
+ key TEXT PRIMARY KEY, job TEXT NOT NULL, seq INTEGER NOT NULL, sender TEXT NOT NULL,
+ subject TEXT NOT NULL, original TEXT NOT NULL, digest TEXT NOT NULL, source TEXT NOT NULL,
+ UNIQUE(job,seq));
+CREATE TABLE IF NOT EXISTS route (
+ key TEXT REFERENCES mail, recipient TEXT NOT NULL, direction TEXT CHECK(direction IN ('in','out')),
+ PRIMARY KEY(key,recipient,direction));
+CREATE TABLE IF NOT EXISTS receipts (
+ key TEXT REFERENCES mail, recipient TEXT NOT NULL, event TEXT REFERENCES journal, month TEXT NOT NULL,
+ PRIMARY KEY(key,recipient,event));
+CREATE TABLE IF NOT EXISTS edges (
+ key TEXT REFERENCES mail, parent TEXT, basis TEXT, PRIMARY KEY(key,parent,basis));
+CREATE TABLE IF NOT EXISTS checkpoints (source TEXT PRIMARY KEY, digest TEXT NOT NULL, entries INTEGER, month TEXT);
+CREATE VIEW IF NOT EXISTS inbox AS
+ SELECT m.*,r.recipient FROM route r JOIN mail m USING(key) WHERE direction='in'
+ AND NOT EXISTS(SELECT 1 FROM receipts a WHERE a.key=r.key AND a.recipient=r.recipient);
+CREATE VIEW IF NOT EXISTS history AS
+ SELECT m.*,r.recipient,a.month,j.original AS receipt,j.event FROM route r JOIN mail m USING(key)
+ JOIN receipts a ON a.key=r.key AND a.recipient=r.recipient JOIN journal j ON j.event=a.event WHERE direction='in';
+CREATE VIEW IF NOT EXISTS sent AS
+ SELECT m.*,r.recipient FROM route r JOIN mail m USING(key) WHERE direction='out';
+CREATE INDEX IF NOT EXISTS journal_job ON journal(job);
+CREATE INDEX IF NOT EXISTS monthly ON receipts(month);
+`;
+const rows=(db,q,...p)=>db.prepare(q).all(...p);
+const one=(db,q,...p)=>db.prepare(q).get(...p);
+const run=(db,q,...p)=>db.prepare(q).run(...p);
+const open=(p,owner,create=false,readOnly=false)=>{
+ if(!create)assert(existsSync(p),'missing ledger');
+ const db=new DatabaseSync(p,{readOnly});
+ try{
+ db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000; PRAGMA trusted_schema=OFF;');
+ if(create){db.exec(schema);run(db,'INSERT OR IGNORE INTO identity VALUES(?,?)',hash(owner).slice(0,16),owner)}
+ assert.deepEqual(rows(db,'SELECT owner FROM identity').map(x=>x.owner),[owner],'owner mismatch');
+ return db;
+ }catch(e){db.close();throw e}
+};
+function tx(db,f){
+ db.exec('BEGIN IMMEDIATE');
+ try{const v=f();db.exec('COMMIT');return v}
+ catch(e){db.exec('ROLLBACK');throw e}
+}
+export const filename=owner=>'Kuranoe-Work-'+hash(owner).slice(0,16)+'.sqlite';
+export function init(path,owner){
+ assert(owner?.trim() && !existsSync(path));open(path,owner,true).close();
+}
+function letter(db,l,dir,to){
+ const original=l.lines.join('\n'),digest=hash(original);
+ run(db,'INSERT OR IGNORE INTO mail VALUES(?,?,?,?,?,?,?,?)',l.key,l.caseId,l.number,l.sender,
+ l.lines.find(s=>/^件名[　：:\s]/.test(s))||'',original,digest,l.source);
+ const prev=one(db,'SELECT * FROM mail WHERE key=?',l.key);
+ assert(prev && prev.original===original && prev.sender===l.sender,'conflicting letter '+l.key);
+ run(db,'INSERT OR IGNORE INTO route VALUES(?,?,?)',l.key,to,dir);
+ for(const [key,basis] of l.parents||[])run(db,'INSERT OR IGNORE INTO edges VALUES(?,?,?)',l.key,key,basis);
+}
+function job(db,k,owner){
+ run(db,'INSERT OR IGNORE INTO jobs(job,state,assignee) VALUES(?,?,?)',k,
+ owner==='ThreadDeck'?'凍結':'状態未確認',owner);
+}
+function note(db,id,k,kind,raw,src,when){
+ run(db,'INSERT OR IGNORE INTO journal VALUES(?,?,?,?,?,?)',id,k,kind,raw,src,when);
+ let v=one(db,'SELECT * FROM journal WHERE event=?',id);
+ assert(v.job===k && v.kind===kind && v.original===raw,'event conflict');
+}
+function verify(db){
+ assert.equal(one(db,'PRAGMA integrity_check').integrity_check,'ok');
+ assert.equal(rows(db,'PRAGMA foreign_key_check').length,0);
+ for(const r of rows(db,'SELECT original,digest FROM mail'))assert.equal(hash(r.original),r.digest);
+}
+export function inspect(path,owner,month){
+ const db=open(path,owner,false,true);
+ try{verify(db);return {owner,pending:rows(db,'SELECT key,sender,subject FROM inbox ORDER BY (SELECT m.rowid FROM mail m WHERE m.key=inbox.key)'),
+ jobs:rows(db,'SELECT * FROM jobs WHERE state<>?', '完了'),history:month?rows(db,'SELECT * FROM history WHERE month=?',month):undefined}}
+ finally{db.close()}
+}
+// Bind operator once. Sender can append only the sender's exact envelope to the receiving copy.
+// Cross-file and cross-host retries use the immutable outbox as the replay point.
+export function bind(owner,path) {
+ const me=(f,ro=false)=>{const db=open(path,owner,false,ro);try{return ro?f(db):tx(db,()=>f(db))}finally{db.close()}};
+ return Object.freeze({
+  read:key=>me(db=>one(db,'SELECT * FROM mail WHERE key=?',key),true),
+  record({event,job:k,kind,text,state,decision,next,assignee,hold,resume,artifact}){
+   assert(event && k && kind && text && state && owner!=='ThreadDeck');
+   assert(['進行中','完了','保留','本人判断待ち','未着手','凍結','確認待ち'].includes(state));
+   const fields=[state,decision,next,assignee||owner,hold,resume,artifact].map(x=>x??null);
+   if(['保留','本人判断待ち','確認待ち'].includes(state))assert(hold && resume);
+   return me(db=>{
+    const id='job:'+event,raw=JSON.stringify({text,fields}),now=stamp();
+    if(one(db,'SELECT event FROM journal WHERE event=?',id)){note(db,id,k,kind,raw,'owner',now);return false}
+    job(db,k,owner);note(db,id,k,kind,raw,'owner',now);
+    run(db,'UPDATE jobs SET state=?,decision=?,next_step=?,assignee=?,hold_reason=?,resume_when=?,artifact=?,updated=? WHERE job=?',...fields,now,k);return true;
+   })
+  },
+  receive(key,summary,expectedDigest){
+   assert(owner!=='ThreadDeck'&&summary?.trim()&&expectedDigest);
+   return me(db=>{
+    const msg=one(db,'SELECT * FROM mail JOIN route USING(key) WHERE key=? AND recipient=? AND direction=?',key,owner,'in');
+    assert(msg&&msg.digest===expectedDigest,'wrong owner or stale letter');
+    if(one(db,'SELECT key FROM receipts WHERE key=? AND recipient=?',key,owner))return false;
+    const now=stamp(),id='ack:'+key;
+    job(db,msg.job,owner);note(db,id,msg.job,'受領',summary,'owner',now);
+    run(db,'INSERT INTO receipts VALUES(?,?,?,?)',key,owner,id,now.slice(0,7));
+    assert(one(db,'SELECT receipt FROM history WHERE key=?',key).receipt===summary);return true;
+   })
+  },
+  send({caseId,number,to,subject,body,parents=[]}){
+   assert(Object.hasOwn(aliases,owner)&&owner!=='ThreadDeck'&&/^[A-Z][A-Z0-9-]*-\d+$/.test(caseId)&&Number.isSafeInteger(number)&&number>0);
+   assert(Array.isArray(to)&&to.length>0&&to.every(n=>n&&n===n.trim()&&!/[\n\r、,，]/.test(n)));
+   assert(subject?.trim()&&!/[\n\r]/.test(subject)&&body?.trim()&&!/^(案件\s|送信元\s|宛先\s|過去ログ参照 )/m.test(body));
+   const dest=[...new Set(to)],key=caseId+'/'+number;
+   assert(dest.every(t=>Object.hasOwn(aliases,t)),'unknown recipient');
+   const lines=['案件 '+caseId+' ／ 便 '+String(number).padStart(2,'0')+' ／ 未処理','送信元　'+owner,'宛先　'+dest.join('、'),'件名　'+subject,...body.split('\n')];
+   assert(parents.every(p=>p.startsWith(caseId+'/')&&Number(p.split('/')[1])<number&&Number(p.split('/')[1])>0));
+   return me(db=>{
+    job(db,caseId,owner);
+    for(const t of dest)letter(db,{key,caseId,number,sender:owner,source:'direct',lines,parents:parents.map(k=>[k,'明示'])},'out',t);
+    return key;
+   })
+  },
+  deliver(key,to,destination){
+   const msg=me(db=>{
+    const m=one(db,'SELECT * FROM sent WHERE key=? AND recipient=? AND sender=?',key,to,owner);
+    assert(m && m.source==='direct' && owner!=='ThreadDeck','no live outgoing route');
+    return {...m,parents:rows(db,'SELECT * FROM edges WHERE key=?',key).map(r=>[r.parent,r.basis])}
+   },true);
+   const target=open(destination,to);
+   try{return tx(target,()=>{
+    assert(hash(msg.original)===msg.digest);
+    letter(target,{...msg,number:msg.seq,caseId:msg.job,lines:msg.original.split('\n')},'in',to);
+    return msg.digest;
+   })}finally{target.close()}
+  }
+ })
+}
+
+function readerOf(r,idx) {
+ const s=r.status.match(/^(.+?)受領/);
+ if(!s && r.caseId==='DEV-001' && r.number===1 && r.status==='受領・専用スレの処理完了' &&
+ idx.receipts.get('DEV-001/1')?.has('WalkHeading'))return 'WalkHeading';
+ if(!s)return null;
+ const name=idx.normalize(s[1].replace(/で$/,''));
+ if(name==='専用スレ'&&['DEV-016/9','DEV-022/13','DEV-022/24'].includes(r.caseId+'/'+r.number))return idx.normalize('BoxNote');
+ return name;
+}
+export function prepare(snapshot,organization,groups=aliases){
+ const {paragraphs,tabId,created,modified,documentId}=snapshot;
+ assert(tabId && documentId && snapshot.revisionId);
+ const month=t=>new Date(Date.parse(t)+32400000).toISOString().slice(0,7);
+ // Without explicit historical timestamps, infer a month only within a single calendar month.
+ const period=month(modified);
+ const monthOf=i=>{
+  if(period===month(created))return period;
+  const q=snapshot.boundaries?.find(b=>b.through>=i);
+  assert(q&&/^\d{4}-(0[1-9]|1[0-2])$/.test(q.month)&&q.month>=month(created)&&q.month<=period,'月を跨ぐ原本には月別の版境界が必要');
+  return q.month;
+ };
+ const doc={...snapshot,paragraphs:paragraphs.map((text,i)=>({text,startIndex:i,endIndex:i+1,tabId}))};
+ const idx=buildIndex(doc,groups),report=overview(idx,organization);
+ const unresolved=report.review.slice(),byKey=new Map(),owners=new Map(),extras=[];
+ for(const r of report.rows)owners.set(r.name,{name:r.name,url:r.url,incoming:[],out:[],events:[],pending:r.keys});
+ const source=hash(documentId+'|'+tabId),seen=new Set();
+ const bodyStart=idx.records[0]?.start;
+ if(!bodyStart || paragraphs.some(s=>s.startsWith('過去ログ参照 ')))unresolved.push('別タブ履歴を確認');
+ if(paragraphs.slice(bodyStart).join('\n')!==idx.records.flatMap(r=>r.lines).join('\n'))unresolved.push('本文未収録');
+ for(const l of idx.letters){
+  let sender=idx.normalize((l.lines.find(t=>/^送信元[\s：:]/.test(t))||'').replace(/^送信元[\s：:]+/,''));
+  if(l.key==='DEV-001/1'&&sender==='受信箱を準備した開発スレ'&&
+   idx.letters.some(m=>m.key==='DEV-001/2' && m.to.length===1 && m.to[0]==='開発統括' && m.lines.includes('件名　Re: 送り状の往復テスト（便01受領）'))&&
+   l.lines.some(s=>s.includes('便02として総合スレ宛て')))sender='開発統括';
+  if(l.key==='DEV-027/31'&&sender==='システム管理部門(本人依頼の転送)')sender='システム管理部門';
+  if(!owners.has(sender)||!l.to.length||l.to.some(t=>!owners.has(t))||byKey.has(l.key)){
+   unresolved.push(l.key+' 送受信先または重複を確認');extras.push(l.lines);continue;
+  }
+  // A reference is NOT automatically a reply. Preserve the source and distinguish explicit references.
+  const refs=new Map();
+  for(const line of l.lines.slice(3)){
+   for(const m of line.matchAll(/(?:([A-Z][A-Z0-9-]*-\d+)\s*[／/]?\s*)?便\s*(\d+(?:[・、〜～]\s*(?:便)?\d+)*)/g)){
+    const c=m[1]||l.caseId,ns=m[2].match(/\d+/g).map(Number);
+    if(ns.length===2&&/[〜～]/.test(m[2])&&ns[1]-ns[0]<100)for(let n=ns[0]+1;n<ns[1];n++)ns.push(n);
+    for(const n of ns){const p=c+'/'+n;if(!byKey.has(p))continue;
+     const basis=/^(への返信|への回答|に対する回答|を受領|への完了報告|の返信)/.test(line.slice(m.index+m[0].length))?'返信・受領明記':'本文参照';
+     if(!refs.has(p)||basis!=='本文参照')refs.set(p,basis)
+    }
+   }
+  }
+  const msg={...l,sender,source,parents:[...refs]};
+  byKey.set(l.key,msg);owners.get(sender).out.push(msg);
+  for(const t of new Set(l.to))owners.get(t).incoming.push(msg);
+ }
+ const occurrences=new Map();
+ for(const r of idx.records){
+  if(r.status.includes('未処理'))continue;
+  const raw=r.lines.join('\n'),id=hash(source+raw),n=occurrences.get(id)||0;
+  occurrences.set(id,n+1);
+  const event=id+':'+n,who=readerOf(r,idx);
+  const deps=new Set();
+  for(const number of r.numbers){
+   const k=r.caseId+'/'+number,l=byKey.get(k);
+   if(!l || (who && (!l.to.includes(who)||!idx.receipts.get(k)?.has(who)))){unresolved.push(k+' 受領先を確認');extras.push(r.lines);continue}
+   if(who){deps.add(who);seen.add(k+'|'+who)}
+   else for(const t of l.to)deps.add(t);
+   deps.add(l.sender);
+  }
+  for(const t of deps)owners.get(t).events.push({event,raw,r,reader:who,month:monthOf(r.start)});
+ }
+ for(const [key,people] of idx.receipts)for(const who of people)if(!seen.has(key+'|'+who))unresolved.push('受領照合 '+key);
+ return {report,source,period,owners,unresolved,extras,byKey,records:idx.records.length,
+  digest:hash(paragraphs.slice(bodyStart).join('\n')),count:paragraphs.length-bodyStart,seen,
+  lines:paragraphs.slice(bodyStart)};
+}
+function checkOwner(db,d,plan){
+ verify(db);
+ const delivered=rows(db,'SELECT key,recipient,direction FROM route ORDER BY key,recipient,direction');
+ const routes=[...d.out.flatMap(l=>[...new Set(l.to)].map(t=>[l.key,t,'out'])),...d.incoming.map(l=>[l.key,d.name,'in'])];
+ assert.deepEqual(delivered.map(r=>JSON.stringify([r.key,r.recipient,r.direction])).sort(),routes.map(r=>JSON.stringify(r)).sort(),'route mismatch '+d.name);
+ const pending=rows(db,'SELECT key FROM inbox').map(r=>r.key).sort();
+ assert.deepEqual(pending,[...d.pending].sort(),'inbox mismatch '+d.name);
+ const originals=new Map([...d.out,...d.incoming].map(l=>[l.key,l.lines.join('\n')]));
+ assert.equal(originals.size,one(db,'SELECT count(*) AS n FROM mail').n);
+ for(const m of rows(db,'SELECT key,original FROM mail'))assert(m.original===originals.get(m.key),'original '+m.key);
+ const refSet=new Set([...d.out,...d.incoming].flatMap(l=>l.parents.map(([k,b])=>l.key+'|'+k+'|'+b)));
+ assert.deepEqual(new Set(rows(db,'SELECT * FROM edges').map(r=>r.key+'|'+r.parent+'|'+r.basis)),refSet);
+ for(const e of d.events){
+  assert(one(db,'SELECT original FROM journal WHERE event=?',e.event)?.original===e.raw,'history missing');
+  if(e.reader===d.name)for(const n of e.r.numbers){
+   assert(one(db,'SELECT month FROM receipts WHERE key=? AND recipient=? AND event=?',e.r.caseId+'/'+n,d.name,e.event)?.month===e.month);
+  }
+ }
+ return {name:d.name,url:d.url,file:filename(d.name),incoming:d.incoming.length,
+ received:d.incoming.length-pending.length,pending:pending.length,cases:new Set(pending.map(k=>k.split('/')[0])).size,
+ sent:d.out.length,progress:rows(db,"SELECT job,state,next_step,hold_reason,resume_when FROM jobs WHERE state NOT IN ('状態未確認','完了')"),
+ unchecked:one(db,"SELECT COUNT(*) n FROM jobs WHERE state='状態未確認'").n};
+}
+export function migrate(snapshot,org,dir,{verifyOnly=false,stopAfter=Infinity,groups=aliases}={}){
+ const p=prepare(snapshot,org,groups);
+ if(p.unresolved.length){
+  if(!verifyOnly){mkdirSync(dir,{recursive:true});writeFileSync(join(dir,'review.json'),JSON.stringify({issues:p.unresolved,raw:p.extras,source:snapshot.revisionId}))}
+  throw Error('未確定・原本保持 '+p.unresolved.length);
+ }
+ const summary=[];
+ if(!verifyOnly)mkdirSync(dir,{recursive:true});
+ for(const d of p.owners.values()){
+  const path=join(dir,filename(d.name)),db=open(path,d.name,!verifyOnly,verifyOnly);
+  try{
+   const old=one(db,'SELECT * FROM checkpoints WHERE source=?',p.source);
+   if(old)assert(old.entries<=p.count && old.digest===hash(p.lines.slice(0,old.entries).join('\n')),'non-append source change');
+   const offset=snapshot.paragraphs.length-p.count;
+   const changed=!old||[...d.out,...d.incoming,...d.events.map(e=>e.r)].some(r=>r.start-offset>=old.entries);
+   if(!verifyOnly&&changed)tx(db,()=>{
+    // Revisit all routing metadata, but only persist new records.
+    for(const [dir,list] of [['out',d.out],['in',d.incoming]])for(const l of list){
+     if(old&&l.start-offset<old.entries)continue;
+     job(db,l.caseId,d.name);
+     for(const t of dir==='in'?[d.name]:new Set(l.to))letter(db,l,dir,t);
+    }
+    for(const {event,raw,r,reader,month} of d.events){
+     if(old&&r.start-offset<old.entries)continue;
+     note(db,event,r.caseId,reader?'受領履歴':'経過',raw,p.source,month);
+     if(reader)for(const number of r.numbers){
+      const k=r.caseId+'/'+number;
+      if(reader===d.name || p.byKey.get(k).sender===d.name)
+       run(db,'INSERT OR IGNORE INTO receipts VALUES(?,?,?,?)',k,reader,event,month);
+     }
+    }
+    run(db,'INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?)',p.source,p.digest,p.count,p.period);
+    checkOwner(db,d,p);
+   });
+   if(changed)assert.equal(one(db,'SELECT digest FROM checkpoints WHERE source=?',p.source)?.digest,p.digest);
+   summary.push(checkOwner(db,d,p));
+  }finally{db.close()}
+  if(summary.length===stopAfter)throw Error('interrupted');
+ }
+ const result={sourceHash:p.digest,month:p.period,records:p.records,letters:p.byKey.size,deliveries:summary.reduce((a,b)=>a+b.incoming,0),
+  received:p.seen.size,pending:p.report.deliveries,uniquePending:p.report.letters,cases:p.report.cases,
+  references:[...p.byKey.values()].reduce((a,l)=>a+l.parents.length,0),unresolved:p.unresolved.length,departments:summary};
+ assert.equal(result.received+result.pending,result.deliveries);
+ assert.equal(summary.reduce((s,r)=>s+r.sent,0),result.letters);
+ return result;
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
+ const [cmd,a,b,c]=process.argv.slice(2);
+ if(['import','verify'].includes(cmd))console.log(JSON.stringify(migrate(json(a),readFileSync(b,'utf8'),c,{verifyOnly:cmd==='verify'}),null,2));
+ else if(cmd==='inspect')console.log(JSON.stringify(inspect(a,b,c)));
+ else throw Error('import|verify snapshot.json org.md directory OR inspect file owner [yyyy-mm]');
+}
