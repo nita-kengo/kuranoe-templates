@@ -74,23 +74,34 @@ export function overview(index,tree,{now=Date.now(),previous,dir,live={},rebuild
   if(missing)issue(n,'期限・返信指定の再集計が必要');
   counts.push([n,...(why?[null,null,null]:[r.pending,r.cases,r.unchecked]),why]);
   const jobs=why?[]:unique([...r.pendingKeys.map(job),...r.progress.map(p=>p.job)]);
-  const times=why?[]:[...r.progress.map(p=>deadline(p.next_step)),...(trusted?r.attention.items.map(x=>x?.[3]):[])];
-  const sig=JSON.stringify([d.version,d.sha256,link,why,missing,counts.at(-1),!why&&[r.progress,r.pendingKeys,r.attention],times.map(t=>clock(t,now))]);
-  fingerprints.set(n,sig);
-  const old=previous?.fingerprints.get(n);
-  if(old!==sig){
-   affected.add(n);
-   for(const j of [...jobs,...(previous?.owners.get(n)||[])])changes.add(j);
+  // A new letter for one job must not invalidate every broadcast in this inbox.
+  const cases=new Map(jobs.map(j=>[j,[]]));
+  if(!why){
+   r.pendingKeys.forEach((key,i)=>{
+    const h=trusted?r.attention.items[i]:null;
+    cases.get(job(key)).push([key,h,clock(h?.[3],now)]);
+   });
+   for(const p of r.progress)cases.get(p.job).push([p,clock(deadline(p.next_step),now)]);
   }
-  owners.set(n,jobs);
+  const old=previous?.owners.get(n);
+  for(const [j,entries] of cases){
+   const value=JSON.stringify(entries);
+   cases.set(j,value);
+   if(old?.get(j)!==value){changes.add(j);affected.add(n)}
+  }
+  for(const j of old?.keys()||[])if(!cases.has(j)){changes.add(j);affected.add(n)}
+  owners.set(n,cases);
+  const sig=JSON.stringify([link,why,missing,counts.at(-1)]);
+  fingerprints.set(n,sig);
+  if(previous?.fingerprints.get(n)!==sig)affected.add(n);
   if(why)continue;
   for(const j of jobs){if(!byCase.has(j))byCase.set(j,new Set());byCase.get(j).add(n)}
   keys.push(...r.pendingKeys);
   data.push(trusted?r:{...r,attention:undefined});
  }
- for(const [n,js] of previous?.owners||[])if(!owners.has(n)){affected.add(n);for(const j of js)changes.add(j)}
- for(const [n,old] of previous?.evaluated||[])if(affected.has(n))
-  for(const h of old.holds)if(owners.has(h[4]))affected.add(h[4]);
+ for(const [n,js] of previous?.owners||[])if(!owners.has(n)){affected.add(n);for(const j of js.keys())changes.add(j)}
+ for(const old of previous?.evaluated.values()||[])
+  for(const h of old.holds)if(changes.has(h[1])&&owners.has(h[4]))affected.add(h[4]);
  for(const j of changes)for(const n of byCase.get(j)||[])affected.add(n);
  for(const r of data)for(const p of r.progress)if(changes.has(p.job)&&owners.has(p.assignee))affected.add(p.assignee);
  const ranked=[],blocked=[],evaluated=new Map();

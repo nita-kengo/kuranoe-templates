@@ -140,3 +140,13 @@ test('一覧の合図は変更しない',()=>{
  assert.ok(!isOverviewQuery('１',{awaitingNumber:true}));
  assert.ok(!isOverviewQuery('一覧',{quoted:true}));
 });
+test('同じ受信欄の別案件の同報先には変更を伝播させない',t=>{
+ const {idx,tree,send,update}=setup(t);
+ const first=send(idx).after;
+ const mail=update(first,a,{action:'send',data:{caseId:'DEV-889',number:1,to:[b],subject:'追加',body:'報告'}}).after;
+ const r=overview(mail,tree,{now,previous:overview(first,tree,{now}).cache});
+ assert.deepEqual(r.report.changedCases,['DEV-889']);
+ assert.deepEqual(r.report.review,[a,b]); // Sender gains an unchecked job. The unrelated recipient stays out.
+ const full=overview(mail,tree,{now});
+ for(const k of ['total','priority','counts','holds','warnings'])assert.deepEqual(r.report[k],full.report[k]);
+});
