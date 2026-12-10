@@ -87,10 +87,16 @@ function canonical(s){
  const m=/^https:\/\/chatgpt\.com\/(?:g\/g-[^/?#\s]+\/)?c\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?(?:[?#].*)?$/i.exec(s);
  return m?'https://chatgpt.com/c/'+m[1].toLowerCase():null;
 }
-export function sample(op,idx,actual,env=process.env){
+export function sample(op,idx,actual,env=process.env,cwd=process.cwd()){
  const registered=canonical(op.url),observed=canonical(actual);
+ const workspace=/^\/workspace\/scratch\/([a-z0-9_-]+)(?:\/|$)/i.exec(cwd)?.[1];
+ const project=/^https:\/\/chatgpt\.com\/g\/(g-p-[a-z0-9-]+)\/c\//i.exec(actual)?.[1]||
+   (/^g-p-[a-z0-9-]+$/i.test(env.KURANOE_PROJECT_ID)?env.KURANOE_PROJECT_ID:null);
+ const round=['receive','receiveMany'].includes(op.action)&&[op.key].flat().includes('DEV-049/3');
+ const initial=!(idx.urlIdPairs||[]).some(r=>r.owner===op.owner&&r.url===(observed||registered)&&r.schema===2);
  const fp=(prefix,s)=>s?hash(prefix+s):null;
- return {event:op.id,at:op.started,owner:op.owner,orgVersion:idx.org_version,
+ return {schema:2,round,initial,event:op.id,at:op.started,owner:op.owner,orgVersion:idx.org_version,
+  project:fp('kuranoe-project-v1:',project),workspace:fp('kuranoe-workspace-v1:',workspace),
   registered,url:observed||registered,source:observed?'direct':actual?'invalid':'registry',
   thread:fp('kuranoe-dept-probe-v1:',env.CODEX_THREAD_ID),
   session:fp('kuranoe-session-v1:',env.CODEX_SESSION_ID),
@@ -111,7 +117,7 @@ export function probeReport(idx){
    evidence:prev.source==='direct'&&r.source==='direct'?'direct':'review',
    threadChanged:prev.thread&&r.thread?prev.thread!==r.thread:null});
   previous.set(r.owner,r);
-  for(const field of ['thread','session','environment']){
+  for(const field of ['thread','session','environment','workspace']){
    const value=r[field];if(!value)continue;
    const uk=field+':'+r.url,ik=field+':'+value;
    const gk=JSON.stringify([r.owner,r.url,field,r.source]);
@@ -128,7 +134,34 @@ export function probeReport(idx){
    }
   }
  }
- return {groups:[...groups.values()],moves,alerts,unobserved:idx.departments.filter(d=>!rows.some(r=>r.owner===d.name&&r.thread&&r.url===canonical(d.url))).map(d=>d.name)};
+ const survey=idx.departments.map(d=>{
+  const matching=rows.filter(r=>r.schema===2&&r.owner===d.name&&r.url===canonical(d.url));
+  const r=matching.at(-1);
+  return {owner:d.name,first:matching[0]?.at,last:r?.at,source:r?.source,
+    round:matching.some(x=>x.round),missing:['thread','session','environment','workspace','project'].filter(k=>!r?.[k])};
+ });
+ return {survey,groups:[...groups.values()],moves,alerts,unobserved:idx.departments.filter(d=>!rows.some(r=>r.owner===d.name&&r.thread&&r.url===canonical(d.url))).map(d=>d.name)};
+}
+// DEV-049. Read-only candidate search. Never calls active(), bind() or stage().
+export function lookup(index,tree,raw=process.env.CODEX_THREAD_ID){
+ const result=(status,other={})=>({status,...other});
+ if(!raw)return result('id-unavailable');
+ if(hash(tree)!==index.org_sha256)return result('registry-out-of-sync');
+ const key=hash('kuranoe-dept-probe-v1:'+raw);
+ const rows=(index.urlIdPairs||[]).filter(r=>r.event&&r.thread&&canonical(r.url)&&['direct','registry'].includes(r.source));
+ const hits=rows.filter(r=>r.thread===key);
+ const legacy=[...new Set((index.observations||[]).filter(r=>r.fingerprint===key).map(r=>r.owner))];
+ if(!hits.length)return result(legacy.length?'legacy-without-url':'not-observed',{legacy});
+ const urls=[...new Set(hits.map(r=>canonical(r.url)))],owners=[...new Set(hits.map(r=>r.owner))];
+ const candidates={urls,owners};
+ if(urls.length!==1||owners.length!==1||rows.some(r=>canonical(r.url)===urls[0]&&(r.thread!==key||r.owner!==owners[0])))
+  return result('ambiguous',candidates);
+ const url=urls[0],owner=owners[0];
+ const matches=index.departments.filter(d=>canonical(d.url)===url);
+ const links=Array.from(tree.matchAll(/^\s*-\s+\[[^\]\n]+\]\((https:\/\/chatgpt\.com\/[^)\s]+)\)/gm),m=>canonical(m[1]));
+ if(matches.length!==1||matches[0].name!==owner||links.filter(x=>x===url).length!==1||
+    hits.some(r=>canonical(r.registered)!==url)||legacy.some(n=>n!==owner))return result('obsolete-or-conflicting',candidates);
+ return result(hits.some(r=>r.source==='direct')?'unique-direct':'unique-registry',{owner,url,observations:hits.length});
 }
 // No cloud changes here. Publish the reservation with a version check BEFORE uploading any file.
 export function stage(index,dir,owner,url,req,output,actual){
@@ -228,10 +261,11 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  const [cmd,file,dir,owner,url,a,b,c]=process.argv.slice(2),index=get(file);
  if(cmd==='read')console.log(JSON.stringify(read(index,dir,owner,url)));
  else if(cmd==='audit')console.log(JSON.stringify(audit(index,dir),null,2));
+ else if(cmd==='lookup')console.log(JSON.stringify(lookup(index,readFileSync(dir,'utf8'))));
  else if(cmd==='probe')console.log(JSON.stringify(probeReport(index)));
  else if(cmd==='stage')console.log(JSON.stringify(stage(index,dir,owner,url,get(a),b,c).operation));
  else if(cmd==='finish'){
   const r=reconcile(index,dir,owner,url,a,get(b));if(r.index)save(c,r.index);
   console.log(JSON.stringify({missing:r.missing,ready:!!r.index,DEV049:r.index?probeReport(r.index).alerts.filter(x=>x.current===a):[]}));
- }else throw Error('read | audit | probe | stage | finish');
+ }else throw Error('read | audit | lookup | probe | stage | finish');
 }
