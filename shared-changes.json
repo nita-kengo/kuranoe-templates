@@ -119,5 +119,13 @@
       "kuranoe-templates"
     ],
     "details": "全担当の照会に適用。tools/WORK-LEDGER.md に従い、開始時と回答直前の確定分を比較する。同報・期限・更新中の表示と、受領や書込みが発生しないことを確認。アプリの再配布は不要。"
+  },
+  {
+    "id": "ledger-overview-versions-2026-12-10",
+    "title": "DEV-047 一覧照会の版確認と表示の自動整形",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "details": "全担当の業務手順。tools/WORK-LEDGER.md の overview-check.mjs を使う。変更なし・新着・期限通過・再取得時の表示を通常集計と照合する。受領や書込みはしない。アプリの再配布は不要。"
   }
 ]

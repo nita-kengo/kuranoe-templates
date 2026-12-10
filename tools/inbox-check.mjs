@@ -15,7 +15,7 @@ const valid=v=>v&&typeof v.id==='string'&&v.id.length>0&&Number.isSafeInteger(v.
 // Compare latest metadata by stable file ID, even if an upload temporarily changed the name.
 export function refresh(saved,latest){
  if(!Array.isArray(latest)){
-  const rows=(latest?.structuredContent||latest)?.results;
+  const rows=(latest?.structuredContent?.structuredContent??latest?.structuredContent??latest)?.results;
   need(Array.isArray(rows),'metadata');
   latest=rows.map(x=>({id:x.library_file_id,version:/^(0|[1-9][0-9]*)$/.test(String(x.version_id))?Number(x.version_id):NaN}));
  }
@@ -32,21 +32,23 @@ export function refresh(saved,latest){
 
 // Reopen the verified local file every time. The history view joins the mail,
 // recipient and receipt journal. Do not fetch originals or jobs for an empty inbox.
-function empty(path,d){
+function verifyHistory(path,d){
  need(!['-wal','-shm','-journal'].some(s=>existsSync(path+s)),'not a closed snapshot');
  const db=new DatabaseSync(path,{readOnly:true});
  try{
   db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
   const ids=db.prepare('SELECT id,owner FROM identity').all();
   need(ids.length===1&&ids[0].owner===d.name&&ids[0].id===sha(d.name).slice(0,16),'wrong owner');
-  need(!db.prepare('SELECT 1 FROM inbox LIMIT 1').get(),'inbox changed');
+  need(db.prepare('SELECT count(*) n FROM inbox').get().n===d.pending,'inbox changed');
   const stats=db.prepare(`SELECT count(*) n,
-   count(CASE WHEN r.recipient=? AND m.key=m.job||'/'||m.seq AND EXISTS(
+   count(CASE WHEN r.recipient=? AND m.key=m.job||'/'||m.seq AND (EXISTS(
     SELECT 1 FROM history h WHERE h.key=r.key AND h.job=m.job AND h.seq=m.seq
       AND h.recipient=r.recipient AND h.month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'
-      AND substr(h.month,6,2) BETWEEN '01' AND '12') THEN 1 END) confirmed
+      AND substr(h.month,6,2) BETWEEN '01' AND '12') OR EXISTS(
+    SELECT 1 FROM inbox i WHERE i.key=r.key AND i.recipient=r.recipient
+    )) THEN 1 END) confirmed
    FROM route r LEFT JOIN mail m USING(key) WHERE r.direction='in'`).get(d.name);
-  need(stats.n===stats.confirmed&&stats.n===d.incoming&&stats.n===d.received,'monthly history mismatch');
+  need(stats.n===stats.confirmed&&stats.n===d.incoming&&stats.n===d.received+d.pending,'monthly history mismatch');
  }finally{db.close()}
 }
 
@@ -88,7 +90,7 @@ export async function check(dir,owner,url,receipts,{latest,next=false}={}){
  need(Array.isArray(d.pendingKeys)&&d.pending===d.pendingKeys.length&&
   d.cases===new Set(d.pendingKeys.map(x=>x.split('/')[0])).size&&
   Number.isSafeInteger(d.received)&&d.received>=0&&d.incoming===d.pending+d.received,'summary');
- if(d.pending===0)empty(path,d);
+ verifyHistory(path,d);
  if(d.pending||next){
   const {read}=await import('./direct-ledger.mjs');
   const full=read(index,dir,owner,url);

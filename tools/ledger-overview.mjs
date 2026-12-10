@@ -171,10 +171,63 @@ export function overview(index,tree,{now=Date.now(),previous,dir,live={},rebuild
   columns:['担当','未受領便','未受領案件','状態未確認案件','注記'],counts,
   total:complete&&!inconsistent?total:null,confirmed:data.length&&!inconsistent?total:null,warnings,
   review:previous?[...affected]:['初回'],changedCases:previous?[...changes]:[]};
- return {report,cache:{fingerprints,owners,evaluated}};
+ return {report,links:linksByName,cache:{fingerprints,owners,evaluated}};
 }
+const cell=x=>String(x??'未確認').replace(/\s+/gu,' ').trim()
+ .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+ .replace(/[\\|`*_\[\]~]/g,'\\$&');
+const localTime=t=>new Date(new Date(t).getTime()+32400000).toISOString().slice(5,16).replace('T',' ');
+const link=(name,url)=>/^https:\/\/chatgpt\.com\/c\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(url)
+ ?'['+cell(name)+']('+url+')':cell(name)+'（リンク未確認）';
+
+export function formatOverview({report:r,links},inbox){
+ const out=[];
+ if(inbox?.pending){
+  out.push('**'+cell(inbox.owner)+'宛ての未受領 '+inbox.pending+'便**','');
+  for(const m of inbox.letters)out.push('- '+cell(m.key)+'　'+cell(m.sender)+'「'+cell(m.subject.replace(/^件名[\s：:]+/u,''))+'」');
+  out.push('');
+ }
+ const t=r.total||r.confirmed;
+ const totals=t?'延べ'+t.deliveries+'便、重複を除くと'+t.letters+'便・'+t.cases+'案件':'集計未確認';
+ out.push('**'+localTime(r.checked)+'（日本時間）　未受領'+(r.total?'':t?'（確認分のみ）':'（全体未確定）')+'**　'+totals,'');
+ // One linked row per department, including zeroes. Null is never a zero.
+ const rows=new Map(r.counts.map(c=>[c[0],c]));
+ if(rows.size!==r.counts.length)throw Error('ambiguous department');
+ out.push('### 優先順位と全担当の件数','',
+  '|順位|担当|便|案件|状態未確認|優先する案件と理由|','|---:|---|---:|---:|---:|---|');
+ function row(name,rank,reason){
+  const [,letters,jobs,unknown,why]=rows.get(name);
+  rows.delete(name);
+  out.push('|'+[rank,link(name,links.get(name)),cell(letters),cell(jobs),cell(unknown),cell(why||reason)].join('|')+'|');
+ }
+ for(const [i,p] of r.priority.entries()){
+  row(p.name,i+1,p.job+' '+p.reason+(p.due?'（期限 '+localTime(p.due)+'）':''));
+ }
+ for(const name of rows.keys())row(name,'—','—');
+ out.push('','便・案件は未受領分です。状態未確認は停滞や完了を意味しません。');
+ const groups=new Map();
+ for(const [name,job,state,reason,next,resume,step] of r.holds){
+  const key=JSON.stringify([name,state,reason,next,resume,step]);
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push(job);
+ }
+ out.push('','### 保留中の案件と再開条件','');
+ if(!groups.size)out.push(r.total?'該当なし':'確認できた範囲では該当なし');
+ for(const [key,jobs] of groups){
+  const [name,state,why,who,when,step]=JSON.parse(key);
+  out.push('- **'+cell(state)+'**　'+cell(name)+' '+jobs.map(cell).join('、')+'　'+cell(why)+
+   ' ／ 次担当 '+cell(who)+' ／ 再開条件 '+cell(when)+(step?' ／ '+cell(step):''));
+ }
+ const warnings=r.warnings.filter(([,msg])=>msg!=='リンク未確認');
+ if(warnings.length)out.push('','**要確認**','',...warnings.map(([n,w])=>'- '+cell(n)+'　'+cell(w)));
+ return out.join('\n');
+}
+
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
- const [idx,org,old,at,dir,meta,flag]=process.argv.slice(2),get=p=>JSON.parse(readFileSync(p,'utf8'));
+ const args=process.argv.slice(2);
+ const markdown=args.at(-1)==='--markdown';
+ if(markdown)args.pop();
+ const [idx,org,old,at,dir,meta,flag]=args,get=p=>JSON.parse(readFileSync(p,'utf8'));
  if(idx==='sync-appendix'){
   const [source,before,after,version,expected,owner,target]=process.argv.slice(3);
   const result=syncAppendix(get(source),readFileSync(before,'utf8'),readFileSync(after,'utf8'),Number(version),expected,owner);
@@ -186,5 +239,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  const opts={dir:dir&&dir!=='-'?dir:undefined,live:meta&&meta!=='-'?get(meta):{},rebuild:flag==='--rebuild'};
  let previous;
  if(old&&old!=='-')previous=overview(get(old),tree,{now:Date.parse(at)}).cache;
- console.log(JSON.stringify(overview(get(idx),tree,{...opts,previous}).report));
+ const view=overview(get(idx),tree,{...opts,previous});
+ console.log(markdown?formatOverview(view):JSON.stringify(view.report));
 }

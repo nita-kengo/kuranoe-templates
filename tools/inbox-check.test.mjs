@@ -6,7 +6,8 @@ import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {bind,hash,filename,init} from './work-ledger.mjs';
 import {audit,stage,reconcile,read} from './direct-ledger.mjs';
-import {syncAppendix} from './ledger-overview.mjs';
+import {run} from './overview-check.mjs';
+import {syncAppendix,formatOverview,overview} from './ledger-overview.mjs';
 import {render} from './workspace.mjs';
 import {check,reload} from './inbox-check.mjs';
 
@@ -109,4 +110,90 @@ test('偽の0件、月別履歴欠損、所有者違いは、版とファイル�
  await assert.rejects(f.open(),/monthly history/);
  copyFileSync(f.path(b),f.path(a));d.sha256=hash(readFileSync(f.path(a)));f.save();
  await assert.rejects(f.open(),/wrong owner/);
+});
+
+
+function passes(f){
+ const live=()=>Object.values(f.meta).map(({id,version})=>({id,version}));
+ const call=(phase,state,opts,latest=live())=>run(phase,f.dir,a,f.url,state,latest,opts);
+ const raw=()=>({structuredContent:{structuredContent:{results:live().map(x=>({library_file_id:x.id,version_id:String(x.version)}))}}});
+ return {start:(prior=f.meta,opts)=>call('start',prior,opts,raw()),finish:(state,opts,latest)=>call('finish',state,opts,latest)};
+}
+test('一覧の初回・同版・再利用。未受領0件を含む全担当を1回ずつ表示、元ファイル不変',async t=>{
+ const f=fixture(t),{start,finish}=passes(f);
+ const inputs=[f.ip,f.tp,f.path(a),f.path(b)],before=inputs.map(p=>readFileSync(p));
+ const init=await start();
+ const end=await finish(JSON.parse(JSON.stringify(init.state)));
+ assert.deepEqual(end.report.review,[]);
+ assert.equal((end.output.match(/https:\/\/chatgpt.com\/c\//g)||[]).length,2);
+ assert.equal(end.output.split('|0|0|0|').length,3);
+ assert.doesNotMatch(end.output,/sha256|library_file_id|urlIdPairs|https:\/\/chatgpt.com\/g\//);
+ assert.deepEqual((await start(end.state)).report.review,[]);
+ assert.deepEqual(inputs.map(p=>readFileSync(p)),before);
+});
+test('一覧の回答前の新着は索引と自部署のみ。取得漏れは出力せず、新着は受領しない',async t=>{
+ const f=fixture(t),{start,finish}=passes(f),{state}=await start();
+ f.send();
+ const changed={idx:f.meta.idx,[a]:f.meta[a]};
+ assert.deepEqual(await finish(state),{status:'refresh',files:['idx',a]});
+ await assert.rejects(finish(state,{changed:{idx:f.meta.idx}}));
+ const files=[f.ip,f.path(a),f.path(b)],before=files.map(p=>readFileSync(p));
+ const end=await finish(state,{changed});
+ assert.deepEqual(end.report.total,{deliveries:1,letters:1,cases:1});
+ assert.match(end.output,/開発統括宛ての未受領 1便[\s\S]*業務改善室「連絡」/);
+ assert.doesNotMatch(end.output,/非公開本文/);
+ assert.deepEqual(files.map(p=>readFileSync(p)),before);
+ assert.equal(read(f.idx(),f.dir,a,f.url).pending.length,1);
+ f.ack();
+ const done=await start(end.state,{changed:{idx:f.meta.idx,[a]:f.meta[a]}});
+ assert.equal(done.report.total.letters,0);
+});
+test('一覧の他部署の進捗は索引のみ。版が同じでも24時間前・期限の通過を再判定する',async t=>{
+ const f=fixture(t),{start,finish}=passes(f);
+ const due=Date.parse('2026-12-12T10:30:00+09:00');
+ const {state}=await start(f.meta,{now:due-90000000});
+ f.apply(b,{action:'record',data:{job:'DEV-777',event:'due',kind:'進捗',text:'非公開記録',state:'進行中',next:'締切 2026-12-12 10:30'}});
+ assert.deepEqual((await finish(state)).files,['idx']);
+ const first=await finish(state,{changed:{idx:f.meta.idx},now:due-90000000});
+ assert.doesNotMatch(first.output,/24時間以内|非公開記録/);
+ const next=await start(first.state,{now:due-86400000});
+ assert.match(next.report.priority[0].reason,/24時間以内/);
+ const end=await finish(next.state,{now:due});
+ assert.deepEqual(end.report.review,[b]);assert.match(end.output,/期限到来/);
+ assert.deepEqual(end.report.priority,overview(f.idx(),readFileSync(f.tp,'utf8'),{now:due}).report.priority);
+});
+test('一覧の確認不能・改変・古い結果の流用を拒否。組織図改版では全担当を確認する',async t=>{
+ const f=fixture(t),{start,finish}=passes(f),{state}=await start();
+ await assert.rejects(finish(state,{},[]));
+ await assert.rejects(finish(f.meta));
+ await assert.rejects(finish({...state,cache:{}}));
+ f.meta.org.version++;
+ assert.deepEqual((await finish(state)).files,['org']);
+ const changed={org:f.meta.org};
+ writeFileSync(f.tp,readFileSync(f.tp,'utf8')+'\n');
+ const end=await finish(state,{changed});
+ assert.deepEqual(end.report.review,['初回']);
+ await assert.rejects(finish(end.state));
+ writeFileSync(f.tp,readFileSync(f.tp,'utf8').replace(a,'担当不一致'));
+ await assert.rejects(finish(state,{changed}));
+ writeFileSync(f.ip,readFileSync(f.ip,'utf8')+' ');
+ await assert.rejects(finish(state,{changed}));
+});
+test('未確定数、本人判断待ち、凍結、記号、リンク不明の整形。異なる条件をまとめない',t=>{
+ const f=fixture(t);
+ const ix=f.idx();
+ ix.departments[1].progress=['本人判断待ち','凍結','凍結','凍結'].map((state,i)=>({
+  state,job:'DEV-'+(800+i),assignee:a,hold_reason:'理由 | [記号]\n確認',resume_when:i===3?'別の条件':'再開条件A'}));
+ const view=overview(ix,'別の組織図',{live:{[a]:null}});
+ const md=formatOverview(view);
+ assert.match(md,/確認分のみ/);assert.match(md,/リンク未確認/);assert.match(md,/未確認\|未確認\|未確認/);
+ assert.match(md,/本人判断待ち/);assert.match(md,/DEV-801、DEV-802/);assert.match(md,/別の条件/);
+ assert.doesNotMatch(md,/https:|DEV-802、DEV-803/);assert.ok(md.includes('理由 \\| \\[記号\\] 確認'));
+});
+test('一覧に新着があっても既受領分の月別履歴を照合する',async t=>{
+ const f=fixture(t);f.send();f.ack();
+ f.apply(b,{action:'send',data:{caseId:'DEV-889',number:1,subject:'新着',body:'別件',to:[a]}});
+ const db=new DatabaseSync(f.path(a));db.exec("UPDATE receipts SET month='2026-13'");db.close();
+ f.idx().departments[0].sha256=hash(readFileSync(f.path(a)));f.save();
+ await assert.rejects(passes(f).start(),/monthly history/);
 });

@@ -33,7 +33,29 @@ node tools/direct-ledger.mjs read index.json db "$owner" "$url"
 3. 発言ごとに冒頭と入力を戻す直前に読み直す。明確な質問で回答待ちなら終了直前だけ省略できる。受領前に自部署の bind(owner,path).read(key) で全文と digest を確認する。履歴は history の month を指定して参照し、受領と仕事の完了を分ける。送信側は sent、受領確認は宛先の history または確定済み索引の pendingKeys で照合する。旧受領の複写を新規受領の根拠にしない。edges は本文参照と返信を分ける。
 4. 「一覧」「一」「１」は最新の組織図と索引を読み取り専用で使う。departments の progress、pending、cases、pendingKeys を参照し、同報の延べ件数 pending と実便数 uniquePending を分ける。unchecked は完了も停滞も未確認。operation 中の関係先、版のずれ、取得失敗は未確定と示し、必要な台帳だけを照合する。冒頭・終了時とも更新しない。「次」では未受領を登録順に処理し、60秒以上ならすぐ再確認する。
 
-## 一覧の集計と再確認（DEV-047 便07）
+## 「一覧」「一」「１」の標準手順（DEV-047）
+
+担当を維持し、単独の合図で使う。直前の番号選択を優先する。「次」や半角の 1 では起動しない。通常の受信確認を兼ねるので同じ時点の取得を重ねない。開始時、回答直前とも最新の版を確認する。外部への保存、発便、受領、実行、承認は行わない。
+
+Node.js 24 で同じコミットの overview-check.mjs、inbox-check.mjs、ledger-overview.mjs、workspace.mjs、direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs、ledger-delta.mjs を使う。
+
+1. 上記の受信確認と同じ3ファイルを使う。索引と組織図の固定ID、自部署の台帳ID、担当と現行URLを照合する。初回の input.json は取得した receipts.json。再利用時は検証済みの3ファイルと前回の finish の出力ファイル、または通常受信確認の stamp.json。作業用控えは非公開とし、外部に保存しない。
+2. 開始時に3件の最新ID・版を一括照会して before.json に置き、start を実行する。書式は通常確認の latest.json と同じ。自部署の未受領があれば送信元と件名を先に知らせる。通常は一覧本文をこの時点で生成しない。
+3. 回答直前に必ず改めて同じ3件を一括照会して after.json に置き、finish を実行する。毎回、検証済みの索引・組織図・自部署台帳を開き、月別受領履歴を照合する。同版でも期限の到来を判定し、組織図の内容が変われば全担当を再確認する。
+4. どちらも終了コード2（refresh）のときは files の分だけ取り直す。変更分の取得結果を changed.json に入れ、同じコマンドの末尾にそのファイルを加える。取得中にさらに版が進んだら再照会する。時刻だけで再利用しない。出力先は毎回新しいパスを使う。
+5. 終了コード0の finish の標準出力が表示用の完成原稿。名乗りを先頭にして、未受領の通知、優先順位と全担当の件数をまとめた表、保留理由と次担当・再開条件をそのまま使う。理由や再開条件が同じ場合だけ案件番号をまとめる。送信本文やキャッシュを回答に含めない。各スレが原稿を組み直す必要はない。
+6. 版の取得不能、終了コード1、台帳の再集計が必要な警告がある場合は以下の通常照合を使う。実ファイルを取り直せない部分は未確認とし、以前の表示で補わない。予約中の部署は未確定。新着と受領済み未完了を分け、未確認を0件に換算しない。
+
+```sh
+node tools/overview-check.mjs start "$dir" "$owner" "$url" input.json before.json query-start.json
+node tools/overview-check.mjs finish "$dir" "$owner" "$url" query-start.json after.json query-end.json
+# finish が refresh の場合の例。変更ファイルを取得してから実行する
+node tools/overview-check.mjs finish "$dir" "$owner" "$url" query-start.json after.json query-end.json changed.json
+```
+
+## 一覧の通常照合・障害時の再集計（DEV-047）
+
+JSON の代わりに表示原稿を得るには、下記の一覧コマンドの末尾に `--markdown` を加える。自部署の受信確認は別途行う。
 
 全担当が Node.js 24 の同じ版の workspace.mjs、ledger-overview.mjs、direct-ledger.mjs、work-ledger.mjs、thread-inbox.mjs、ledger-delta.mjs を使う。合図は従来どおり。「次」の処理では担当の受信欄と残件を確認する。一覧の照会では受領、実行、進捗更新、集計の書戻しは一切しない。
 
