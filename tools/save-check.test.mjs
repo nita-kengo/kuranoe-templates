@@ -428,7 +428,7 @@ test('本番の標準接続から第2版の原本を一度だけ作成し、旧�
  const a=portable(t,{damage:'missing'});
  let diagnostic;
  await assert.rejects(a.start(),e=>{diagnostic=e.diagnostic;return diagnostic?.code==='xattr_missing'});
- assert.equal(diagnostic.tool_release,'2.0.1');
+ assert.equal(diagnostic.tool_release,'2.1.0');
  const params={tools:a.api,codeDir:import.meta.dirname,directory:a.file('.'),owner:who,reason:'unavailable',
   step:'transfer',at:'2026-12-11T10:00+09:00',diagnostic};
  const r=await notify.prepare(params);
@@ -460,4 +460,115 @@ test('公式転送補助がなく取得に入れない場合も保存要求な�
  await assert.rejects(host.runWhenFree(a.input),e=>e.diagnostic?.code==='transfer_failed'&&
    e.diagnostic?.write==='not_requested'&&!Object.keys(e.diagnostic.evidence).length);
  assert.deepEqual(a.writes,[]);
+});
+
+// Only synthetic files and a fake catalog. Never fetch live resources in CI.
+function provider(t,mode='installed'){
+ const a=store(t),scriptDir=a.file('scripts');
+ mkdirSync(scriptDir);
+ const pkg='skill://plugin_connector_1p_0123456789abcdef/library';
+ const source={name:'openai-library:library',authority:{kind:'cloud'},package:pkg,main_resource:pkg+'/SKILL.md'};
+ const fake=`import json,os,sys,shutil
+mode,dst=sys.argv[1:]
+r=json.load(sys.stdin)
+if mode=='materialize':
+ assert r['workspace_path'] is None
+ shutil.copyfile(r['fixture'],dst)
+else:
+ assert dst==r['workspace_path']
+assert r['tag']=='fixture'
+os.chmod(dst,0o600)
+os.setxattr(dst,'user.library-file-id',r['library_file_id'].encode())
+os.setxattr(dst,'user.library-file-version',str(r['current_version_number']).encode())
+print(dst)`;
+ writeFileSync(join(scriptDir,'library_file_transfer.py'),fake);
+ const stats={reads:0,resources:0,probes:0};
+ const tools={...a.api,
+  skills__list:async({cursor})=>cursor?{skills:mode==='unavailable'?[]:[source]}:{skills:[],next_cursor:'next'},
+  skills__installations:async()=>({installations:mode==='cloud'?[]:[{skill_root:a.file('.')}]}),
+  skills__read:async({resource,cursor})=>{
+   stats.resources++;
+   assert(resource.startsWith(pkg+'/scripts/'));
+   const body=resource.endsWith('transfer.py')?fake:'# fixture';
+   return {resource,contents:cursor?body.slice(4):body.slice(0,4),next_cursor:cursor?null:'second'};
+  },
+  exec_command:async args=>{
+   if(args.cmd.includes('user.kuranoe-check'))stats.probes++;
+   return a.api.exec_command(args);
+  },
+  mcp__codex_apps__library_prepare_materialize:async({items,destination})=>{
+   stats.reads++;
+   const id=items[0].library_file_id,r=await a.read(id);
+   delete r.local_metadata_applied;
+   const file_name=r.workspace_path.split('/').pop(),p=join(destination.directory,file_name);
+   const direct=mode!=='mixed'||stats.reads%2===1;
+   if(direct)copyFileSync(r.workspace_path,p);
+   if(mode==='conflict')execFileSync('python3',['-c',"import os,sys;os.setxattr(sys.argv[1],'user.library-file-id',b'wrong')",p]);
+   if(mode==='changed'&&id===who)writeFileSync(p,'other');
+   const entry={...r,tag:'fixture',file_name,fixture:r.workspace_path,workspace_path:direct?p:null,
+    download_url:direct?null:'fixture-only'};
+   return {structuredContent:{result:{transfers:[entry]}}};
+  }};
+ const host=()=>bridge({tools,connect,writer:save,codeDir:import.meta.dirname,auditPath:a.file('test.log')});
+ return {...a,host,stats,tools};
+}
+test('補助パス指定なしで導入済み・公式配布の分割取得・取得経路の混在を同じ検査に通す',async t=>{
+ for(const mode of ['installed','cloud','mixed']){
+  const a=provider(t,mode);
+  const result=await a.host().checkAccess(a.input);
+  assert.deepEqual(result,{status:'checked',owner:who,pending:0,versions:[3,3,3]});
+  assert.equal(a.stats.resources,mode==='cloud'?4:0);
+  assert.equal(a.stats.reads,3);assert.equal(a.stats.probes,1);
+  assert.deepEqual(a.writes,[]);
+ }
+});
+test('手動の属性付与なしで取得・予約・保存・再読・確定を一巡、照会で受領しない',async t=>{
+ const a=provider(t,'mixed'),h=a.host();
+ const result=await h.runWhenFree(a.input);
+ assert.equal(result.status,'verified');
+ assert.deepEqual(a.writes,['index',who,to,'index']);
+ const d=JSON.parse(readFileSync(result.done.path)).departments.find(d=>d.name===to);
+ const read=()=>h.checkAccess({who:to,ownerId:d.library_file_id,url:d.url,pins:a.input.pins});
+ assert.equal((await read()).pending,1);
+ assert.equal((await read()).pending,1);
+ assert.equal(a.writes.length,4);
+});
+test('補助なし・既存属性の矛盾・本文不一致・別部署IDをいずれも拒否',async t=>{
+ for(const mode of ['unavailable','conflict','changed','wrong-owner']){
+  const a=provider(t,mode);
+  if(mode==='wrong-owner')a.input.ownerId=to;
+  await assert.rejects(a.host().checkAccess(a.input));
+  await assert.rejects(a.host().runWhenFree(a.input));
+  assert.deepEqual(a.writes,[]);
+ }
+});
+test('属性を保持できる作業先がない場合は取得も保存も開始しない',async t=>{
+ const a=provider(t),exec=a.tools.exec_command;
+ a.tools.exec_command=async arg=>arg.cmd.includes('user.kuranoe-check')?{exit_code:1}:exec(arg);
+ await assert.rejects(a.host().runWhenFree(a.input),e=>e.diagnostic.write==='not_requested');
+ assert.equal(a.stats.reads,0);assert.deepEqual(a.writes,[]);
+});
+
+test('自動解決した公式配布経路で模擬18便を一括受領し、再読と重複拒否を確認',async t=>{
+ const a=provider(t,'cloud'),host=a.host();
+ const sender=bind(who,a.file(filename(who))),items=[];
+ for(let number=1;number<=18;number++){
+  const key=sender.send({caseId:'DEV-450',number,to:[to],subject:'案内',body:String(number)});
+  sender.deliver(key,to,a.file(filename(to)));
+  items.push({key,digest:sender.read(key).digest,summary:'確認'+number});
+ }
+ const ix=JSON.parse(readFileSync(a.file(idx)));
+ for(const d of ix.departments)d.sha256=hash(readFileSync(a.file(d.file)));
+ const ready=audit(ix,join(a.file(idx),'..'));
+ writeFileSync(a.file(idx),JSON.stringify(ready));
+ Object.assign(a.input,{who:to,ownerId:to,url:ready.departments.find(d=>d.name===to).url,request:{action:'receiveMany',data:{items}}});
+ assert.equal((await host.checkAccess(a.input)).pending,18);
+ assert.deepEqual(a.writes,[]);
+ const result=await host.runWhenFree(a.input);
+ assert.equal(result.status,'verified');
+ const end=JSON.parse(readFileSync(result.done.path));
+ assert.equal(end.pending,0);assert.equal(end.received,18);
+ assert.deepEqual(end.lastOperation.key,items.map(m=>m.key));
+ assert.equal((await host.checkAccess(a.input)).pending,0);
+ await assert.rejects(host.runWhenFree(a.input));assert.deepEqual(a.writes,['index',to,'index']);
 });

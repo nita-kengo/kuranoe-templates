@@ -63,6 +63,23 @@ try:
 finally:
  os.chmod(p,0o400)`,[path,body.library_file_id,body.xattrs??[]]);
  const save=plan=>writer({tools,verify,read,latest,mark,log},plan);
+ // Exercise the same read path used immediately before a write, without
+ // creating a reservation or invoking any writer, even if a request is given.
+ save.checkAccess=async input=>{
+  const {who,url,ownerId,pins}=JSON.parse(JSON.stringify(input));
+  if(!who||!url||!ownerId||!pins?.idx||!pins.org||
+     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid check');
+  tools.trace?.next('runtime','runtime_error');
+  await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
+  tools.trace?.ok('runtime');
+  const base=await read(pins.idx),tree=await read(pins.org),ledger=await read(ownerId);
+  tools.trace?.next('owner');
+  const plan={who,url,ownerId,pins,base,tree,ledger};
+  const result=JSON.parse(await shell(node+quote(codeDir+'/inbox-check.mjs')+
+   " access <<'CHECK'\n"+JSON.stringify(plan)+"\nCHECK"));
+  if(result.status!=='checked'||result.owner!==who)throw Error('access unconfirmed');
+  return result;
+ };
  const check=s=>shell(node+quote(codeDir+'/save-check.mjs')+" --preflight <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
  const copy=async(r,dir)=>{
   tools.trace?.next('copy');

@@ -48,15 +48,22 @@ const result = await save.runWhenFree({who, url, pins, ownerId, request, pending
 
 ### 保存先の識別情報を取得できないとき（DEV-048）
 
-受取方式は取得ごとに判定する。途中で変わる可能性がある環境は最初から ledger-bridge.cjs に公式転送補助を渡す。workspace_path がある場合は apply-xattrs、それ以外は新しい非公開ディレクトリに materialize する。どちらも転送情報全体を補助に渡し、内容を記録・表示しない。固定ID、版、ハッシュを取り直して確認する。保存後の取得に失敗したら操作を繰り返さず、自分の予約と保存済み各版を取り直して照合する。全件が予定版・予定内容と一致したときだけ元の予約の finish を行う。
+受取方式は取得ごとに判定する。標準は ledger-bridge.cjs に実行側の tools を渡し、公式転送補助を自動選択する。workspace_path がある場合は apply-xattrs、それ以外は新しい非公開ディレクトリに materialize する。どちらも転送情報全体を補助に渡し、内容を記録・表示しない。固定ID、版、ハッシュを取り直して確認する。保存後の取得に失敗したら操作を繰り返さず、自分の予約と保存済み各版を取り直して照合する。全件が予定版・予定内容と一致したときだけ元の予約の finish を行う。
 
 通常の取得と版指定保存はできるが、名前検索がない、取得結果に status や local_metadata_applied がなく接続できない、接続関数の名前が違う場合は、同じ版の `ledger-bridge.cjs` を使う。内容を読んだだけでは受領にならない。本人の処理指示を受けた担当が、自部署分を保存する。旧通知の再実行・代理受領はしない。
 
-1. 通常更新の一式に同じ版の ledger-bridge.cjs、ledger-alert.py、ledger-alert-host.cjs を加える。署名済みURLを手で取得せず、固定IDから最新版を取得できる実行側で起動する。Node.js の単独プロセスに外部保存の権限はない。確認済みの ledger-host.cjs、ledger-writer.cjs、ledger-bridge.cjs の各 CommonJS エクスポートを順に connect、writer、bridge とする。
-2. 公式の固定ID取得・条件付き保存と exec_command が使えるホストでは、下の例を使用。transferHelper は実行環境で提供される library_file_transfer.py の絶対パス。監査ログは新規の非公開作業先に置く。
+1. 通常更新の一式に同じ版の ledger-bridge.cjs、ledger-alert.py、ledger-alert-host.cjs、inbox-check.mjs を加える。署名済みURLを手で取得せず、固定IDから最新版を取得できる実行側で起動する。Node.js の単独プロセスに外部保存の権限はない。確認済みの ledger-host.cjs、ledger-writer.cjs、ledger-bridge.cjs の各 CommonJS エクスポートを順に connect、writer、bridge とする。
+2. 公式の固定ID取得・条件付き保存と exec_command が使えるホストでは、下の例を使用。transferHelper は省略できる。明示する場合は公式提供の library_file_transfer.py の絶対パスを指定する。監査ログは新規の非公開作業先に置く。
 
 ```js
-const save = bridge({tools, connect, writer, codeDir, auditPath, transferHelper})
+const save = bridge({tools, connect, writer, codeDir, auditPath})
+// 障害後の再点検はこの1行まで。登録先のURLと台帳の所有者を先に照合する。
+const access = await save.checkAccess({who, url, ownerId, pins})
+```
+
+checked は原本の照合に成功した状態。受領・更新の指示を受けていない場合はここで終了する。処理時は会話の本人指示と最新の受信原文をもう一度確認する。
+
+```js
 // 自分宛ての未受領だけを登録順に照合する。items の各要素は {key, digest, summary}。
 // digest は bind(...).read(key) の原文照合値、summary は各便を読んでまとめた受領要約。
 const request = {action:'receiveMany', data:{items}}
@@ -319,7 +326,7 @@ node tools/ledger-delta.mjs index.json "$owner" "$url" "$previous" "$file_id" "$
 - 検証用 dev048-ledger-compat に候補を置き、信頼済みの ledger-release.cjs の promote({git,base,head,readSettings,verifyOnly}) を実行側から使う。git は GitHub の操作名と引数を受けて構造化結果を返す接続関数。base は作業開始時の main、head は候補の完全なコミットID。readSettings は非公開控えを再取得して各全文のハッシュを照合し、保存順の snapshot と最新タスク一覧 live を返す。取得不能、設定の相違、対象外の差分、未処理の次回更新、実行待ち、失敗、検査版のずれ、競合時は反映しない。起動条件が再取得できない場合は送信時の控えと実際の起動履歴を別途照合する。
 - verifyOnly を true にすると照合だけを行う。反映時は false とし、同じ版の合格結果を再確認し、対象版を指定して main を進め再読する。結果不明なら再実行せず現在の版を確認する。通常の受信時にはこの検査を繰り返さない。CI の検査には本番の資格情報も AI も不要。
 
-### DEV-048 診断票第2版（診断部品 2.0.1、本番）
+### DEV-048 診断票第2版（診断部品 2.1.0、本番）
 
 受信を先に更新する。同一版の ledger-alert.py と thread-inbox.mjs を用い、review に --summary を追加すると検証済みの第2版だけ定型要約を返す。旧票を変換しない。同名の別IDは各原本の再照合まで未確認。不正な原本は隔離し、有効な原本の点検を続ける。wake の合図は従来と同じ。
 
@@ -335,4 +342,11 @@ const report = await notify.prepare({tools, codeDir, directory:privateDir, owner
 
 report.local は作成した原本名。sent は false。ここから障害連絡の既存手順で同名照合・保存・再読・合図を行う。診断欄を取得できない時や上限超過時は diagnostic_fallback が true となり、旧形式が1件できる。例外時は作成結果を確認し、別形式で再試行しない。
 
-公式転送補助が見つからない場合は、実行環境に提供されたファイル転送機能の配布元で library_file_transfer.py と同じ版の依存ファイルを確認する。作業環境への公式配布がある場合は同じ非公開ディレクトリにそろえ、その実在する絶対パスを transferHelper に渡す。別の正式な取得接続を使えるときは、上記 readLatest で毎回新しい取得原本を渡す。どちらもない場合は未取得とし、属性欠落を推定しない。属性の手動設定、別部署での受領、失敗した操作の自動再実行は行わない。
+### DEV-048 取得環境の違いと接続の再点検
+
+- 固定IDで直接配置されたファイルは、取得直後に拡張属性がまだないことがある。受取票の属性を公式補助で適用してから、原本を開き直してIDと版を確認する。受取票の内容やダウンロード先を会話、発便、台帳、障害報告に貼らない。
+- 新規の接続では上記の標準形を使う。更新の直前だけ別の接続へ変更しない。監査記録の親と作業フォルダの順で一時ファイルにテスト用属性を読み書きし、対応する先に非公開フォルダを作る。実データの属性を試験に使わない。
+- 明示指定がなければ実行側の公式一覧を照合する。導入済みの転送補助が一意ならそれを使い、配置がなければ同じ公式配布元の補助と依存ファイルを非公開の作業先に取得する。送り状や台帳のパスを使わない。補助のプログラムはプロジェクトに転載しない。
+- 公式補助がないときに利用できるのは、正規の直接配置で原本の両属性が既に一致する場合、または別の正式な readLatest 接続で両属性を照合できる場合に限る。手動付与や未検証の取得物による代用は禁止。既存属性の不一致、非対応、取得拒否、保存後の照合失敗は停止して報告する。
+- checkAccess は索引、組織図、自部署台帳の順に原本を取得し、固定ID、現物の版、名前、内容、所有者、宛先別の受信欄と月別履歴を照合する。返すのは状態、担当、未受領数と3版のみ。予約・受領・発便・更新を行わない。検査後に受領する場合も新規取得から行い、既存予約の確認を省略しない。
+- 切戻し時は自動選択を使わず、同じ版の公式補助の実在する絶対パスを指定するか、以前の検証済み接続一式へ戻す。途中の予約を解除せず、保存結果不明の操作は再実行しない。

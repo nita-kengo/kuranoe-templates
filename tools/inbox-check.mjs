@@ -1,7 +1,7 @@
 // Private, read-only inbox check. The caller resolves the operator independently.
 // Never trust old metadata as the live observation. No receipt authorizes a write.
 import {readFileSync,writeFileSync,existsSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {join,resolve,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
@@ -55,7 +55,7 @@ function verifyHistory(path,d){
 // For the initial observation, receipts come from fresh downloads of the fixed
 // project files and the owner's DB. For a repeat, supply the earlier local stamp
 // and an independent fresh batch of latest IDs and versions.
-export async function check(dir,owner,url,receipts,{latest,next=false}={}){
+export async function check(dir,owner,url,receipts,{latest,next=false,originals}={}){
  const keys=['idx','org',owner],first=latest===undefined;
  need(owner&&url&&new Set(keys).size===3&&keys.every(k=>valid(receipts[k]))&&
   new Set(keys.map(k=>receipts[k].id)).size===3,'incomplete receipts');
@@ -66,6 +66,10 @@ export async function check(dir,owner,url,receipts,{latest,next=false}={}){
  }
  const stamp=Object.create(null);
  function load(k,path){
+  if(originals){
+   need(basename(originals[k].path)===basename(path),'original file name');
+   path=originals[k].path;
+  }
   const raw=readFileSync(path),sum=sha(raw),v=pinned[k];
   need(first&&v.sha256===undefined||v.sha256===sum,'local copy changed');
   stamp[k]={id:v.id,version:v.version,sha256:sum};
@@ -98,13 +102,23 @@ export async function check(dir,owner,url,receipts,{latest,next=false}={}){
   d.cases===new Set(d.pendingKeys.map(x=>x.split('/')[0])).size&&
   Number.isSafeInteger(d.received)&&d.received>=0&&d.incoming===d.pending+d.received,'summary');
  verifyHistory(path,d);
- if(d.pending||next){
+ if(originals||d.pending||next){
   const {read}=await import('./direct-ledger.mjs');
   const full=read(index,dir,owner,url);
   need(!full.updating&&JSON.stringify(full.pending.map(m=>m.key))===JSON.stringify(d.pendingKeys),'pending keys');
   return {stamp,report:{owner,pending:d.pending,letters:full.pending,...(next?{jobs:full.jobs}:{})}};
  }
  return {stamp,report:{owner,pending:0}};
+}
+
+// The host supplies three independent, freshly verified transfer receipts.
+// No staging, local stamp, mail body or writable database is needed here.
+export async function checkOriginals({who,url,ownerId,pins,base,tree,ledger}){
+ need(base.id===pins.idx&&tree.id===pins.org&&ledger.id===ownerId,'fixed file IDs');
+ const originals={idx:base,org:tree,[who]:ledger};
+ for(const v of Object.values(originals))need(/^[0-9a-f]{64}$/.test(v.sha256),'missing digest');
+ const {report}=await check(dirname(ledger.path),who,url,originals,{originals});
+ return {status:'checked',owner:who,pending:report.pending,versions:[base.version,tree.version,ledger.version]};
 }
 
 // Reuse unchanged bytes only if the earlier stamp still matches them. The
@@ -123,17 +137,21 @@ export async function reload(dir,owner,url,stamp,latest,fetched,next=false){
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  try{
-  const args=process.argv.slice(2),next=args.at(-1)==='--next';
-  if(next)args.pop();
-  const [mode,dir,owner,url,source,target,receipts,output]=args;
-  need((mode==='reload'&&args.length===8)||(['open','again'].includes(mode)&&args.length===6),'usage');
-  const {stamp,report}=mode==='reload'
-   ?await reload(dir,owner,url,get(source),get(target),get(receipts),next)
-   :await check(dir,owner,url,get(source),mode==='again'?{next,latest:get(target)}:{next});
-  if(mode!=='again')writeFileSync(output||target,JSON.stringify(stamp),{mode:0o600,flag:'wx'});
-  if(owner==='開発統括')report.alerts='別途確認必須（ledger-alert-host.cjs の atBoundary）';
-  console.log(JSON.stringify(report));
-  if(report.status==='refresh')process.exitCode=2;
+  if(process.argv.length===3&&process.argv[2]==='access'){
+   console.log(JSON.stringify(await checkOriginals(get(0))));
+  }else{
+   const args=process.argv.slice(2),next=args.at(-1)==='--next';
+   if(next)args.pop();
+   const [mode,dir,owner,url,source,target,receipts,output]=args;
+   need((mode==='reload'&&args.length===8)||(['open','again'].includes(mode)&&args.length===6),'usage');
+   const {stamp,report}=mode==='reload'
+    ?await reload(dir,owner,url,get(source),get(target),get(receipts),next)
+    :await check(dir,owner,url,get(source),mode==='again'?{next,latest:get(target)}:{next});
+   if(mode!=='again')writeFileSync(output||target,JSON.stringify(stamp),{mode:0o600,flag:'wx'});
+   if(owner==='開発統括')report.alerts='別途確認必須（ledger-alert-host.cjs の atBoundary）';
+   console.log(JSON.stringify(report));
+   if(report.status==='refresh')process.exitCode=2;
+  }
  }catch(e){
   console.log(JSON.stringify({status:'unconfirmed',reason:e.code||'verify input and use full read'}));
   process.exitCode=1;

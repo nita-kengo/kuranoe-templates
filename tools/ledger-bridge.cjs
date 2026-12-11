@@ -37,7 +37,7 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
    const {pins={},ownerId}=input;
    const targets=new Map([[pins.idx,'index'],[pins.org,'tree'],[ownerId,'own_ledger']]);
    const d={code:'unknown',last_ok:'unknown',failed:'unknown',write:'not_requested',
-    write_phase:'none',repeat:'unknown',actions:[],tool_release:'2.0.1',hypothesis:'unknown',
+    write_phase:'none',repeat:'unknown',actions:[],tool_release:'2.1.0',hypothesis:'unknown',
     open_questions:['origin','recovery'],evidence:{}};
    const trace={
     ok(stage){d.last_ok=stage;d.failed='unknown';d.code='unknown'},
@@ -106,14 +106,94 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
     throw error;
    }
   };
-  return Object.assign(run('save'),{runWhenFree:run('runWhenFree'),syncDirectory:run('syncDirectory')});
+  return Object.assign(run('save'),{checkAccess:run('checkAccess'),runWhenFree:run('runWhenFree'),syncDirectory:run('syncDirectory')});
  }
+ // Select private storage before fetching any originals. Only the disposable
+ // probe carries a test attribute. Never write identity attributes here.
+ const chooseRoot=async()=>shell("python3 -I -c "+quote(`import os,sys,tempfile
+for root in dict.fromkeys([os.path.dirname(sys.argv[1]),os.getcwd()]):
+ try:
+  with tempfile.TemporaryDirectory(prefix='cap-',dir=root) as tmp:
+   with tempfile.TemporaryFile(dir=tmp) as f:
+    os.setxattr(f.fileno(),'user.kuranoe-check',b'ok')
+    if os.getxattr(f.fileno(),'user.kuranoe-check')!=b'ok': continue
+  print(tempfile.mkdtemp(prefix='access-',dir=root))
+  break
+ except (OSError,AttributeError):
+  continue
+else: sys.exit(1)`)+" "+quote(auditPath));
+ // Only the authenticated host catalog can supply a helper. No package
+ // identifiers or source paths are accepted from an envelope or a ledger.
+ const resolveHelper=async root=>{
+  if(transferHelper!==undefined){
+   need(path(transferHelper),'invalid transfer helper');
+   return transferHelper;
+  }
+  if(typeof tools?.skills__list!=='function')return null;
+  const seen=new Set();
+  let cursor,source;
+  do{
+   const page=await tools.skills__list({authority:{kind:'cloud'},cursor});
+   const hits=page.skills.filter(x=>x.name==='openai-library:library'&&x.authority?.kind==='cloud');
+   need(hits.length<=1,'ambiguous transfer provider');
+   if(hits.length){source=hits[0];break}
+   cursor=page.next_cursor;
+   need(!cursor||!seen.has(cursor),'invalid catalog page');
+   seen.add(cursor);
+  }while(cursor);
+  if(!source)return null;
+  const pkg=source.package;
+  need(/^skill:\/\/plugin_connector_1p_[a-f0-9]+\/library$/.test(pkg)&&
+    source.main_resource===pkg+'/SKILL.md','invalid transfer provider');
+  if(typeof tools.skills__installations==='function'){
+   const local=await tools.skills__installations({package:pkg});
+   const roots=local.installations.filter(x=>path(x.skill_root));
+   if(roots.length===1&&!local.next_cursor){
+    const h=roots[0].skill_root+'/scripts/library_file_transfer.py';
+    if(await shell('if test -r '+quote(h)+'; then printf yes; fi')==='yes')return h;
+   }
+  }
+  if(typeof tools.skills__read!=='function')return null;
+  // Cloud-only distribution: install the two unmodified official resources
+  // together, outside the repository, in this operation's private directory.
+  for(const file of ['library_hosted_apps.py','library_file_transfer.py']){
+   const resource=pkg+'/scripts/'+file,parts=[],pages=new Set();
+   let cursor;
+   do{
+    const page=await tools.skills__read({package:pkg,resource,cursor});
+    need(page.resource===resource&&typeof page.contents==='string'&&page.contents,'incomplete transfer provider');
+    parts.push(page.contents);
+    cursor=page.next_cursor;
+    need(!cursor||!pages.has(cursor),'invalid resource page');
+    pages.add(cursor);
+   }while(cursor);
+   const content=parts.join(''),dst=root+'/'+file;
+   for(let at=0;at<content.length;){
+    let end=Math.min(at+12000,content.length);
+    if(end<content.length&&/[\ud800-\udbff]/.test(content[end-1]))end--;
+    const mode=at?'ab':'xb';
+    await shell("python3 -I -c "+quote("import sys,json;open(sys.argv[1],'"+mode+"').write(json.load(sys.stdin).encode())")+
+      " "+quote(dst)+" <<'RESOURCE'\n"+JSON.stringify(content.slice(at,end))+"\nRESOURCE");
+    at=end;
+   }
+  }
+  return root+'/library_file_transfer.py';
+ };
  const custom=readLatest!==undefined;
  if(readLatest===undefined){
-  need(typeof tools?.mcp__codex_apps__library_prepare_materialize==='function'&&path(transferHelper),'missing transfer helper');
+  need(typeof tools?.mcp__codex_apps__library_prepare_materialize==='function','missing transfer helper');
+  let setup;
   readLatest=async id=>{
-   const base=await shell("python3 -c "+quote("import sys,tempfile,os;print(tempfile.mkdtemp(prefix='read-',dir=os.path.dirname(sys.argv[1])))")+" "+quote(auditPath));
-   need(path(base),'private read directory');
+   trace?.next('transfer','transfer_failed');
+   setup??=(async()=>{
+    const root=await chooseRoot();
+    need(path(root),'private transfer directory');
+    return {root,helper:await resolveHelper(root)};
+   })();
+   const {root,helper}=await setup;
+   const base=await shell('mktemp -d '+quote(root+'/read-XXXXXXXX'));
+   need(path(base)&&base.startsWith(root+'/'),'private read directory');
+   trace?.next('fetch','transfer_failed');
    const q=unwrap(await tools.mcp__codex_apps__library_prepare_materialize({
     items:[{library_file_id:id}],destination:{directory:base}}));
    const transfers=q.result?.transfers??q.transfers;
@@ -128,12 +208,35 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
    trace?.start(id,local?'direct':'materialize');
    trace?.ok('fetch');
    trace?.next('transfer','transfer_failed');
-   const mode=local?'apply-xattrs':'materialize';
-   const got=await shell('python3 '+quote(transferHelper)+' '+mode+' '+quote(p)+
-    " <<'TRANSFER'\n"+JSON.stringify(t)+"\nTRANSFER");
-   need(got===p,'incomplete download');
-   trace?.ok('transfer');
-   await trace?.probe(id,p,t.current_version_number,'transfer');
+   // Reject pre-existing conflicting attributes before any official
+   // installation. A direct receipt is not proof of local file identity.
+   if(local){
+    const before=await shell('python3 -I -c '+quote(`import errno,os,json,stat,sys
+p,i,v,n=json.load(sys.stdin)
+fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+s=os.fstat(fd)
+if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or (n is not None and s.st_size!=n): sys.exit(1)
+for key,expected in [('user.library-file-id',i),('user.library-file-version',str(v))]:
+ try:
+  if os.getxattr(fd,key)!=expected.encode(): sys.exit(1)
+ except OSError as e:
+  if e.errno not in (errno.ENODATA,getattr(errno,'ENOATTR',-1)): raise
+os.close(fd)
+print('ok')`)+" <<'INPUT'\n"+JSON.stringify([p,id,t.current_version_number,t.size_bytes??null])+"\nINPUT");
+    need(before==='ok','conflicting local metadata');
+   }
+   if(helper){
+    const mode=local?'apply-xattrs':'materialize';
+    const got=await shell('python3 '+quote(helper)+' '+mode+' '+quote(p)+
+     " <<'TRANSFER'\n"+JSON.stringify(t)+"\nTRANSFER");
+    need(got===p,'incomplete download');
+    trace?.ok('transfer');
+    await trace?.probe(id,p,t.current_version_number,'transfer');
+   }else{
+    // A native direct installation still has to pass both mandatory
+    // checks below. No hand-built attributes or URL-based transfers.
+    need(local,'missing transfer helper');
+   }
    return {...t,workspace_path:p};
   };
  }
@@ -152,8 +255,8 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
   if(trace)await trace.probe(id,p,version,'check');
   const proof=await shell('python3 -c '+quote(`import json,os,sys,stat
 p,i,v=json.load(sys.stdin)
-fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
-if not stat.S_ISREG(os.fstat(fd).st_mode): raise ValueError()
+fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_nlink!=1: raise ValueError()
 if os.getxattr(fd,"user.library-file-id").decode()!=i: raise ValueError()
 if os.getxattr(fd,"user.library-file-version").decode()!=str(v): raise ValueError()
 os.close(fd)
