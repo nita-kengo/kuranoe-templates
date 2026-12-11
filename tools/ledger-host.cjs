@@ -17,9 +17,13 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
  const read=async id=>{
   const r=await readFile(id);
   const path=r.workspace_path;
-  if(!path||r.status!=='succeeded'||r.library_file_id!==id||!r.local_metadata_applied)throw Error('missing read receipt');
+  // The alternate reader is installed only by the authenticated files host.
+  // A receipt, an input file or a caller-supplied flag cannot enable it.
+  const viaProvider=typeof tools.verifyFilesRead==='function'&&tools.verifyFilesRead(r);
+  if(!path||r.status!=='succeeded'||r.library_file_id!==id||(!r.local_metadata_applied&&!viaProvider))throw Error('missing read receipt');
   tools.trace?.next('content_hash');
   const sha256=(await shell('sha256sum -- '+quote(path))).slice(0,64);
+  if(viaProvider&&sha256!==r.sha256)throw Error('provider bytes changed');
   tools.trace?.ok('content_hash');
   return {id,path,version:r.current_version_number,sha256};
  };
@@ -51,7 +55,7 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
   }
   return {required,rows};
  };
- const mark=(path,body)=>python(`p,id,attrs=json.load(sys.stdin)
+ const mark=(path,body)=>tools.verifyFilesUpload?tools.verifyFilesUpload(path,body):python(`p,id,attrs=json.load(sys.stdin)
 assert "user.library-file-id" not in os.listxattr(p) or os.getxattr(p,"user.library-file-id").decode()==id
 os.chmod(p,0o600)
 try:

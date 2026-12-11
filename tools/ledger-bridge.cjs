@@ -51,7 +51,7 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
    const {pins={},ownerId}=input;
    const targets=new Map([[pins.idx,'index'],[pins.org,'tree'],[ownerId,'own_ledger']]);
    const d={code:'unknown',last_ok:'unknown',failed:'unknown',write:'not_requested',
-    write_phase:'none',repeat:'unknown',actions:[],tool_release:'2.2.0',hypothesis:'unknown',
+    write_phase:'none',repeat:'unknown',actions:[],tool_release:'2.3.0',hypothesis:'unknown',
     open_questions:['origin','recovery'],evidence:{}};
    const trace={
     ok(stage){d.last_ok=stage;d.failed='unknown';d.code='unknown'},

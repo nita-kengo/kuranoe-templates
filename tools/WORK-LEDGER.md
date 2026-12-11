@@ -328,7 +328,7 @@ node tools/ledger-delta.mjs index.json "$owner" "$url" "$previous" "$file_id" "$
 - 検証用 dev048-ledger-compat に候補を置き、信頼済みの ledger-release.cjs の promote({git,base,head,readSettings,verifyOnly}) を実行側から使う。git は GitHub の操作名と引数を受けて構造化結果を返す接続関数。base は作業開始時の main、head は候補の完全なコミットID。readSettings は非公開控えを再取得して各全文のハッシュを照合し、保存順の snapshot と最新タスク一覧 live を返す。取得不能、設定の相違、対象外の差分、未処理の次回更新、実行待ち、失敗、検査版のずれ、競合時は反映しない。起動条件が再取得できない場合は送信時の控えと実際の起動履歴を別途照合する。
 - verifyOnly を true にすると照合だけを行う。反映時は false とし、同じ版の合格結果を再確認し、対象版を指定して main を進め再読する。結果不明なら再実行せず現在の版を確認する。通常の受信時にはこの検査を繰り返さない。CI の検査には本番の資格情報も AI も不要。
 
-### DEV-048 診断票第2版（診断部品 2.2.0、本番）
+### DEV-048 診断票第2版（診断部品 2.3.0、本番）
 
 受信を先に更新する。同一版の ledger-alert.py と thread-inbox.mjs を用い、review に --summary を追加すると検証済みの第2版だけ定型要約を返す。旧票を変換しない。同名の別IDは各原本の再照合まで未確認。不正な原本は隔離し、有効な原本の点検を続ける。wake の合図は従来と同じ。
 
@@ -372,3 +372,37 @@ node --experimental-sqlite --disable-warning=ExperimentalWarning tools/inbox-che
 ```
 
 4. 独立検査で属性欠落・未対応・適用未確認の場合、内容と受信履歴の照合が通っても content_only と表示する。属性も一致すれば checked_read_only。両方とも writeAvailable は false。矛盾、検査不能、版違い、情報不足は unconfirmed として停止する。この検査の結果を保存手順の入力にしない。保存可能な接続で checkAccess が checked になった後に限り、本人の指示範囲で担当自身が通常手順を最初から実施し、verified と月別履歴を確認する。既報の同一事象を再送しない。
+
+### DEV-048 files__materialize の取得票と属性のない環境（2.3.0）
+
+**まず保存要求を出さずに確認する。** 最新の一式には ledger-files.cjs と ledger-files-session.mjs が含まれる。local-access は従来の取得票のほか、files__materialize が返した3件の原票を受け付ける。receipts に各項目の file_id・version_id・path をそのまま入れる。latest には、別途最新の正式な検索・一覧・詳細取得から得た、library_file_id・file_id・version_id が同じ項目にある3件の行を渡す。配列または results などを含む元の応答を使う。取得票のコピーで latest を作らない。個別照会の原票をまとめる場合は全件成功を確認し、エラーや重複を捨てない。
+
+| 確かめる情報 | 照合方法 |
+| --- | --- |
+| 固定ID | 担当の固定IDで最新メタデータを一意に特定する |
+| 実体ID | その行の file_id と取得票の file_id が同じであることを確かめる |
+| 版 | 両応答の version_id が一致することを確認する。数値でない版トークンの場合、最新版の正式な current_version_number も必要 |
+| 現物 | 原票の path を開き、正規名、長さやハッシュが提供されている場合はその値、組織図・所有部署・台帳ハッシュ・月別受領履歴を検査する |
+
+結果の identitySource が provider_mapping なら実体と固定IDの対応を確認できた。content_only は属性欠落を伴う内容照合、checked_read_only は読取検査で、どちらも受領ではない。missing_fixed_id / missing_backing_id は公式の対応行不足、missing_backing_receipt は対応する実体票なし、duplicate_receipt / ambiguous_backing_id は重複、version_mismatch は版差。索引、名前、パス、順序からIDを補わない。ファイルID・受取票・パス・一時資材をチャットや通知に載せない。
+
+**自部署の正式受領に使う別経路。** 標準の実行接続を共有できない場合、Node.js と Python 3 がある同じ作業環境で次のプログラムを起動できる。実行中のプロセスと非公開の標準入出力を保持し、認証済みの実行側が表の依頼と実際の応答を一つずつ中継する。自動で資格情報を探したり、別チャットを起動したりしない。診断だけなら check、本人から処理指示があり下記の取得・保存機能の契約を確認できた場合だけ receive。入力は通常の who、url、ownerId、pins、必要時の pending。receive に限り、当該担当が受信原文を読んで作った receiveMany の request を加える。宛先や保存先を送り状から読み取って決めない。
+
+```sh
+node --experimental-sqlite --disable-warning=ExperimentalWarning tools/ledger-files-session.mjs check private-input.json /absolute/private/check.log
+```
+
+各行の要求は `{seq,kind,args}`。実行側は同じ seq で `{seq,ok:true,result:正式な応答}` を1行返す。利用できないものは `{seq,ok:false}` で止める。Node.js から正式な接続を直接呼べる実行側では同じモジュールの office または dialogue も使える。check は受領予約・ステージ・書込の要求を発行しない。
+
+| kind | 実行側の処理 |
+| --- | --- |
+| lookup | 指定の固定IDを正式な最新メタデータで照合し、上の対応行を返す |
+| by_backing_id | 指定の実体IDを正式に取得し、固有の新しい場所に置いた原票を返す |
+| by_fixed_id | 指定の固定IDそのものから、別に原本を取得する。実体IDへの手動変換や先ほどの取得物の再利用・コピーは不可。機能がなければ停止 |
+| stage_private | 検証した更新候補を、保存先を変えず非公開の一時実体として準備し、正式な file_id、file_name、file_size_bytes を返す。新規台帳の作成は不可 |
+| read_staged | その一時実体IDから別の場所に取得し直して取得票を返す。プログラムが元の更新候補とSHA-256・長さを照合する |
+| conditional_update | 実行側で正式に明示された条件付き置換機能だけに、生成された単一の操作を一度渡す。対応する files__manage_library の場合は同じ operations を渡す。固定ID・expected_current_version・file_uri を改変しない。元の固定IDと次の整数版を含む正式な結果が必要 |
+
+ファイルの両属性を検査する。既存値の矛盾・読取拒否は停止する。欠落または未対応なら、最新版照会にある公式の SHA-256 と実体の一致、または異なる指定方法（固定IDと実体ID）で正式に取り直した2原本の全バイト・版の一致が必要。2原本は別ファイルでなければならない。転送票の自己申告ハッシュ、同じファイルの再読、手動コピーだけではこの証明にならない。取得の後にも最新版を照合し、処理の各段階で新規に検証する。手動の属性付与はしない。この証明を受領系に使えるのは上記の専用入口だけ。通常の bridge の条件は変えない。
+
+成功した check の proof は attributes、registry_digest または independent_fixed_and_backing。check は常に読取専用。receive は自部署の受領だけを扱い、正式な本人の処理指示と保存契約がある時に別起動して取り直す。送信・他部署の代理受領には使えない。予約・自部署台帳・索引確定の各版を再読し、verified と月別履歴の一致を確認する。検査に成功しても一時実体の準備・再読・条件付き置換のいずれかが提供されない場合、書込は保留する。受領後の更新応答が不明、対応行に別実体が出現、途中でプロセスが終了、といった場合は予約・監査記録・保存済みの各版を照合し、自動再発行しない。戻す場合は本経路を停止して予約を照合し、前版の検査済み標準接続へ切り替える。

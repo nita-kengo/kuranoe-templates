@@ -4,6 +4,7 @@ import {execFileSync} from 'node:child_process';
 import {readFileSync,writeFileSync,existsSync,lstatSync,realpathSync} from 'node:fs';
 import {join,resolve,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import files from './ledger-files.cjs';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {sameDirectory} from './workspace.mjs';
@@ -126,9 +127,20 @@ export async function checkOriginals({who,url,ownerId,pins,base,tree,ledger}){
 // but cannot inject exec_command. Never construct a writer or a save receipt.
 // The caller supplies the native receipts and a fresh, independent latest list.
 export async function inspectLocal({who,url,ownerId,pins,receipts,latest}){
- need(typeof who==='string'&&who&&Array.isArray(receipts)&&receipts.length===3,'three originals');
+ need(typeof who==='string'&&who,'owner');
  const fixed=[pins.idx,pins.org,ownerId],keys=['index','tree','own_ledger'];
  need(new Set(fixed).size===3&&fixed.every(x=>typeof x==='string'&&x),'fixed file IDs');
+ // A native files receipt identifies backing bytes, not the Library item.
+ // Use the independent live registry for the crosswalk before opening a path.
+ const list=Array.isArray(receipts)?receipts:files.receipts(receipts);
+ const native=list.some(x=>x&&('path' in x||('file_id' in x&&!('workspace_path' in x))));
+ if(native){
+  receipts=files.batch(fixed,receipts,latest);
+  // batch has already independently verified every version against latest.
+  // Preserve its numeric counter for opaque provider revision tokens.
+  latest=receipts.map(x=>({id:x.library_file_id,version:x.current_version_number}));
+ }else receipts=list;
+ need(receipts.length===3,'three originals');
  const originals=[],evidence={};
  let partial=false;
  for(const [i,id] of fixed.entries()){
@@ -165,7 +177,7 @@ export async function inspectLocal({who,url,ownerId,pins,receipts,latest}){
  const [base,tree,ledger]=originals;
  need(refresh({base,tree,ledger},latest).length===0,'version changed');
  const result=await checkOriginals({who,url,ownerId,pins,base,tree,ledger});
- return {...result,status:partial?'content_only':'checked_read_only',writeAvailable:false,evidence};
+ return {...result,status:partial?'content_only':'checked_read_only',writeAvailable:false,...(native?{identitySource:'provider_mapping'}:{}),evidence};
 }
 
 // Reuse unchanged bytes only if the earlier stamp still matches them. The
@@ -204,7 +216,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
    if(report.status==='refresh')process.exitCode=2;
   }
  }catch(e){
-  console.log(JSON.stringify({status:'unconfirmed',reason:e.code||'verify input and use full read'}));
+  console.log(JSON.stringify({status:'unconfirmed',reason:e.receiptCode||e.code||'verify input and use full read'}));
   process.exitCode=1;
  }
 }

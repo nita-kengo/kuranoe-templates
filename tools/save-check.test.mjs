@@ -429,7 +429,7 @@ test('本番の標準接続から第2版の原本を一度だけ作成し、旧�
  const a=portable(t,{damage:'missing'});
  let diagnostic;
  await assert.rejects(a.start(),e=>{diagnostic=e.diagnostic;return diagnostic?.code==='xattr_missing'});
- assert.equal(diagnostic.tool_release,'2.2.0');
+ assert.equal(diagnostic.tool_release,'2.3.0');
  const params={tools:a.api,codeDir:import.meta.dirname,directory:a.file('.'),owner:who,reason:'unavailable',
   step:'transfer',at:'2026-12-11T10:00+09:00',diagnostic};
  const r=await notify.prepare(params);
@@ -662,5 +662,171 @@ test('別名の取得接続で失敗票や曖昧な受取票を適用しない',
    prepareTransfer:async req=>form((await a.tools.mcp__codex_apps__library_prepare_materialize(req)).structuredContent.result.transfers[0])});
   await assert.rejects(host.checkAccess(a.input),/operation failed|ambiguous download/);
  }
+ assert.deepEqual(a.writes,[]);
+});
+
+import filesIO from './ledger-files.cjs';
+function filesExample(input){
+ const native=input.receipts.map((r,i)=>({file_id:'blob'+i,version_id:String(r.current_version_number),path:r.workspace_path}));
+ const results=input.receipts.map((r,i)=>({library_file_id:r.library_file_id,file_id:native[i].file_id,
+  version_id:native[i].version_id,name:r.workspace_path.split('/').pop(),size_bytes:readFileSync(r.workspace_path).length}));
+ return {...input,receipts:native.reverse(),latest:{results}};
+}
+test('files形式の取得票と独立の最新版を対応づけ、欠落時は内容のみ、書込なし',async t=>{
+ for(const damage of ['missing',undefined]){
+  const {input,a}=await localExample(t,damage);
+  const data=filesExample(input),x=localAccess({...data,receipts:{result:{files:data.receipts}}});
+  assert.equal(x.status,damage?'content_only':'checked_read_only');assert.equal(x.identitySource,'provider_mapping');
+  assert.equal(x.writeAvailable,false);assert.deepEqual(x.versions,input.receipts.map(r=>r.current_version_number));
+  assert.equal(x.pending,0);assert.deepEqual(a.writes,[]);
+ }
+});
+test('files取得で対応元・版・ファイル内容・応答の一意性を照合し、すり替えと推測を拒否',async t=>{
+ const {input}=await localExample(t,'missing'),data=filesExample(input);
+ for(const change of [
+  x=>delete x.latest.results[0].file_id, x=>x.receipts[0].file_id=x.ownerId,
+  x=>x.latest.results[0].file_id=x.latest.results[1].file_id,
+  x=>x.latest.results.push({...x.latest.results[0]}),x=>x.receipts[0]=x.receipts[1],
+  x=>x.receipts[1].version_id='04',x=>x.receipts[1].current_version_number=999,
+  x=>x.receipts[1].library_file_id=x.ownerId,x=>x.receipts[0].workspace_path='other',
+  x=>x.receipts[1].path=x.receipts[0].path,x=>x.latest.results[2].size_bytes=10,
+  x=>x.latest.results[0].sha256='a'.repeat(64),x=>x.latest.results[0].name='wrong',
+  x=>x.receipts={success:false,files:x.receipts},x=>x.latest.has_more=true,
+  x=>x.latest.results[0].status='failed',x=>x.receipts[0].isError=true
+ ]){
+  const other=structuredClone(data);change(other);assert.throws(()=>localAccess(other));
+ }
+ const fixed=[input.pins.idx,input.pins.org,input.ownerId];
+ for(const x of data.latest.results){x.current_version_number=Number(x.version_id);x.version_id='opaque-'+x.file_id}
+ for(const r of data.receipts)r.version_id='opaque-'+r.file_id;
+ assert.equal(localAccess(data).status,'content_only');
+ delete data.latest.results[0].current_version_number;
+ assert.throws(()=>filesIO.batch(fixed,data.receipts,data.latest),/missing_or_conflicting_version_number/);
+});
+function nativeIO(t,{damage,corrupt=false,race=false,lose=false,indirect=false}={}){
+ const a=portable(t,{damage});
+ let serial=0,calls=0,stages=0,queries=0;
+ const backing=new Map([...a.objects.keys()].map(id=>[id,'object'+serial++])),staged=new Map();
+ const lookup=async id=>{
+  queries++;
+  const obj=a.objects.get(id);
+  return {results:[{library_file_id:id,file_id:backing.get(id),version_id:String(obj.version),name:obj.path.split('/').pop()}]};
+ };
+ const materialize=async row=>{
+  const r=await a.options.readLatest(row.library_file_id);
+  return {file_id:backing.get(row.library_file_id),path:r.workspace_path,version_id:r.current_version_number};
+ };
+ const stage=async p=>{
+  stages++;const blob='temporary'+serial++,b=readFileSync(p);
+  const dst=join(mkdtempSync(a.file('stage-blob-')),p.split('/').pop());writeFileSync(dst,corrupt?'changed':b);
+  staged.set(blob,{src:p,path:dst});
+  if(race)a.objects.get('index').version++;
+  return {file_id:blob,file_name:p.split('/').pop(),file_size_bytes:b.length};
+ };
+ const materializeStage=async id=>({file_id:id,path:staged.get(id).path});
+ const fingerprint=async p=>{const b=readFileSync(p);return {size_bytes:b.length,sha256:hash(b)}};
+ const update=async({operations})=>{
+  calls++;assert.equal(operations.length,1);
+  const [op]=operations;assert.equal(op.operation,'update');
+  const p=staged.get(op.file_uri.file_id).path;
+  const res=await a.api.mcp__codex_apps__library_replace_library_file({file:p,library_file_id:op.library_file_id,expected_current_version:op.expected_current_version});
+  backing.set(op.library_file_id,op.file_uri.file_id);
+  if(lose)throw Error('response unknown');
+  return {results:[{...res.structuredContent,file_id:indirect?'wrong':op.file_uri.file_id}]};
+ };
+ const options={...a.options,readLatest:filesIO.reader({lookup,materialize}),
+  replaceVersioned:filesIO.replacement({lookup,stage,materializeStage,fingerprint,update})};
+ return {...a,host:bridge(options),native:{lookup,materialize,stage,materializeStage,update},counts:()=>({calls,stages,queries})};
+}
+test('files形式で模擬20便を自部署受領、条件付き更新と再読・確定・再受領拒否',async t=>{
+ const a=nativeIO(t),sender=bind(who,a.file(filename(who))),items=[];
+ for(let number=1;number<=20;number++){
+  const key=sender.send({caseId:'DEV-450',number,to:[to],subject:'案内',body:String(number)});
+  sender.deliver(key,to,a.file(filename(to)));items.push({key,digest:sender.read(key).digest,summary:'確認'+number});
+ }
+ const ix=JSON.parse(readFileSync(a.file(idx)));for(const d of ix.departments)d.sha256=hash(readFileSync(a.file(d.file)));
+ const ready=audit(ix,join(a.file(idx),'..'));writeFileSync(a.file(idx),JSON.stringify(ready));
+ const input={...a.input,who:to,ownerId:to,url:ready.departments.find(d=>d.name===to).url,request:{action:'receiveMany',data:{items}}};
+ assert.equal((await a.host.checkAccess(input)).pending,20);assert.equal(a.counts().calls,0);
+ const r=await a.host.runWhenFree(input);assert.equal(r.status,'verified');
+ assert.equal(JSON.parse(readFileSync(r.done.path)).received,20);
+ assert.equal((await a.host.checkAccess(input)).pending,0);assert.equal(a.counts().calls,3);
+ await assert.rejects(a.host.runWhenFree(input));assert.equal(a.counts().calls,3);
+});
+test('属性なしは保存前に停止し、ステージ内容の不一致・直前改版も更新しない',async t=>{
+ for(const opts of [{damage:'missing'},{corrupt:true},{race:true}]){
+  const a=nativeIO(t,opts);await assert.rejects(a.host.runWhenFree(a.input));
+  assert.equal(a.counts().calls,0);
+  if(opts.damage)assert.equal(a.counts().stages,0);
+ }
+});
+test('filesの版指定更新後に応答喪失・実体ID不一致が起きても同じ更新を再発行しない',async t=>{
+ for(const opts of [{lose:true},{indirect:true}]){
+  const a=nativeIO(t,opts);await assert.rejects(a.host.runWhenFree(a.input));
+  assert.equal(a.counts().calls,1);assert.deepEqual(a.writes,['index']);
+  const next=await a.host.runWhenFree(a.input);assert.equal(next.status,'reconcile');assert.equal(a.counts().calls,1);
+ }
+});
+
+import {dialogue,office} from './ledger-files-session.mjs';
+function sessionExample(t,mode){
+ const a=nativeIO(t,{damage:mode==='conflict'?'identity':'missing'}),m=a.native;
+ let old,latestBlob,reads=0;
+ async function lookup(id){
+  const data=await m.lookup(id),row=data.results[0];latestBlob={...row};
+  if(mode==='digest'||mode==='bad-digest')row.sha256=mode==='digest'?hash(readFileSync(a.objects.get(id).path)):'0'.repeat(64);
+  return data;
+ }
+ async function materialize(id){
+  assert.equal(id,latestBlob.file_id);old=await m.materialize(latestBlob);return old;
+ }
+ async function materializeFixed(id){
+  ++reads;assert.equal(id,latestBlob.library_file_id);
+  if(mode==='reused')return old;
+  const r=await m.materialize((await m.lookup(id)).results[0]);
+  if(mode==='alter')writeFileSync(r.path,'other bytes');
+  return r;
+ }
+ const transport={lookup,materialize,materializeFixed,...{stage:m.stage,materializeStage:m.materializeStage,update:m.update}};
+ if(mode==='none')delete transport.materializeFixed;
+ return {...a,transport,reads:()=>reads,auditPath:a.file('files-session.log')};
+}
+test('属性が6つとも欠けても固定ID・実体IDで別々に取得し、原本一致時のみ模擬20便を正式受領',async t=>{
+ const a=sessionExample(t),sender=bind(who,a.file(filename(who))),items=[];
+ for(let number=1;number<=20;number++){
+  const key=sender.send({caseId:'DEV-451',number,to:[to],subject:'通知',body:String(number)});
+  sender.deliver(key,to,a.file(filename(to)));items.push({key,digest:sender.read(key).digest,summary:'読了'+number});
+ }
+ const ix=JSON.parse(readFileSync(a.file(idx)));for(const d of ix.departments)d.sha256=hash(readFileSync(a.file(d.file)));
+ const ready=audit(ix,join(a.file(idx),'..'));writeFileSync(a.file(idx),JSON.stringify(ready));
+ const input={...a.input,who:to,ownerId:to,url:ready.departments.find(d=>d.name===to).url,request:{action:'receiveMany',data:{items}}};
+ let seq=0;const operations=[];
+ const exchange=async({seq:n,kind,args})=>{assert.equal(n,++seq);
+  const method={lookup:'lookup',by_backing_id:'materialize',by_fixed_id:'materializeFixed',
+   stage_private:'stage',read_staged:'materializeStage',conditional_update:'update'}[kind];
+  operations.push(kind);return {seq:n,ok:true,result:await a.transport[method](args)}};
+ const x=await dialogue({mode:'check',input,auditPath:a.auditPath,exchange});
+ assert.deepEqual(x.proof,['independent_fixed_and_backing']);assert.equal(x.pending,20);assert.equal(a.reads(),3);
+ assert(!operations.includes('stage_private'));assert.deepEqual(a.writes,[]);
+ seq=0;const out=await dialogue({mode:'receive',input,auditPath:a.auditPath,exchange});
+ assert.equal(out.status,'verified');assert.deepEqual(a.writes,['index',to,'index']);
+ assert.equal(JSON.parse(readFileSync(out.done.path)).received,20);
+ seq=0;assert.equal((await dialogue({mode:'check',input,auditPath:a.auditPath,exchange})).pending,0);
+ seq=0;await assert.rejects(dialogue({mode:'receive',input,auditPath:a.auditPath,exchange}));assert.equal(a.writes.length,3);
+});
+test('独立の固定ID読取がなくても公式の内容ハッシュがあれば検証できる',async t=>{
+ const a=sessionExample(t,'digest');delete a.transport.materializeFixed;
+ const h=office({...a.transport,auditPath:a.auditPath});
+ const out=await h.check(a.input);assert.deepEqual(out.proof,['registry_digest']);
+ assert.equal(out.writeAvailable,false);assert.equal(a.reads(),0);assert.deepEqual(a.writes,[]);
+});
+test('単一の取得、同じコピー、不一致、属性矛盾、古い応答、別の操作では保存しない',async t=>{
+ for(const mode of ['none','reused','alter','conflict','bad-digest']){
+  const a=sessionExample(t,mode),h=office({...a.transport,auditPath:a.auditPath});
+  await assert.rejects(h.check(a.input));await assert.rejects(h.receive(a.input),/owner receive only/);
+  assert.deepEqual(a.writes,[]);
+ }
+ const a=sessionExample(t);
+ await assert.rejects(dialogue({mode:'check',input:a.input,auditPath:a.auditPath,exchange:async()=>({seq:0,ok:true,result:{}})}));
  assert.deepEqual(a.writes,[]);
 });
