@@ -139,4 +139,40 @@ function replacement({lookup,stage,materializeStage,fingerprint,update}){
   return out[0];
  };
 }
-module.exports={batch,reader,receipts,replacement,targetRow,counter};
+// The ordinary ledger writer supplies the verified upload copy. This adapter
+// is for providers that ingest that file and enforce the version atomically.
+function fileReplacement({lookup, fingerprint, replaceFile}) {
+ for (const callback of [lookup, fingerprint, replaceFile]) {
+  need(typeof callback === 'function', 'missing_versioned_connection');
+ }
+ return async ({file, library_file_id, expected_current_version}) => {
+  need(token(file) && file.startsWith('/') && token(library_file_id) &&
+   number(expected_current_version) && number(expected_current_version + 1), 'invalid_conditional_request');
+  const name = file.split('/').pop();
+  const source = await fingerprint(file);
+  need(/^[a-f0-9]{64}$/.test(source?.sha256) && number(source.size_bytes), 'invalid_fingerprint');
+  const before = targetRow(await lookup(library_file_id), library_file_id);
+  need(before.name === name && counter(before) === expected_current_version, 'version_mismatch');
+
+  const response = await replaceFile(Object.freeze({file, library_file_id, expected_current_version}));
+  const result = rows(response, ['results'], true);
+  need(result.length === 1, 'unconfirmed_write');
+  const receipt = result[0];
+  const nextVersion = expected_current_version + 1;
+  need(receipt.library_file_id === library_file_id && receipt.current_version_number === nextVersion &&
+   (receipt.version_id === undefined || counter(receipt) === nextVersion), 'unconfirmed_write');
+  need(receipt.local_metadata_applied !== false, 'local_metadata_unconfirmed');
+  const latest = targetRow(await lookup(library_file_id), library_file_id);
+  need(latest.name === name && counter(latest) === nextVersion &&
+   (receipt.file_id === undefined || receipt.file_id === latest.file_id) &&
+   (receipt.version_id === undefined || String(receipt.version_id) === String(latest.version_id)) &&
+   (latest.sha256 === undefined || latest.sha256 === source.sha256) &&
+   (latest.size_bytes === undefined || latest.size_bytes === source.size_bytes), 'unconfirmed_write');
+  const sent = await fingerprint(file);
+  need(sent.size_bytes === source.size_bytes && sent.sha256 === source.sha256, 'upload_changed');
+  // ledger-writer now re-downloads the target and checks its bytes against
+  // the approved plan before allowing the next transaction phase.
+  return receipt;
+ };
+}
+module.exports={batch,reader,receipts,replacement,fileReplacement,targetRow,counter};

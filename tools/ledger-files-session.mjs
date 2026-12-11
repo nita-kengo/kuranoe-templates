@@ -36,7 +36,7 @@ with os.fdopen(fd,'rb') as f:
  print(json.dumps(dict(sha256=h.hexdigest(),size_bytes=z.st_size,inode=str(z.st_dev)+'/'+str(z.st_ino),attrs=len(pair)==2 and all(pair))))`;
  return JSON.parse(execFileSync('python3',['-I','-c',script],{input:JSON.stringify([path,id??null,version??null]),stdio:'pipe'}));
 };
-export function office({lookup,materialize,materializeFixed,stage,materializeStage,update,auditPath}){
+export function office({lookup,materialize,materializeFixed,stage,materializeStage,update,replaceFile,auditPath}){
  need(resolve(auditPath)===auditPath&&typeof lookup==='function'&&typeof materialize==='function','missing provider');
  const proved=new WeakSet(),used=new Set(),uploads=new WeakMap(),methods=new Set();
  const read=async id=>{
@@ -66,8 +66,13 @@ export function office({lookup,materialize,materializeFixed,stage,materializeSta
    local_metadata_applied:print.attrs&&r.local_metadata_applied!==false,sha256:again.sha256});
   proved.add(result);return result;
  };
- const writable=[stage,materializeStage,update].every(x=>typeof x==='function');
- const replace=writable&&files.replacement({lookup,stage,materializeStage,update,fingerprint});
+ const staged = [stage, materializeStage, update].every(fn => typeof fn === 'function');
+ const direct = typeof replaceFile === 'function';
+ need(!(staged && direct), 'select one versioned connection');
+ const writable = direct || staged;
+ const replace = direct
+  ? files.fileReplacement({lookup, fingerprint, replaceFile})
+  : staged && files.replacement({lookup, stage, materializeStage, update, fingerprint});
  const api={exec_command:async({cmd})=>{try{return {exit_code:0,output:execFileSync('/bin/sh',['-c',cmd],{encoding:'utf8',stdio:'pipe'})}}
   catch{return {exit_code:1,output:'local verification failed'}}},ledgerVerifyById:true,
   verifyFilesRead:r=>proved.has(r),verifyFilesUpload:async(p,r)=>{
@@ -88,16 +93,26 @@ export function office({lookup,materialize,materializeFixed,stage,materializeSta
 // One invocation per check or owner-authorized receive. Keep this process
 // running between replies. If interrupted after a write, reconcile separately.
 export async function dialogue({mode,input,auditPath,exchange}){
- need(['check','receive'].includes(mode),'unsupported mode');
+ need(['check','receive','receive-file','receive-upload'].includes(mode),'unsupported mode');
  let seq=0;
  const rpc=kind=>async args=>{
   const n=++seq,reply=await exchange({seq:n,kind,args});
   need(reply?.seq===n&&reply.ok===true&&reply.result,'storage response unavailable');
   return reply.result;
  };
- const h=office({auditPath,lookup:rpc('lookup'),materialize:rpc('by_backing_id'),materializeFixed:rpc('by_fixed_id'),
-  ...(mode==='receive'?{stage:rpc('stage_private'),materializeStage:rpc('read_staged'),update:rpc('conditional_update')}:{})});
- return h[mode](input);
+ const callbacks = {auditPath, lookup:rpc('lookup'), materialize:rpc('by_backing_id'), materializeFixed:rpc('by_fixed_id')};
+ if (mode === 'receive') {
+  Object.assign(callbacks, {stage:rpc('stage_private'), materializeStage:rpc('read_staged'), update:rpc('conditional_update')});
+ } else if (mode === 'receive-file') {
+  callbacks.replaceFile = rpc('replace_file');
+ } else if (mode === 'receive-upload') {
+  const upload = rpc('replace_upload');
+  callbacks.replaceFile = ({file, library_file_id, expected_current_version}) => upload({uploads:[{
+   purpose:'replace_library_file', local_path:file, library_file_id, expected_current_version
+  }]});
+ }
+ const ledger = office(callbacks);
+ return mode === 'check' ? ledger.check(input) : ledger.receive(input);
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
  const lines=createInterface({input:process.stdin,terminal:false});

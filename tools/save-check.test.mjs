@@ -429,7 +429,7 @@ test('本番の標準接続から第2版の原本を一度だけ作成し、旧�
  const a=portable(t,{damage:'missing'});
  let diagnostic;
  await assert.rejects(a.start(),e=>{diagnostic=e.diagnostic;return diagnostic?.code==='xattr_missing'});
- assert.equal(diagnostic.tool_release,'2.3.1');
+ assert.equal(diagnostic.tool_release,'2.4.0');
  const params={tools:a.api,codeDir:import.meta.dirname,directory:a.file('.'),owner:who,reason:'unavailable',
   step:'transfer',at:'2026-12-11T10:00+09:00',diagnostic};
  const r=await notify.prepare(params);
@@ -736,7 +736,14 @@ function nativeIO(t,{damage,corrupt=false,race=false,lose=false,indirect=false}=
  };
  const options={...a.options,readLatest:filesIO.reader({lookup,materialize}),
   replaceVersioned:filesIO.replacement({lookup,stage,materializeStage,fingerprint,update})};
- return {...a,host:bridge(options),native:{lookup,materialize,stage,materializeStage,update},counts:()=>({calls,stages,queries})};
+ const replaceFile=async request=>{
+  calls++;
+  const response=await a.api.mcp__codex_apps__library_replace_library_file(request);
+  const backingId='replacement'+serial++;
+  backing.set(request.library_file_id,backingId);
+  return {results:[{...response.structuredContent,file_id:backingId}]};
+ };
+ return {...a,host:bridge(options),native:{lookup,materialize,stage,materializeStage,update,replaceFile},counts:()=>({calls,stages,queries})};
 }
 test('files形式で模擬20便を自部署受領、条件付き更新と再読・確定・再受領拒否',async t=>{
  const a=nativeIO(t),sender=bind(who,a.file(filename(who))),items=[];
@@ -791,15 +798,18 @@ function sessionExample(t,mode){
  if(mode==='none')delete transport.materializeFixed;
  return {...a,transport,reads:()=>reads,auditPath:a.file('files-session.log')};
 }
-test('属性が6つとも欠けても固定ID・実体IDで別々に取得し、原本一致時のみ模擬20便を正式受領',async t=>{
- const a=sessionExample(t),sender=bind(who,a.file(filename(who))),items=[];
- for(let number=1;number<=20;number++){
+function simulatedInbox(a, count) {
+ const sender=bind(who,a.file(filename(who))),items=[];
+ for(let number=1;number<=count;number++){
   const key=sender.send({caseId:'DEV-451',number,to:[to],subject:'通知',body:String(number)});
   sender.deliver(key,to,a.file(filename(to)));items.push({key,digest:sender.read(key).digest,summary:'読了'+number});
  }
  const ix=JSON.parse(readFileSync(a.file(idx)));for(const d of ix.departments)d.sha256=hash(readFileSync(a.file(d.file)));
  const ready=audit(ix,join(a.file(idx),'..'));writeFileSync(a.file(idx),JSON.stringify(ready));
- const input={...a.input,who:to,ownerId:to,url:ready.departments.find(d=>d.name===to).url,request:{action:'receiveMany',data:{items}}};
+ return {...a.input,who:to,ownerId:to,url:ready.departments.find(d=>d.name===to).url,request:{action:'receiveMany',data:{items}}};
+}
+test('属性が6つとも欠けても固定ID・実体IDで別々に取得し、原本一致時のみ模擬20便を正式受領',async t=>{
+ const a=sessionExample(t),input=simulatedInbox(a,20);
  let seq=0;const operations=[];
  const exchange=async({seq:n,kind,args})=>{assert.equal(n,++seq);
   const method={lookup:'lookup',by_backing_id:'materialize',by_fixed_id:'materializeFixed',
@@ -876,4 +886,65 @@ test('更新応答の成功フラグの型変更を検出し、保存済みの�
  await assert.rejects(h.runWhenFree(a.input),e=>e.unconfirmed===true);
  assert.deepEqual(a.writes,['index']);
  assert.equal((await h.runWhenFree(a.input)).status,'reconcile');assert.deepEqual(a.writes,['index']);
+});
+
+
+for (const mode of ['receive-file','receive-upload']) {
+ test(mode+' は外部ステージなしで自部署の21便を版指定で保存し、再読・確定する',async t=>{
+  const a=sessionExample(t),input=simulatedInbox(a,21),updates=[];
+  let seq=0;
+  async function exchange({seq:n,kind,args}) {
+   assert.equal(n,++seq);
+   const reads={lookup:'lookup',by_backing_id:'materialize',by_fixed_id:'materializeFixed'};
+   if(reads[kind]) return {seq:n,ok:true,result:await a.transport[reads[kind]](args)};
+   let request=args;
+   if(mode==='receive-upload'){
+    assert.equal(kind,'replace_upload');
+    assert.equal(args.uploads.length,1);
+    const {purpose,local_path,...target}=args.uploads[0];
+    assert.equal(purpose,'replace_library_file');
+    request={...target,file:local_path};
+   }else assert.equal(kind,'replace_file');
+   assert.deepEqual(Object.keys(request).sort(),['expected_current_version','file','library_file_id']);
+   updates.push(request);
+   return {seq:n,ok:true,result:await a.native.replaceFile(request)};
+  }
+  const result=await dialogue({mode,input,auditPath:a.auditPath,exchange});
+  assert.equal(result.status,'verified');
+  assert.equal(JSON.parse(readFileSync(result.done.path)).received,21);
+  assert.equal(JSON.parse(readFileSync(result.done.path)).pending,0);
+  assert.deepEqual(updates.map(x=>x.library_file_id),['index',to,'index']);
+  assert.equal(updates[2].expected_current_version,updates[0].expected_current_version+1);
+  assert.equal(a.counts().stages,0);
+  seq=0;
+  await assert.rejects(dialogue({mode,input,auditPath:a.auditPath,exchange}));
+  assert.equal(updates.length,3);
+ });
+}
+test('直接保存で期待版の相違・応答喪失・戻り先の相違・再取得時の破損を識別する',async t=>{
+ for(const failure of ['stale','unknown','wrong_id','wrong_version','bad_bytes']){
+  const a=sessionExample(t),input=simulatedInbox(a,1);
+  let queries=0;
+  const transport={lookup:a.transport.lookup,materialize:a.transport.materialize,materializeFixed:a.transport.materializeFixed,
+   auditPath:a.auditPath,replaceFile:async req=>{
+    if(failure==='stale')throw Error('unexpected update');
+    const answer=await a.native.replaceFile(req);
+    if(failure==='unknown')throw Error('unknown outcome');
+    if(failure==='wrong_id')answer.results[0].library_file_id=to;
+    if(failure==='wrong_version')answer.results[0].current_version_number++;
+    if(failure==='bad_bytes')writeFileSync(a.objects.get(req.library_file_id).path,'changed');
+    return answer;
+   }};
+  if(failure==='stale'){
+   // A genuine provider-side CAS rejects a competing version.
+   transport.replaceFile=async req=>{
+    queries++;
+    a.objects.get(req.library_file_id).version++;
+    return a.native.replaceFile(req);
+   };
+  }
+  await assert.rejects(office(transport).receive(input));
+  assert.deepEqual(a.writes,failure==='stale'?[]:['index']);
+  if(failure==='stale')assert.equal(queries,1);
+ }
 });
