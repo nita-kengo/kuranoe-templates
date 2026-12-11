@@ -367,3 +367,58 @@ print(dst)`);
  assert.equal((await host.runWhenFree(a.input)).status,'verified');
  assert.deepEqual(a.writes,['index',who,to,'index']);assert.equal(modes.size,2);
 });
+
+test('診断付き取得で両属性を独立測定し、保存前に停止。新旧票を混在検証',async t=>{
+ for(const damage of ['missing','version','identity']){
+  const a=portable(t,{damage});
+  const host=bridge({...a.options,diagnostics:true});
+  let d;
+  await assert.rejects(host.runWhenFree(a.input),e=>{d=e.diagnostic;return !!d});
+  assert.deepEqual(a.writes,[]);
+  assert.equal(d.write,'not_requested');
+  assert.equal(d.write_phase,'none');
+  assert.equal(d.code,damage==='missing'?'xattr_missing':'xattr_mismatch');
+  const x=d.evidence.index;
+  assert.equal(x.mode,'custom');
+  assert.equal(x.transfer,undefined);
+  assert.equal(x.copy,undefined);
+  assert.equal(x.check.id,damage==='missing'?'missing':damage==='identity'?'different':'match');
+  assert.equal(x.check.version,damage==='missing'?'missing':damage==='version'?'different':'match');
+  const alert=(input,...args)=>JSON.parse(execFileSync('python3',['-I',join(import.meta.dirname,'ledger-alert.py'),...args],{input}));
+  const args=['make',who,'unavailable','transfer',a.file('.'),'--at','2026-12-11T09:06+09:00','--diagnostic'];
+  const v2=alert(JSON.stringify(d),...args);
+  assert.equal(v2.diagnostic_fallback,false);
+  const v1=alert(JSON.stringify({...d,path:'forbidden'}),...args);
+  assert.equal(v1.diagnostic_fallback,true);
+  const result=alert('', 'review','--summary',a.file(v1.local),a.file(v2.local),a.file(v2.local));
+  assert.match(result.summaries[v2.local],/保存要求なし。索引の転送直後はID未確認/);
+  assert.equal(result.duplicates,1);
+  assert.deepEqual(result.signals.map(s=>s.schema),[1,2]);
+  assert.deepEqual(result.signals[1].diagnostic,d);
+ }
+});
+test('予約応答消失と応答後の再読停止を区別し保存を繰り返さない',async t=>{
+ for(const lose of [true,false]){
+  const a=portable(t,{lose});
+  const host=bridge({...a.options,diagnostics:true,readLatest:async id=>{
+   if(a.writes.length)throw Error('private');
+   return a.options.readLatest(id);
+  }});
+  await assert.rejects(host.runWhenFree(a.input),e=>{
+   assert(e.unconfirmed);
+   const d=e.diagnostic;
+   assert.equal(d.write_phase,'reserve');
+   assert.equal(d.write,lose?'requested_unknown':'confirmed_unverified');
+   assert.equal(d.code,lose?'write_unknown':'readback_failed');
+   assert(!JSON.stringify(d).includes('private'));
+   return true;
+  });
+  assert.deepEqual(a.writes,['index']);
+ }
+});
+test('診断付き更新でも正常時は記録を返さない',async t=>{
+ const a=portable(t);
+ const result=await bridge({...a.options,diagnostics:true}).runWhenFree(a.input);
+ assert.equal(result.status,'verified');
+ assert(!('diagnostic' in result));
+});

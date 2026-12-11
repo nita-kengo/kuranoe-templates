@@ -91,3 +91,21 @@ test('受信0件のときも障害検索が失敗・重複・途中終了なら0
   assert.equal(res.alerts.count,null);assert.equal(res.inbox.pending,0);
  }
 });
+test('同名別IDは後続ページも取得し全件を再照合対象にする',async()=>{
+ const row=id=>({name:'Kuranoe-Ledger-Alert-'+'a'.repeat(24)+'.json',library_file_id:id,modified_at:'test'});
+ const tools={mcp__codex_apps__library_search:({cursor})=>({structuredContent:cursor?
+  {results:[row('c')]}:{results:[row('a'),row('b')],next_cursor:'next'}})};
+ const out=await notify.scan({tools,previous:[row('a')]});
+ assert.equal(out.status,'unconfirmed');
+ assert.deepEqual(out.fresh.map(r=>r.id),['a','b','c']);
+});
+test('不正な新形式は旧形式に変換せず、他の原本の検査は続ける',t=>{
+ const {dir,make}=setup(t),one=join(dir,JSON.parse(make('WalkHeading').stdout).local);
+ const two=join(dir,JSON.parse(make('開発統括').stdout).local);
+ writeFileSync(two,JSON.stringify({...JSON.parse(readFileSync(two)),schema:2,diagnostic:{text:'forbidden'}}));
+ const r=run('review',two,one);
+ assert.equal(r.status,1);
+ assert.equal(JSON.parse(r.stdout).signals.length,1);
+ assert.equal(JSON.parse(r.stdout).rejected,1);
+ assert(!r.stdout.includes('forbidden'));
+});

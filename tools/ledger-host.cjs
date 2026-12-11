@@ -18,7 +18,9 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
   const r=await readFile(id);
   const path=r.workspace_path;
   if(!path||r.status!=='succeeded'||r.library_file_id!==id||!r.local_metadata_applied)throw Error('missing read receipt');
+  tools.trace?.next('content_hash');
   const sha256=(await shell('sha256sum -- '+quote(path))).slice(0,64);
+  tools.trace?.ok('content_hash');
   return {id,path,version:r.current_version_number,sha256};
  };
  const latest=async s=>{
@@ -62,13 +64,20 @@ finally:
  os.chmod(p,0o400)`,[path,body.library_file_id,body.xattrs??[]]);
  const save=plan=>writer({tools,verify,read,latest,mark,log},plan);
  const check=s=>shell(node+quote(codeDir+'/save-check.mjs')+" --preflight <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
- const copy=(r,dir)=>shell('cp -- '+quote(r.path)+' '+quote(dir+'/'));
+ const copy=async(r,dir)=>{
+  tools.trace?.next('copy');
+  await shell('cp -- '+quote(r.path)+' '+quote(dir+'/'));
+  tools.trace?.ok('copy');
+  await tools.trace?.probe(r.id,dir+'/'+r.path.split('/').pop(),r.version,'copy');
+ };
  // Bounded, jittered waits only BEFORE a confirmed reservation. An unknown
  // write outcome and our own reservation always require reconciliation.
  save.runWhenFree=async input=>{
   const {who,url,ownerId,pins,request,pending,confirmedUrl}=JSON.parse(JSON.stringify(input));
   if(!ownerId||!who||!url||!pins?.idx||!pins.org||!request||pending&&confirmedUrl)throw Error('invalid request');
+  tools.trace?.next('runtime','runtime_error');
   await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
+  tools.trace?.ok('runtime');
   let route;
   for(let attempt=1;attempt<=6;attempt++){
    if(attempt>1){
@@ -113,7 +122,9 @@ finally:
  save.syncDirectory=async input=>{
   const {who,url,ownerId,pins,publish=false,handover}=JSON.parse(JSON.stringify(input));
   const assess=s=>shell(node+quote(codeDir+'/save-check.mjs')+" --directory <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
+  tools.trace?.next('runtime','runtime_error');
   await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
+  tools.trace?.ok('runtime');
   for(let attempt=1;attempt<=6;attempt++){
    if(attempt>1)await sleep(Math.min(16000,2000*2**(attempt-2))+Math.floor(Math.random()*1000));
    let base=await read(pins.idx),tree=await read(pins.org),operation;
