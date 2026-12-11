@@ -429,7 +429,7 @@ test('本番の標準接続から第2版の原本を一度だけ作成し、旧�
  const a=portable(t,{damage:'missing'});
  let diagnostic;
  await assert.rejects(a.start(),e=>{diagnostic=e.diagnostic;return diagnostic?.code==='xattr_missing'});
- assert.equal(diagnostic.tool_release,'2.3.0');
+ assert.equal(diagnostic.tool_release,'2.3.1');
  const params={tools:a.api,codeDir:import.meta.dirname,directory:a.file('.'),owner:who,reason:'unavailable',
   step:'transfer',at:'2026-12-11T10:00+09:00',diagnostic};
  const r=await notify.prepare(params);
@@ -829,4 +829,51 @@ test('単一の取得、同じコピー、不一致、属性矛盾、古い応�
  const a=sessionExample(t);
  await assert.rejects(dialogue({mode:'check',input:a.input,auditPath:a.auditPath,exchange:async()=>({seq:0,ok:true,result:{}})}));
  assert.deepEqual(a.writes,[]);
+});
+
+test('応答変更時も未知の補助項目、並び順、任意項目の省略を許容する',async t=>{
+ const {input}=await localExample(t,'missing');
+ const sample=filesExample(input);
+ const future=structuredClone(sample);
+ for(const row of [...future.receipts,...future.latest.results])row.additional_metadata={sample:true};
+ future.latest.results.reverse();
+ for(const row of future.latest.results)delete row.size_bytes;
+ assert.deepEqual(localAccess(future),localAccess(sample));
+ const a=portable(t);
+ const readLatest=async id=>({structuredContent:null,content:[{type:'text',text:JSON.stringify(await a.options.readLatest(id))}]});
+ assert.equal((await bridge({...a.options,readLatest}).checkAccess(a.input)).status,'checked');
+});
+
+test('成功・属性適用フラグの型変更を取得時に検出し、保存要求を出さない',async t=>{
+ const {input}=await localExample(t,'missing');
+ for(const native of [true,false]){
+  for(const flag of [{success:'false'},{ok:1},{local_metadata_applied:'false'}]){
+   const sample=native?filesExample(input):structuredClone(input);
+   Object.assign(sample.receipts[0],flag);
+   assert.throws(()=>localAccess(sample));
+   const changedMetadata=native?filesExample(input):structuredClone(input);
+   Object.assign(changedMetadata.latest.results[0],flag);
+   assert.throws(()=>localAccess(changedMetadata));
+  }
+ }
+ for(const wrap of [r=>({...r,success:'false'}),r=>({success:false,structuredContent:r}),
+  r=>({structuredContent:{ok:'true',structuredContent:r}}),r=>({...r,local_metadata_applied:'false'})]){
+  const a=portable(t);
+  const readLatest=async id=>wrap(await a.options.readLatest(id));
+  const h=bridge({...a.options,readLatest});
+  await assert.rejects(h.runWhenFree(a.input));assert.deepEqual(a.writes,[]);
+ }
+});
+
+test('更新応答の成功フラグの型変更を検出し、保存済みの予約を再発行しない',async t=>{
+ const a=portable(t);
+ const replaceVersioned=async req=>{
+  const r=await a.options.replaceVersioned(req);
+  r.structuredContent.structuredContent.results[0].success='false';
+  return r;
+ };
+ const h=bridge({...a.options,replaceVersioned});
+ await assert.rejects(h.runWhenFree(a.input),e=>e.unconfirmed===true);
+ assert.deepEqual(a.writes,['index']);
+ assert.equal((await h.runWhenFree(a.input)).status,'reconcile');assert.deepEqual(a.writes,['index']);
 });

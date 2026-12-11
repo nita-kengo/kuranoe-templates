@@ -8,7 +8,14 @@ const number=x=>Number.isSafeInteger(x)&&x>=0;
 const rev=x=>number(x)?x:typeof x==='string'&&/^(0|[1-9][0-9]*)$/.test(x)&&number(Number(x))?Number(x):null;
 function ok(x){
  need(x&&typeof x==='object'&&!Array.isArray(x),'invalid_response');
- need(!x.isError&&!x.error&&x.success!==false&&x.ok!==false&&
+ for (const field of ['success', 'ok']) {
+  if (present(x, field)) need(x[field] === true, 'incomplete_response');
+ }
+ if (present(x, 'isError')) need(x.isError === false, 'incomplete_response');
+ if (present(x, 'local_metadata_applied')) {
+  need(typeof x.local_metadata_applied === 'boolean', 'invalid_metadata_flag');
+ }
+ need(!x.error&&
   (!present(x,'status')||['succeeded','success','ok','completed'].includes(x.status))&&
   !x.has_more&&!x.truncated&&!x.next_cursor&&(!x.warnings||Array.isArray(x.warnings)&&!x.warnings.length),
   'incomplete_response');

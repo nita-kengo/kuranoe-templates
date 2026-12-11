@@ -26,12 +26,30 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
   need(r?.exit_code===0&&typeof r.output==='string','local file verification failed');
   return r.output.trim();
  };
- const unwrap=r=>{
-  need(r&&!r.isError,'connector failure');
-  const x=r.structuredContent?.structuredContent??r.structuredContent??
-    (r.content?.[0]?.text?JSON.parse(r.content[0].text):r);
-  need(x&&!x.isError&&x.success!==false&&(!x.status||x.status==='succeeded'),'operation failed');
-  return x;
+ // Validate each provider envelope before using its payload. Optional flags
+ // may be absent. A changed type cannot establish success.
+ const validateResponse = response => {
+  need(response && typeof response === 'object' && !Array.isArray(response), 'operation failed');
+  for (const field of ['success', 'ok']) {
+   if (Object.hasOwn(response, field)) need(response[field] === true, 'operation failed');
+  }
+  if (Object.hasOwn(response, 'isError')) need(response.isError === false, 'operation failed');
+  if (Object.hasOwn(response, 'status')) need(response.status === 'succeeded', 'operation failed');
+  if (Object.hasOwn(response, 'local_metadata_applied')) {
+   need(typeof response.local_metadata_applied === 'boolean', 'invalid metadata flag');
+  }
+  need(!response.error, 'operation failed');
+  return response;
+ };
+ const unwrap = response => {
+  let payload = validateResponse(response);
+  if (payload.structuredContent != null) {
+   payload = validateResponse(payload.structuredContent);
+   if (payload.structuredContent != null) payload = validateResponse(payload.structuredContent);
+  } else if (payload.content?.[0]?.text) {
+   payload = validateResponse(JSON.parse(payload.content[0].text));
+  }
+  return payload;
  };
  const metadata=(x,id)=>{
   const version=x.current_version_number;
@@ -51,7 +69,7 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
    const {pins={},ownerId}=input;
    const targets=new Map([[pins.idx,'index'],[pins.org,'tree'],[ownerId,'own_ledger']]);
    const d={code:'unknown',last_ok:'unknown',failed:'unknown',write:'not_requested',
-    write_phase:'none',repeat:'unknown',actions:[],tool_release:'2.3.0',hypothesis:'unknown',
+    write_phase:'none',repeat:'unknown',actions:[],tool_release:'2.3.1',hypothesis:'unknown',
     open_questions:['origin','recovery'],evidence:{}};
    const trace={
     ok(stage){d.last_ok=stage;d.failed='unknown';d.code='unknown'},
@@ -288,8 +306,11 @@ print("checked")`)+" <<'METADATA'\n"+JSON.stringify([p,id,version])+"\nMETADATA"
    need(path(req.file)&&req.library_file_id&&Number.isSafeInteger(req.expected_current_version)&&
     req.expected_current_version>=0,'invalid conditional write');
    const result=unwrap(await replaceVersioned(req));
-   const body=result.results?result.results.length===1?result.results[0]:null:result;
-   need(body&&(!body.status||body.status==='succeeded')&&!body.isError&&body.success!==false,'invalid write response');
+   let body = result;
+   if (Object.hasOwn(result, 'results')) {
+    need(Array.isArray(result.results) && result.results.length === 1, 'invalid write response');
+    body = validateResponse(result.results[0]);
+   }
    need(metadata(body,req.library_file_id)===req.expected_current_version+1,'unconfirmed version');
    return {structuredContent:body};
   }};
