@@ -52,7 +52,7 @@ const result = await save.runWhenFree({who, url, pins, ownerId, request, pending
 
 通常の取得と版指定保存はできるが、名前検索がない、取得結果に status や local_metadata_applied がなく接続できない、接続関数の名前が違う場合は、同じ版の `ledger-bridge.cjs` を使う。内容を読んだだけでは受領にならない。本人の処理指示を受けた担当が、自部署分を保存する。旧通知の再実行・代理受領はしない。
 
-1. 通常更新の一式に ledger-bridge.cjs を加える。署名済みURLを手で取得せず、固定IDから最新版を取得できる実行側で起動する。Node.js の単独プロセスに外部保存の権限はない。確認済みの ledger-host.cjs、ledger-writer.cjs、ledger-bridge.cjs の各 CommonJS エクスポートを順に connect、writer、bridge とする。
+1. 通常更新の一式に同じ版の ledger-bridge.cjs、ledger-alert.py、ledger-alert-host.cjs を加える。署名済みURLを手で取得せず、固定IDから最新版を取得できる実行側で起動する。Node.js の単独プロセスに外部保存の権限はない。確認済みの ledger-host.cjs、ledger-writer.cjs、ledger-bridge.cjs の各 CommonJS エクスポートを順に connect、writer、bridge とする。
 2. 公式の固定ID取得・条件付き保存と exec_command が使えるホストでは、下の例を使用。transferHelper は実行環境で提供される library_file_transfer.py の絶対パス。監査ログは新規の非公開作業先に置く。
 
 ```js
@@ -79,9 +79,12 @@ const save = bridge({connect, writer, codeDir, auditPath, exec, readLatest, repl
 Node.js や索引から独立した非公開の障害通知を使う。本文・会話URL・作業フォルダ・照合値・認証情報・操作命令を含めない。送信担当が自部署の異常を知らせる場合に限る。公開先、旧受信文書、他部署の台帳へ書かない。Python 3 と同じ版の thread-inbox.mjs が必要。
 
 ```sh
+# 診断が取れない場合の旧形式。下記の prepare とは併用しない。
 python3 -I tools/ledger-alert.py make "$owner" runtime check "$privateDir"
 python3 -I tools/ledger-alert.py review "$downloadedFile"
 ```
+
+通常は末尾の「診断票第2版」に従い、次の prepare で原本を一度だけ作る。既存の保存と再読の順序を変えない。
 
 1. 理由は runtime（実行環境）、busy（待機上限）、version（版・照合）、unavailable（取得不能）、unconfirmed（保存結果不明）。段階は check、reserve、ledger、finish、tree の一つ。取得対象が判明しているときは fetch_index、fetch_tree、fetch_ledger、転送時は transfer、保存後の再読時は readback を使う。make は担当名・理由・段階・発生分（日本時間）だけから通知ファイルを作る。再開時は元の --at YYYY-MM-DDTHH:MM+09:00 を使う。同じ事象について繰り返し作らない。
 2. make だけでは未送信。表示された Kuranoe-Ledger-Alert- で始まるファイル名を非公開の共有作業先で照合し、同名未登録時のみ本人の非公開保存先に新規保存する。保存応答が不明なら同じ名前で検索し、複製しない。保存後に再取得して review で内容一致を確認し、本人に障害通知として知らせる。
@@ -316,10 +319,20 @@ node tools/ledger-delta.mjs index.json "$owner" "$url" "$previous" "$file_id" "$
 - 検証用 dev048-ledger-compat に候補を置き、信頼済みの ledger-release.cjs の promote({git,base,head,readSettings,verifyOnly}) を実行側から使う。git は GitHub の操作名と引数を受けて構造化結果を返す接続関数。base は作業開始時の main、head は候補の完全なコミットID。readSettings は非公開控えを再取得して各全文のハッシュを照合し、保存順の snapshot と最新タスク一覧 live を返す。取得不能、設定の相違、対象外の差分、未処理の次回更新、実行待ち、失敗、検査版のずれ、競合時は反映しない。起動条件が再取得できない場合は送信時の控えと実際の起動履歴を別途照合する。
 - verifyOnly を true にすると照合だけを行う。反映時は false とし、同じ版の合格結果を再確認し、対象版を指定して main を進め再読する。結果不明なら再実行せず現在の版を確認する。通常の受信時にはこの検査を繰り返さない。CI の検査には本番の資格情報も AI も不要。
 
-### DEV-048 診断票第2版（診断部品 2.0.0、段階導入）
+### DEV-048 診断票第2版（診断部品 2.0.1、本番）
 
 受信を先に更新する。同一版の ledger-alert.py と thread-inbox.mjs を用い、review に --summary を追加すると検証済みの第2版だけ定型要約を返す。旧票を変換しない。同名の別IDは各原本の再照合まで未確認。不正な原本は隔離し、有効な原本の点検を続ける。wake の合図は従来と同じ。
 
-発行側は隔離検証時に限り、通常の bridge の引数に diagnostics:true を加え、同じ codeDir に上記2ファイルも置く。例外または busy / reconcile の diagnostic だけを JSON で標準入力から従来の make に --diagnostic を付けて渡す。発生時刻は --at に指定。例外全文や取得票を渡さない。diagnostic_fallback が true なら診断を保存できなかったと伝える。生成する原本は最大1件。保存の不明時に再登録しない。発行を戻すときは両オプションを外し、読取は新旧対応を維持する。
+発行側は通常の bridge で診断が有効になる。同じ codeDir に上記2ファイルを置く。例外または busy / reconcile の diagnostic だけを JSON で標準入力から従来の make に --diagnostic を付けて渡す。発生時刻は --at に指定。例外全文や取得票を渡さない。diagnostic_fallback が true なら診断を保存できなかったと伝える。生成する原本は最大1件。保存の不明時に再登録しない。発行を戻すときは diagnostics:false を明示して --diagnostic を外し、読取は新旧対応を維持する。
 
 別接続で取得した場合、検査時の欠落から転送直後や複製の有無を推定しない。転送直後は公式補助の適用完了時だけ測る。補助が使えず属性が欠落したときは保存前に止める。属性を手で補わない。検査用コピーの属性は保存元の証明には使わない。復旧には担当自身の正式な保存・再読・確定と月別履歴照合が必要。
+
+通常は同じ版の ledger-alert-host.cjs を notify とし、障害連絡の make の代わりに次を一度だけ使用する。発生分 at は日本時間。元の操作が失敗した場合だけ、担当が reason と step を観測結果から選ぶ。diagnostic はその操作で得た診断欄だけを渡す。
+
+```js
+const report = await notify.prepare({tools, codeDir, directory:privateDir, owner, reason, step, at, diagnostic})
+```
+
+report.local は作成した原本名。sent は false。ここから障害連絡の既存手順で同名照合・保存・再読・合図を行う。診断欄を取得できない時や上限超過時は diagnostic_fallback が true となり、旧形式が1件できる。例外時は作成結果を確認し、別形式で再試行しない。
+
+公式転送補助が見つからない場合は、実行環境に提供されたファイル転送機能の配布元で library_file_transfer.py と同じ版の依存ファイルを確認する。作業環境への公式配布がある場合は同じ非公開ディレクトリにそろえ、その実在する絶対パスを transferHelper に渡す。別の正式な取得接続を使えるときは、上記 readLatest で毎回新しい取得原本を渡す。どちらもない場合は未取得とし、属性欠落を推定しない。属性の手動設定、別部署での受領、失敗した操作の自動再実行は行わない。

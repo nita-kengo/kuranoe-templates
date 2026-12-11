@@ -1,6 +1,6 @@
 // Host integration only. No IDs, names, locations or methods from envelopes.
 // Trusted callbacks use the same storage contract as native versioned I/O.
-module.exports=function bridge({diagnostics=false,trace,tools,connect,writer,codeDir,auditPath,transferHelper,
+module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,codeDir,auditPath,transferHelper,
  exec=tools?.exec_command,readLatest,replaceVersioned=tools?.mcp__codex_apps__library_replace_library_file}){
  const need=(v,m)=>{if(!v)throw Error(m)};
  const path=p=>typeof p==='string'&&p.startsWith('/')&&!/[\x00-\x1f]/.test(p);
@@ -32,12 +32,12 @@ module.exports=function bridge({diagnostics=false,trace,tools,connect,writer,cod
  };
  // A separate trace per invocation. No shared mutable state between jobs.
  if(diagnostics){
-  const raw={tools,connect,writer,codeDir,auditPath,transferHelper,exec,readLatest,replaceVersioned};
+  const raw={diagnostics:false,tools,connect,writer,codeDir,auditPath,transferHelper,exec,readLatest,replaceVersioned};
   const run=method=>async input=>{
    const {pins={},ownerId}=input;
    const targets=new Map([[pins.idx,'index'],[pins.org,'tree'],[ownerId,'own_ledger']]);
    const d={code:'unknown',last_ok:'unknown',failed:'unknown',write:'not_requested',
-    write_phase:'none',repeat:'unknown',actions:[],tool_release:'2.0.0',hypothesis:'unknown',
+    write_phase:'none',repeat:'unknown',actions:[],tool_release:'2.0.1',hypothesis:'unknown',
     open_questions:['origin','recovery'],evidence:{}};
    const trace={
     ok(stage){d.last_ok=stage;d.failed='unknown';d.code='unknown'},
@@ -53,7 +53,13 @@ module.exports=function bridge({diagnostics=false,trace,tools,connect,writer,cod
       JSON.stringify([p,id,v])+"\nPROOF";
      let result;
      try{result=JSON.parse(await shell(cmd))}
-     catch{result={id:'unknown',version:'unknown'}}
+     catch{
+      // Older bundles can lack the optional reporter. The original mandatory
+      // fd-based identity check below still runs and fails closed.
+      if(k&&d.evidence[k])d.evidence[k][point]={id:'unknown',version:'unknown'};
+      if(point==='check')this.next('attributes');
+      return;
+     }
      if(k&&d.evidence[k])d.evidence[k][point]=result;
      if(point==='check'){
       for(const key of ['id','version']){
@@ -87,6 +93,7 @@ module.exports=function bridge({diagnostics=false,trace,tools,connect,writer,cod
     }
    };
    try{
+    if(!readLatest&&!path(transferHelper))trace.next('transfer','transfer_failed');
     const host=bridge({...raw,trace});
     const result=await (method==='save'?host(input):host[method](input));
     if(result.status==='busy'||result.status==='reconcile'){

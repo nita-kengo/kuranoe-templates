@@ -70,3 +70,26 @@ module.exports.atBoundary=async function atBoundary({tools,previous,inspectInbox
  return {alerts:alerts.status==='fulfilled'?alerts.value:{status:'unconfirmed',count:null},
   inbox:inbox.status==='fulfilled'?inbox.value:{status:'unconfirmed',pending:null}};
 };
+
+// Local creation only. Caller supplies trusted parameters and the bridge's
+// diagnostic field, never the exception, envelope or transfer descriptor.
+module.exports.prepare=async function prepare({tools,codeDir,directory,owner,reason,step,at,diagnostic}){
+ const quote=s=>{
+  if(typeof s!=='string'||!s||/[\x00-\x1f]/.test(s))throw Error('invalid incident argument');
+  return "'"+s.replace(/'/g,"'\\''")+"'";
+ };
+ if(!codeDir?.startsWith('/')||!directory?.startsWith('/'))throw Error('private paths required');
+ const args=['python3','-I',codeDir+'/ledger-alert.py','make',owner,reason,step,directory,'--at',at,'--diagnostic'];
+ let input='null';
+ try{
+  const raw=JSON.stringify(diagnostic);
+  if(raw&&raw.length<=2048&&!/[\r\n]/.test(raw))input=raw;
+ }catch{}
+ const cmd=args.map(quote).join(' ')+" <<'DETAIL'\n"+input+"\nDETAIL";
+ const r=await tools.exec_command({cmd,max_output_tokens:256});
+ if(r?.exit_code!==0)throw Error('local incident creation unconfirmed');
+ const result=JSON.parse(r.output);
+ if(result.sent!==false||result.at!==at||typeof result.diagnostic_fallback!=='boolean'||
+    !/^Kuranoe-Ledger-Alert-[a-f0-9]{24}\.json$/.test(result.local))throw Error('invalid local receipt');
+ return result;
+};

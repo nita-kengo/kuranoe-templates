@@ -422,3 +422,42 @@ test('診断付き更新でも正常時は記録を返さない',async t=>{
  assert.equal(result.status,'verified');
  assert(!('diagnostic' in result));
 });
+
+test('本番の標準接続から第2版の原本を一度だけ作成し、旧形式にも切り戻せる',async t=>{
+ const {default:notify}=await import('./ledger-alert-host.cjs');
+ const a=portable(t,{damage:'missing'});
+ let diagnostic;
+ await assert.rejects(a.start(),e=>{diagnostic=e.diagnostic;return diagnostic?.code==='xattr_missing'});
+ assert.equal(diagnostic.tool_release,'2.0.1');
+ const params={tools:a.api,codeDir:import.meta.dirname,directory:a.file('.'),owner:who,reason:'unavailable',
+  step:'transfer',at:'2026-12-11T10:00+09:00',diagnostic};
+ const r=await notify.prepare(params);
+ assert.equal(r.diagnostic_fallback,false);
+ assert.equal(r.sent,false);
+ assert.deepEqual(JSON.parse(readFileSync(a.file(r.local))).diagnostic,diagnostic);
+ await assert.rejects(notify.prepare(params));
+ const old=bridge({...a.options,diagnostics:false});
+ await assert.rejects(old.runWhenFree(a.input),e=>!e.diagnostic);
+ const fallback=await notify.prepare({...params,diagnostic:undefined,at:'2026-12-11T10:01+09:00'});
+ assert.equal(fallback.diagnostic_fallback,true);
+ assert.equal(JSON.parse(readFileSync(a.file(fallback.local))).schema,1);
+ assert.deepEqual(a.writes,[]);
+});
+test('診断補助のない旧接続でも必須の実ファイル照合を維持する',async t=>{
+ for(const damage of ['missing',undefined]){
+  const a=portable(t,{damage});
+  const exec=arg=>arg.cmd.includes('ledger-alert.py')?Promise.resolve({exit_code:1}):a.options.exec(arg);
+  const host=bridge({...a.options,exec});
+  if(damage){
+   await assert.rejects(host.runWhenFree(a.input),e=>e.diagnostic?.write==='not_requested');
+   assert.deepEqual(a.writes,[]);
+  }else assert.equal((await host.runWhenFree(a.input)).status,'verified');
+ }
+});
+test('公式転送補助がなく取得に入れない場合も保存要求なしと記録',async t=>{
+ const a=portable(t);
+ const host=bridge({...a.options,readLatest:undefined});
+ await assert.rejects(host.runWhenFree(a.input),e=>e.diagnostic?.code==='transfer_failed'&&
+   e.diagnostic?.write==='not_requested'&&!Object.keys(e.diagnostic.evidence).length);
+ assert.deepEqual(a.writes,[]);
+});
