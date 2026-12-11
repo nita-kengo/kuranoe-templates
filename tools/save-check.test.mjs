@@ -273,7 +273,8 @@ test('識別情報不足・別ID・版不一致・取得失敗・同版で内容
  }
  const b=portable(t,{alter:true});
  await assert.rejects(b.start());assert.deepEqual(b.writes,[]);
- assert.throws(()=>bridge({...b.options,replaceVersioned:undefined}));
+ await assert.rejects(bridge({...b.options,replaceVersioned:undefined}).runWhenFree(b.input),/missing replaceVersioned/);
+ assert.deepEqual(b.writes,[]);
 });
 test('保存応答が不明なら再試行しない',async t=>{
  const a=portable(t,{lose:true});
@@ -428,7 +429,7 @@ test('本番の標準接続から第2版の原本を一度だけ作成し、旧�
  const a=portable(t,{damage:'missing'});
  let diagnostic;
  await assert.rejects(a.start(),e=>{diagnostic=e.diagnostic;return diagnostic?.code==='xattr_missing'});
- assert.equal(diagnostic.tool_release,'2.1.0');
+ assert.equal(diagnostic.tool_release,'2.2.0');
  const params={tools:a.api,codeDir:import.meta.dirname,directory:a.file('.'),owner:who,reason:'unavailable',
   step:'transfer',at:'2026-12-11T10:00+09:00',diagnostic};
  const r=await notify.prepare(params);
@@ -549,10 +550,15 @@ test('属性を保持できる作業先がない場合は取得も保存も開�
  assert.equal(a.stats.reads,0);assert.deepEqual(a.writes,[]);
 });
 
-test('自動解決した公式配布経路で模擬18便を一括受領し、再読と重複拒否を確認',async t=>{
- const a=provider(t,'cloud'),host=a.host();
+for(const count of [18,19])test((count===18?'標準':'別名の取得・版指定保存')+'接続で模擬'+count+'便を一括受領し、再読と重複拒否を確認',async t=>{
+ const a=provider(t,'cloud');
+ const {exec_command:exec,mcp__codex_apps__library_prepare_materialize:prepareTransfer,
+  mcp__codex_apps__library_replace_library_file:replaceVersioned,skills__list,skills__installations,skills__read}=a.tools;
+ const host=count===18?a.host():bridge({exec,replaceVersioned,
+  prepareTransfer:async req=>(await prepareTransfer(req)).structuredContent.result.transfers[0],
+  tools:{skills__list,skills__installations,skills__read},connect,writer:save,codeDir:import.meta.dirname,auditPath:a.file('alt.log')});
  const sender=bind(who,a.file(filename(who))),items=[];
- for(let number=1;number<=18;number++){
+ for(let number=1;number<=count;number++){
   const key=sender.send({caseId:'DEV-450',number,to:[to],subject:'案内',body:String(number)});
   sender.deliver(key,to,a.file(filename(to)));
   items.push({key,digest:sender.read(key).digest,summary:'確認'+number});
@@ -562,13 +568,99 @@ test('自動解決した公式配布経路で模擬18便を一括受領し、再
  const ready=audit(ix,join(a.file(idx),'..'));
  writeFileSync(a.file(idx),JSON.stringify(ready));
  Object.assign(a.input,{who:to,ownerId:to,url:ready.departments.find(d=>d.name===to).url,request:{action:'receiveMany',data:{items}}});
- assert.equal((await host.checkAccess(a.input)).pending,18);
+ assert.equal((await host.checkAccess(a.input)).pending,count);
  assert.deepEqual(a.writes,[]);
  const result=await host.runWhenFree(a.input);
  assert.equal(result.status,'verified');
  const end=JSON.parse(readFileSync(result.done.path));
- assert.equal(end.pending,0);assert.equal(end.received,18);
+ assert.equal(end.pending,0);assert.equal(end.received,count);
  assert.deepEqual(end.lastOperation.key,items.map(m=>m.key));
  assert.equal((await host.checkAccess(a.input)).pending,0);
  await assert.rejects(host.runWhenFree(a.input));assert.deepEqual(a.writes,['index',to,'index']);
+});
+
+test('保存部品なしで本物の読取検査を行い、全ての書込入口を停止',async t=>{
+ for(const diagnostics of [true,false]){
+  const a=portable(t);
+  const opts={...a.options,diagnostics,writer:undefined,replaceVersioned:undefined};
+  const caps=bridge.capabilities(opts);
+  assert.deepEqual(caps,{exec:true,connect:true,writer:false,replaceVersioned:false,readLatest:true,prepareTransfer:false});
+  const h=bridge(opts),out=await h.checkAccess(a.input);
+  assert.equal(out.status,'checked_read_only');
+  assert.deepEqual(out.missing,['writer','replaceVersioned']);
+  for(const f of [h,h.runWhenFree,h.syncDirectory])await assert.rejects(f(a.input),/read only/);
+  assert.deepEqual(a.writes,[]);
+ }
+});
+test('標準機能の不足を分け、代替の正式な取得接続を同じ転送補助へ渡す',async t=>{
+ const a=provider(t),{exec_command:exec,mcp__codex_apps__library_prepare_materialize:prepareTransfer,
+  skills__list,skills__installations}=a.tools;
+ const args={exec,prepareTransfer,connect,tools:{skills__list,skills__installations},codeDir:import.meta.dirname,auditPath:a.file('check.log')};
+ assert.throws(()=>bridge({...args,exec:undefined}),/missing exec/);
+ assert.throws(()=>bridge({...args,connect:undefined}),/missing connect/);
+ const out=await bridge(args).checkAccess(a.input);
+ assert.equal(out.status,'checked_read_only');
+ assert.equal(a.stats.reads,3);
+ assert.deepEqual(a.writes,[]);
+});
+test('保存なしで属性欠落を正しく検出し、ダミーの書込関数を要求しない',async t=>{
+ const a=portable(t,{damage:'missing'});
+ const h=bridge({...a.options,replaceVersioned:undefined});
+ await assert.rejects(h.checkAccess(a.input),err=>err.diagnostic?.write==='not_requested'&&
+  err.diagnostic?.code==='xattr_missing'&&err.diagnostic.evidence.index.check.version==='missing');
+ assert.deepEqual(a.writes,[]);
+});
+function localAccess(input){
+ return JSON.parse(execFileSync(process.execPath,['--experimental-sqlite','--disable-warning=ExperimentalWarning',
+  join(import.meta.dirname,'inbox-check.mjs'),'local-access'],{input:JSON.stringify(input),stdio:'pipe'}));
+}
+async function localExample(t,damage){
+ const a=portable(t,{damage});
+ const {who,url,ownerId,pins}=a.input;
+ const receipts=await Promise.all([pins.idx,pins.org,ownerId].map(a.options.readLatest));
+ const latest=(await a.api.mcp__codex_apps__library_search()).structuredContent;
+ return {a,input:{who,url,ownerId,pins,receipts,latest}};
+}
+test('実行接続なしで3原本を検査し、両属性欠落でも内容のみと明記して書込不可',async t=>{
+ for(const damage of ['missing',undefined]){
+  const {a,input}=await localExample(t,damage);
+  const r=localAccess(input);
+  assert.equal(r.status,damage?'content_only':'checked_read_only');
+  assert.equal(r.writeAvailable,false);assert.equal(r.pending,0);
+  assert.deepEqual(Object.keys(r.evidence),['index','tree','own_ledger']);
+  for(const p of Object.values(r.evidence))assert.equal(p.id,damage?'missing':'match');
+  assert(!JSON.stringify(r).includes(a.file('.')));
+  assert.deepEqual(a.writes,[]);
+ }
+});
+test('独立検査でも別ID・版差・取得失敗・原本改変・最新情報欠落を拒否',async t=>{
+ for(const damage of ['version','identity','failed']){
+  const {input}=await localExample(t,damage);
+  assert.throws(()=>localAccess(input));
+ }
+ const {a,input}=await localExample(t,'missing');
+ for(const change of [
+  x=>x.receipts[0].library_file_id='wrong',
+  x=>x.receipts[1].current_version_number++,
+  x=>x.receipts[0].size_bytes=0,
+  x=>x.receipts[0].xattrs=[{name:'user.library-file-id',value:'wrong'}],
+  x=>x.latest.results.splice(0,1),
+  x=>x.latest.results.push(x.latest.results[0]),
+  x=>x.who=to
+ ]){
+  const copy=structuredClone(input);change(copy);assert.throws(()=>localAccess(copy));
+ }
+ writeFileSync(input.receipts[2].workspace_path,'other bytes');
+ assert.throws(()=>localAccess(input));
+ assert.deepEqual(a.writes,[]);
+});
+
+test('別名の取得接続で失敗票や曖昧な受取票を適用しない',async t=>{
+ const a=provider(t);
+ for(const form of [x=>({...x,status:'failed'}),x=>({results:[x,x]}),x=>({transfers:[x],results:[x]})]){
+  const host=bridge({tools:a.tools,connect,writer:save,codeDir:import.meta.dirname,auditPath:a.file('alt.log'),
+   prepareTransfer:async req=>form((await a.tools.mcp__codex_apps__library_prepare_materialize(req)).structuredContent.result.transfers[0])});
+  await assert.rejects(host.checkAccess(a.input),/operation failed|ambiguous download/);
+ }
+ assert.deepEqual(a.writes,[]);
 });

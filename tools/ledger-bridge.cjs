@@ -1,11 +1,25 @@
 // Host integration only. No IDs, names, locations or methods from envelopes.
 // Trusted callbacks use the same storage contract as native versioned I/O.
 module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,codeDir,auditPath,transferHelper,
- exec=tools?.exec_command,readLatest,replaceVersioned=tools?.mcp__codex_apps__library_replace_library_file}){
+ exec=tools?.exec_command,readLatest,prepareTransfer=tools?.mcp__codex_apps__library_prepare_materialize,replaceVersioned=tools?.mcp__codex_apps__library_replace_library_file}){
  const need=(v,m)=>{if(!v)throw Error(m)};
  const path=p=>typeof p==='string'&&p.startsWith('/')&&!/[\x00-\x1f]/.test(p);
  const quote=s=>"'"+s.replace(/'/g,"'\\''")+"'";
- need([exec,connect,writer,replaceVersioned].every(x=>typeof x==='function'),'missing host or versioned write');
+ const caps=module.exports.capabilities({exec,connect,writer,readLatest,prepareTransfer,replaceVersioned});
+ need(caps.exec,'missing exec (use inbox-check.mjs local-access)');
+ need(caps.connect,'missing connect');
+ // A missing writer must never be replaced with a pretend success callback.
+ // Keep the read path genuine and reject every mutating entry before I/O.
+ const missing=['writer','replaceVersioned'].filter(k=>!caps[k]);
+ const restrict=host=>{
+  if(!missing.length)return host;
+  const blocked=async()=>{throw Error('read only: missing '+missing.join(','))};
+  return Object.assign(blocked,{runWhenFree:blocked,syncDirectory:blocked,
+   checkAccess:async input=>{
+    const result=await host.checkAccess(input);
+    return {...result,status:'checked_read_only',missing:[...missing]};
+   }});
+ };
  need(path(codeDir)&&path(auditPath),'private host paths');
  const shell=async cmd=>{
   const r=await exec({cmd,max_output_tokens:2048});
@@ -32,12 +46,12 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
  };
  // A separate trace per invocation. No shared mutable state between jobs.
  if(diagnostics){
-  const raw={diagnostics:false,tools,connect,writer,codeDir,auditPath,transferHelper,exec,readLatest,replaceVersioned};
+  const raw={diagnostics:false,tools,connect,writer,codeDir,auditPath,transferHelper,exec,readLatest,prepareTransfer,replaceVersioned};
   const run=method=>async input=>{
    const {pins={},ownerId}=input;
    const targets=new Map([[pins.idx,'index'],[pins.org,'tree'],[ownerId,'own_ledger']]);
    const d={code:'unknown',last_ok:'unknown',failed:'unknown',write:'not_requested',
-    write_phase:'none',repeat:'unknown',actions:[],tool_release:'2.1.0',hypothesis:'unknown',
+    write_phase:'none',repeat:'unknown',actions:[],tool_release:'2.2.0',hypothesis:'unknown',
     open_questions:['origin','recovery'],evidence:{}};
    const trace={
     ok(stage){d.last_ok=stage;d.failed='unknown';d.code='unknown'},
@@ -181,7 +195,7 @@ else: sys.exit(1)`)+" "+quote(auditPath));
  };
  const custom=readLatest!==undefined;
  if(readLatest===undefined){
-  need(typeof tools?.mcp__codex_apps__library_prepare_materialize==='function','missing transfer helper');
+  need(typeof prepareTransfer==='function','missing prepareTransfer or readLatest');
   let setup;
   readLatest=async id=>{
    trace?.next('transfer','transfer_failed');
@@ -194,11 +208,15 @@ else: sys.exit(1)`)+" "+quote(auditPath));
    const base=await shell('mktemp -d '+quote(root+'/read-XXXXXXXX'));
    need(path(base)&&base.startsWith(root+'/'),'private read directory');
    trace?.next('fetch','transfer_failed');
-   const q=unwrap(await tools.mcp__codex_apps__library_prepare_materialize({
+   const q=unwrap(await prepareTransfer({
     items:[{library_file_id:id}],destination:{directory:base}}));
-   const transfers=q.result?.transfers??q.transfers;
-   need(transfers?.length===1,'ambiguous download');
-   const t=transfers[0];
+   // Accept a native single transfer too. Never infer a missing identity
+   // from the request or pick the first of several possible receipts.
+   const body=q.result===undefined?q:unwrap(q.result);
+   const formats=[body.transfers,body.results,body.library_file_id===undefined?undefined:[body]]
+    .filter(x=>x!==undefined);
+   need(formats.length===1&&Array.isArray(formats[0])&&formats[0].length===1,'ambiguous download');
+   const t=unwrap(formats[0][0]);
    metadata(t,id);
    // Resolve the mode for every transfer, including post-write readback.
    // Only the official helper handles the opaque transfer descriptor.
@@ -275,5 +293,14 @@ print("checked")`)+" <<'METADATA'\n"+JSON.stringify([p,id,version])+"\nMETADATA"
    need(metadata(body,req.library_file_id)===req.expected_current_version+1,'unconfirmed version');
    return {structuredContent:body};
   }};
- return connect(adapter,readFile,writer,codeDir,auditPath);
+ return restrict(connect(adapter,readFile,writer,codeDir,auditPath));
+};
+
+// Presence only. Do not call a connector or return private configuration.
+module.exports.capabilities=function capabilities({tools,exec=tools?.exec_command,connect,
+ writer,readLatest,prepareTransfer=tools?.mcp__codex_apps__library_prepare_materialize,
+ replaceVersioned=tools?.mcp__codex_apps__library_replace_library_file}={}){
+ const fn=x=>typeof x==='function';
+ return {exec:fn(exec),connect:fn(connect),readLatest:fn(readLatest),
+  prepareTransfer:fn(prepareTransfer),writer:fn(writer),replaceVersioned:fn(replaceVersioned)};
 };

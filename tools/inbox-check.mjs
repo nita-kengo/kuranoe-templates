@@ -1,6 +1,7 @@
 // Private, read-only inbox check. The caller resolves the operator independently.
 // Never trust old metadata as the live observation. No receipt authorizes a write.
-import {readFileSync,writeFileSync,existsSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {readFileSync,writeFileSync,existsSync,lstatSync,realpathSync} from 'node:fs';
 import {join,resolve,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
@@ -121,6 +122,52 @@ export async function checkOriginals({who,url,ownerId,pins,base,tree,ledger}){
  return {status:'checked',owner:who,pending:report.pending,versions:[base.version,tree.version,ledger.version]};
 }
 
+// Standalone diagnostic for hosts that can materialize files and run Node
+// but cannot inject exec_command. Never construct a writer or a save receipt.
+// The caller supplies the native receipts and a fresh, independent latest list.
+export async function inspectLocal({who,url,ownerId,pins,receipts,latest}){
+ need(typeof who==='string'&&who&&Array.isArray(receipts)&&receipts.length===3,'three originals');
+ const fixed=[pins.idx,pins.org,ownerId],keys=['index','tree','own_ledger'];
+ need(new Set(fixed).size===3&&fixed.every(x=>typeof x==='string'&&x),'fixed file IDs');
+ const originals=[],evidence={};
+ let partial=false;
+ for(const [i,id] of fixed.entries()){
+  const hits=receipts.filter(x=>x?.library_file_id===id);
+  need(hits.length===1,'ambiguous receipt');
+  const r=hits[0],path=r.workspace_path,version=r.current_version_number;
+  need(!r.isError&&r.success!==false&&(r.status===undefined||r.status==='succeeded')&&
+    typeof path==='string'&&path.startsWith('/')&&resolve(path)===path&&
+    Number.isSafeInteger(version)&&version>=0,'invalid transfer');
+  const f=lstatSync(path);
+  need(f.isFile()&&f.nlink===1&&realpathSync(path)===path&&
+    (r.file_name===undefined||basename(path)===r.file_name)&&
+    (r.size_bytes===undefined||r.size_bytes===f.size),'invalid local original');
+  const expected=[names.idx,names.org,'Kuranoe-Work-'+sha(who).slice(0,16)+'.sqlite'][i];
+  need(basename(path)===expected,'wrong original');
+  const attrs=new Set();
+  for(const attr of r.xattrs??[]){
+   need(!attrs.has(attr.name),'duplicate attribute');attrs.add(attr.name);
+   if(attr.name==='user.library-file-id')need(attr.value===id,'conflicting ID');
+   if(attr.name==='user.library-file-version')need(String(attr.value)===String(version),'conflicting version');
+  }
+  const pair=JSON.parse(execFileSync('python3',['-I',join(import.meta.dirname,'ledger-alert.py'),'probe'],
+   {input:JSON.stringify([path,id,version]),encoding:'utf8',stdio:['pipe','pipe','pipe']}));
+  for(const label of ['id','version']){
+   need(['match','missing','unsupported'].includes(pair[label]),'attribute conflict or error');
+   if(pair[label]!=='match')partial=true;
+  }
+  if(r.local_metadata_applied===false)partial=true;
+  evidence[keys[i]]=pair;
+  const sum=sha(readFileSync(path));
+  need(r.sha256===undefined||r.sha256===sum,'digest mismatch');
+  originals.push({id,version,path,sha256:sum});
+ }
+ const [base,tree,ledger]=originals;
+ need(refresh({base,tree,ledger},latest).length===0,'version changed');
+ const result=await checkOriginals({who,url,ownerId,pins,base,tree,ledger});
+ return {...result,status:partial?'content_only':'checked_read_only',writeAvailable:false,evidence};
+}
+
 // Reuse unchanged bytes only if the earlier stamp still matches them. The
 // changed files must have actual acquisition receipts matching the latest batch.
 export async function reload(dir,owner,url,stamp,latest,fetched,next=false){
@@ -137,7 +184,11 @@ export async function reload(dir,owner,url,stamp,latest,fetched,next=false){
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  try{
-  if(process.argv.length===3&&process.argv[2]==='access'){
+  if(process.argv.length===3&&process.argv[2]==='local-access'){
+   const {checkRuntime}=await import('./ledger-runtime.mjs');
+   need((await checkRuntime()).ok,'runtime');
+   console.log(JSON.stringify(await inspectLocal(get(0))));
+  }else if(process.argv.length===3&&process.argv[2]==='access'){
    console.log(JSON.stringify(await checkOriginals(get(0))));
   }else{
    const args=process.argv.slice(2),next=args.at(-1)==='--next';
