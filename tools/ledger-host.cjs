@@ -29,7 +29,7 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
  };
  const latest=async s=>{
   const required=[s.reservation||s.base,s.tree,s.remote];
-  if(s.intent.action==='syncDirectory')required.push(...s.proofs);
+  if(s.intent.action==='syncDirectory'||s.phase==='confirmReservation')required.push(...s.proofs);
   else if(s.handover&&['tree','reserve'].includes(s.phase))required.push(s.handover.evidence);
   if(s.phase==='reserve'&&s.repair)required.push(s.repair.actual);
   if(s.phase==='ledger'&&s.slot>0)required.push(s.versions[s.who]);
@@ -137,6 +137,44 @@ finally:
    return {status:'verified',attempt,operation:staged.id,done,versions:plan.versions,root:plan.root};
   }
   return {status:'busy',attempt:6};
+ };
+ // Bind recovery to one observed reservation and one durable set of file hashes.
+ // Reading an unstable snapshot never authorizes a later write.
+ const inspectWatch=async input=>{
+  const {who,url,ownerId,pins}=input;
+  const base=await read(pins.idx),tree=await read(pins.org);
+  const s={who,url,ownerId,pins,base,tree};
+  const assess=async()=>JSON.parse(await shell(node+quote(codeDir+'/save-check.mjs')+" --watch <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN"));
+  let view=await assess();
+  if(view.status==='evidence'){
+   s.proofs=[];
+   for(let i=0;i<view.required.length;i+=4)
+    s.proofs.push(...await Promise.all(view.required.slice(i,i+4).map(read)));
+   view=await assess();
+  }
+  const latest=await read(pins.idx);
+  if(latest.version!==base.version||latest.sha256!==base.sha256)return {view:{status:'changed'}};
+  return {s,view};
+ };
+ save.observeReservation=async input=>(await inspectWatch(input)).view;
+ save.completeReservation=async input=>{
+  const {view,s}=await inspectWatch(input),e=input.expected;
+  if(!e||view.status!=='observation'||view.key!==e.key||view.progress!==e.progress||
+   view.phase!==e.phase||!['all_saved','directory_saved'].includes(view.phase))return {status:'changed'};
+  const directory=view.phase==='directory_saved';
+  const phase=directory?'confirmDirectory':'confirmReservation';
+  const intent={action:view.action,id:view.operation};
+  const done=await save({...s,phase,intent,expected:e,remote:s.base});
+  return {status:'verified',done,tree:s.tree,operation:view.operation};
+ };
+
+ save.reportIncident=async(input)=>{
+  const {who,url,ownerId,pins,event}=input;
+  const base=await read(pins.idx),tree=await read(pins.org),ledger=await read(ownerId);
+  const s={who,url,ownerId,pins,event,base,tree,ledger};
+  const out=JSON.parse(await shell(node+quote(codeDir+'/save-check.mjs')+" --watch-report <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN"));
+  if(out.status!=='ready')return out;
+  return save.runWhenFree({who,url,ownerId,pins,pending:input.pending,request:out.request});
  };
  // A directory reservation never participates in a mail or DB write.
  // All steps are re-derived from the observed state, including after a crash.

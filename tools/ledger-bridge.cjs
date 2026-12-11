@@ -14,7 +14,7 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
  const restrict=host=>{
   if(!missing.length)return host;
   const blocked=async()=>{throw Error('read only: missing '+missing.join(','))};
-  return Object.assign(blocked,{runWhenFree:blocked,syncDirectory:blocked,
+  return Object.assign(blocked,{runWhenFree:blocked,syncDirectory:blocked,completeReservation:blocked,reportIncident:blocked,observeReservation:input=>host.observeReservation(input),
    checkAccess:async input=>{
     const result=await host.checkAccess(input);
     return {...result,status:'checked_read_only',missing:[...missing]};
@@ -109,7 +109,7 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
      }
     },
     write(phase,state){
-     d.write_phase=({publishDirectory:'tree',confirmDirectory:'finish',cancel:'finish'})[phase]||
+     d.write_phase=({publishDirectory:'tree',confirmDirectory:'finish',confirmReservation:'finish',cancel:'finish'})[phase]||
       (['tree','reserve','ledger','finish'].includes(phase)?phase:'unknown');
      d.write=state;
      if(state==='requested_unknown')this.next(d.write_phase==='tree'?'unknown':d.write_phase,'write_unknown');
@@ -138,7 +138,7 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
     throw error;
    }
   };
-  return Object.assign(run('save'),{checkAccess:run('checkAccess'),runWhenFree:run('runWhenFree'),syncDirectory:run('syncDirectory')});
+  return Object.assign(run('save'),{checkAccess:run('checkAccess'),runWhenFree:run('runWhenFree'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
  }
  // Select private storage before fetching any originals. Only the disposable
  // probe carries a test attribute. Never write identity attributes here.

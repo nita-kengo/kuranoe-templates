@@ -106,6 +106,7 @@ export function receiptProjection(ix,who,oldDir,actual,owner){
 // ledger. Never treat a pasted message, folder, or input URL as authority.
 function checkHandover(s,ix,treeText){
  const h=s.handover,board=s.phase==='tree',owner=board?'取締役会':'開発統括';
+ need(h.change.name!=='取締役会','board change requires both ledgers');
  need(s.who===owner&&!s.sync&&!s.repair&&s.intent.action===(board?'tree':'record')&&
       (board||['reserve','ledger','finish'].includes(s.phase)),'handover role');
  const proposal=handoverPlan(ix,board?treeText:readFileSync(h.old,'utf8'),h.change);
@@ -129,11 +130,14 @@ function verifyLetters(owner,h,proposal){
    return m.original;
   }
   const {key,name,from}=h.change;
-  const declared=letter(key,name,board||name===owner?'取締役会':owner);
+  const boardChange=name==='取締役会';
+ const declared=letter(key,name,boardChange?'開発統括':board||name===owner?'取締役会':owner);
   need(declared.includes(from)&&/^DEV-033\/[1-9]\d*$/.test(h.notice)&&Number(h.notice.split('/')[1])>Number(key.split('/')[1]),
    'handover declaration');
-  const lines=letter(h.notice,'取締役会','開発統括').split('\n').filter(x=>x.startsWith('交代照合　'));
+  const approval=boardChange?letter(h.notice,'開発統括','取締役会'):letter(h.notice,'取締役会','開発統括');
+ const lines=approval.split('\n').filter(x=>x.startsWith('交代照合　'));
   need(lines.length===1&&lines[0]===proposal.notice,'board notice mismatch');
+  return [hash(declared),hash(approval)];
  }finally{cx.close()}
 }
 // Only recognize a published appendix when a byte-exact predecessor and
@@ -191,11 +195,16 @@ export function directoryStep(s,write=false){
  const required=actors.map(name=>row(name).library_file_id);
  if(!s.proofs)return {status:'evidence',required};
  need(s.proofs.length===actors.length,'missing proof');
+ let firstEvidence;
  for(const [i,name] of actors.entries()){
   const d=row(name),r=s.proofs[i];
   live(r,d.library_file_id,d.version,d.file,d.sha256);
   db(r.path,name,d.sha256);
-  if(h)verifyLetters(name,{...h,evidence:r},handoverPlan(ix,old,h.change));
+  if(h){
+   const evidence=verifyLetters(name,{...h,evidence:r},handoverPlan(ix,old,h.change));
+   if(firstEvidence)assert.deepEqual(evidence,firstEvidence,'dispatch and inbox differ');
+   firstEvidence=evidence;
+  }
  }
  const phase=!op?'reserve':before?'publishDirectory':'confirmDirectory';
  if(!write)return {status:'ready',phase,id:reservation.id,version:target};
@@ -253,7 +262,107 @@ export function preflight(s){
  return {status:'staged',root,id:op.id};
 }
 
+// A coordinator may confirm only the index of an existing operation whose entire
+// write set is already durable. No receipt, dispatch or ledger is regenerated.
+export function watchStep(s,write=false){
+ const {who,url,ownerId,pins,base,tree}=s;
+ need(who==='開発統括','watch role');
+ live(base,pins.idx,base.version,names.idx,base.sha256);
+ live(tree,pins.org,tree.version,names.org,tree.sha256);
+ const ix=json(base.path),op=ix.operation,own=ix.departments.find(d=>d.name===who);
+ need(own?.url===url&&own.library_file_id===ownerId,'watch owner');
+ const text=readFileSync(tree.path,'utf8');
+ const key=op?hash(JSON.stringify([base.version,op.id])):null;
+ if(op?.action==='syncDirectory'){
+  need(!write,'use directory recovery');
+  const state=directoryStep({...s,publish:false});
+  if(state.status==='evidence')return state;
+  const phase=state.phase==='confirmDirectory'?'directory_saved':'directory_pending';
+  return {status:'observation',key,progress:tree.sha256,phase,owner:op.owner,action:op.action,
+   operation:op.id,treeTarget:op.target,treeHash:op.after};
+ }
+ const exactTree=tree.version===Number(ix.org_version)&&tree.sha256===ix.org_sha256;
+ if(!exactTree){
+  need(!write,'directory drift');
+  return {status:'observation',key:key??hash(JSON.stringify(['directory',ix.org_version,ix.org_sha256])),
+   progress:tree.sha256,phase:'directory_drift',owner:'取締役会'};
+ }
+ registry(ix,who,url,pins,text);
+ if(op){
+  need(ix.departments.some(d=>d.name===op.owner&&d.url===op.url)&&!op.changes.some(c=>c.name==='ThreadDeck'),'unconfirmed owner or frozen target');
+  operation(ix,op,op.owner,op.url,{action:op.action,id:op.id});
+ }
+ const changes=op?.changes??ix.departments.map(d=>({id:d.library_file_id,file:d.file,before:d.sha256,version:d.version,name:d.name}));
+ if(!s.proofs)return {status:'evidence',required:changes.map(c=>c.id)};
+ need(s.proofs.length===changes.length,'missing proofs');
+ const states=changes.map((c,i)=>{
+  const r=s.proofs[i];
+  live(r,c.id,r.version,c.file,r.sha256);
+  if(r.version===c.version&&r.sha256===c.before)return 'before';
+  if(op&&r.version===c.version+1&&r.sha256===c.after){db(r.path,c.name,c.after);return 'after'}
+  return 'mismatch';
+ });
+ const observations=s.proofs.map(r=>[r.id,r.version,r.sha256]);
+ const progress=hash(JSON.stringify(observations));
+ if(!op){
+  need(!write,'no reservation');
+  const drift=changes.filter((_,i)=>states[i]==='mismatch').map(c=>c.name);
+  return {status:'observation',key:drift.length?hash(JSON.stringify(['drift',drift])):null,
+   progress,phase:drift.length?'ledger_drift':'clear',owners:drift,owner:drift[0]??who,
+   lastOperation:ix.lastOperation?.id,treeTarget:tree.version,treeHash:tree.sha256};
+ }
+ const first=states.indexOf('before'),invalid=states.includes('mismatch')||(first!==-1&&states.slice(first).includes('after'));
+ const phase=invalid?'version_conflict':first===-1?'all_saved':first===0?'reserved':'partly_saved';
+ const result={status:'observation',key,progress,phase,owner:op.owner,operation:op.id,action:op.action,
+  nextOwner:changes[first]?.name};
+ if(!write)return result;
+ need(phase==='all_saved'&&s.expected?.key===key&&s.expected.progress===progress&&
+  s.intent?.id===op.id&&s.intent.action===op.action&&s.phase==='confirmReservation','unproved completion');
+ live(s.remote,base.id,base.version,names.idx,base.sha256);
+ const dir=mkdtempSync(join(dirname(base.path),'reconcile-'));
+ try{
+  const versions=Object.create(null);
+  for(const [i,c] of changes.entries()){
+   copyFileSync(s.proofs[i].path,join(dir,c.file)); versions[c.name]=s.proofs[i];
+  }
+  const {index,missing}=reconcile(ix,dir,op.owner,op.url,op.id,versions);
+  need(!missing.length&&index?.lastOperation?.id===op.id&&!index.operation,'not reconciled');
+  const bytes=JSON.stringify(index)+'\n',path=join(mkdtempSync(join(dirname(base.path),'verified-')),names.idx);
+  writeFileSync(path,bytes,{mode:0o400,flag:'wx'});
+  return {request:{file:path,library_file_id:base.id,expected_current_version:base.version},
+   before:base.sha256,after:hash(bytes),phase:s.phase,action:op.action};
+ }finally{rmSync(dir,{recursive:true,force:true})}
+}
+
+export function watchReport(s){
+ const {base,tree,pins,who,url,ownerId,ledger,event}=s,ix=json(base.path);
+ live(base,pins.idx,base.version,names.idx,base.sha256);
+ live(tree,pins.org,tree.version,names.org,tree.sha256);
+ if(ix.operation)return {status:'busy'};
+ registry(ix,who,url,pins,readFileSync(tree.path,'utf8'));
+ const d=ix.departments.find(d=>d.name===who);
+ need(who==='開発統括'&&d.library_file_id===ownerId,'report owner');
+ live(ledger,ownerId,d.version,d.file,d.sha256);db(ledger.path,who,d.sha256);
+ need(Number.isSafeInteger(event.detectedAt)&&['verified','access_restored'].includes(event.closed),'invalid resolution');
+ const token=hash(JSON.stringify([event.key,event.detectedAt])).slice(0,24);
+ const text=event.closed==='verified'?'実ファイルと確定索引の版・内容、予約の解消を照合しました。':'原本の再取得と索引の整合を確認しました。停止中の業務の完了判定は担当部署で行ってください。';
+ const to=[...new Set(['取締役会',...(event.owners??[event.owner])])].filter(n=>n!==who&&n!=='ThreadDeck'&&ix.departments.some(r=>r.name===n));
+ const subject='共通台帳の点検結果 '+token;
+ const body='開発統括です。'+text+' 照合番号 '+token+'。';
+ const cx=new DatabaseSync(ledger.path,{readOnly:true});
+ try{
+  const found=cx.prepare("SELECT m.key,m.original,r.recipient FROM mail m JOIN route r USING(key) WHERE m.sender=? AND m.subject=? AND r.direction='out'").all(who,'件名　'+subject);
+  if(found.length){
+   need(new Set(found.map(r=>r.key)).size===1&&found.every(r=>r.original.split('\n').slice(4).join('\n')===body),'result conflict');
+   assert.deepEqual(found.map(r=>r.recipient).sort(),[...to].sort());
+   return {status:'verified'};
+  }
+ }finally{cx.close()}
+ return {status:'ready',request:{action:'send',data:{caseId:'DEV-048',number:ix.nextNumbers['DEV-048']??1,to,subject,body}}};
+}
+
 export function prepare(s){
+ if(s.phase==='confirmReservation')return watchStep(s,true);
  if(s.intent?.action==='syncDirectory')return directoryStep(s,true);
  const {root,who,url,pins,phase,intent,base,tree,remote,slot=0,versions,repair}=s;
  const treeText=readFileSync(tree.path,'utf8'),source=join(root,names.idx);
@@ -345,7 +454,7 @@ export function prepare(s){
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  try{
-  const run=process.argv[2]==='--directory'?directoryStep:process.argv[2]==='--preflight'?preflight:prepare;
+  const run=process.argv[2]==='--watch-report'?watchReport:process.argv[2]==='--watch'?watchStep:process.argv[2]==='--directory'?directoryStep:process.argv[2]==='--preflight'?preflight:prepare;
   console.log(JSON.stringify(run(JSON.parse(readFileSync(0,'utf8')))));
  }
  catch(e){console.error(e.code||e.message.split('\n')[0]);process.exitCode=1}

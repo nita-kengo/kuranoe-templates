@@ -160,3 +160,7 @@ tools/WORK-LEDGER.md の「診断票第2版」に従い、ledger-alert.py の新
 [取得手順](./tools/WORK-LEDGER.md) に従い同一版の ledger-bridge.cjs、ledger-host.cjs、inbox-check.mjs と保存・診断一式を使う。実行側の tools を渡すと公式転送補助と属性を保持できる作業先を選ぶ。2.2.0 では最初に bridge.capabilities で各機能の有無を確認し、save.checkAccess で照合する。別名の取得機能が完全な転送情報を返す場合は prepareTransfer を使う。実行接続がなければ Node.js と Python 3 で inbox-check.mjs local-access を使用できる。content_only は内容のみ、checked_read_only は読取専用で、どちらも保存・受領不可。checked でも実際の保存は未検査。未受領分の処理は本人の指示後に担当自身が行う。ファイルIDと版の手動補完、照合省略、再送、代理受領はしない。旧接続に戻す場合も保存結果と予約を先に照合する。
 
 files__materialize を使う環境では、[2.3.0 の取得票照合・受領手順](./tools/WORK-LEDGER.md#dev-048-files__materialize-の取得票と属性のない環境230)に従う。ledger-files.cjs と ledger-files-session.mjs を同じ版でそろえる。固定IDと実体IDを正式な最新版照会で結び、まず書込なしで検査する。属性が欠けるときに受領へ進むには、専用入口で公式ハッシュ又は固定IDと実体IDによる独立した2原本を照合し、本人の処理指示と条件付き保存の接続を確かめる。単一取得の内容照合だけでは受領しない。
+
+### 台帳の予約が停止したとき
+
+開発統括の速報・毎時点検は同じ専用チェックポイントで、取得・保存・確定を照合する。取締役会自身の交代は開発統括との届出・事前通知を先に確認する。 [台帳手順](./tools/WORK-LEDGER.md)

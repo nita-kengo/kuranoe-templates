@@ -75,7 +75,7 @@ export function handoverPlan(index,oldTree,{name,from,to,key,date}){
  if(index.operation||index.mode!=='direct'||!index.cutover?.at||!Number.isSafeInteger(version)||version<1||
     hash(oldTree)!==index.org_sha256||!sameDirectory(index,oldTree)||!a||(!pause&&!b)||a===b||d?.url!==from||
     (d?.handoverPending&&(pause||d.handoverPending.key!==key))||
-    !d?.library_file_id||['ThreadDeck','取締役会'].includes(name)||!Object.hasOwn(aliases,name)||
+    !d?.library_file_id||name==='ThreadDeck'||!Object.hasOwn(aliases,name)||
     !/^DEV-033\/[1-9]\d*$/.test(key)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||
     new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date||
     !matchesRoster(ds,oldTree,links)||

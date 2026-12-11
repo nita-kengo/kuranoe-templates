@@ -9,8 +9,9 @@ const dir=import.meta.dirname;
 const text=name=>readFileSync(join(dir,name),'utf8');
 const known=readdirSync(dir).filter(p=>p.endsWith('.test.mjs')).sort();
 const groups=[
+ {roles:['signal','poll'],files:['ledger-watch.cjs','ledger-watch-host.cjs'],tests:['ledger-watch','save-check','ledger-alert']},
  {roles:['directory','publisher'],files:['ledger-overview.mjs','workspace.mjs'],tests:['handover','inbox-check','ledger-overview','save-check']},
- {roles:['risk','service','lab','signal','poll'],files:['ledger-host.cjs','ledger-bridge.cjs','ledger-writer.cjs','save-check.mjs'],tests:['handover','save-check','direct-ledger','ledger-alert']},
+ {roles:['risk','service','lab','signal','poll'],files:['ledger-host.cjs','ledger-bridge.cjs','ledger-writer.cjs','save-check.mjs'],tests:['handover','save-check','direct-ledger','ledger-alert','ledger-watch']},
  {roles:['directory','publisher'],files:['ledger-host.cjs','ledger-bridge.cjs','ledger-writer.cjs','save-check.mjs'],tests:['handover','save-check']},
  {roles:['backup'],files:['ledger-backup.py'],tests:['save-check','ledger-runtime']},
  {roles:['directory','publisher','risk','service','lab','signal','poll'],files:['ledger-alert.py','ledger-alert-host.cjs'],tests:['ledger-alert','save-check','inbox-check']},

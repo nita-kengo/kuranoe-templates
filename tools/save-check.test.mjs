@@ -948,3 +948,26 @@ test('直接保存で期待版の相違・応答喪失・戻り先の相違・�
   if(failure==='stale')assert.equal(queries,1);
  }
 });
+
+test('監視は全件の実保存を照合した予約の索引だけを確定する',async t=>{
+ const {watchStep}=await import('./save-check.mjs');
+ const {spec,file,target,ledger}=setup(t),prepared=ledger();
+ const fresh=r=>({...r,sha256:hash(readFileSync(r.path))});
+ const s={who,ownerId:who,url:spec.url,pins:spec.pins,base:fresh(prepared.reservation),tree:fresh(spec.tree),
+  proofs:[who,to].map(n=>fresh(target(n)))};
+ assert.equal(watchStep(s).phase,'reserved');
+ for(const [slot,name] of [who,to].entries()){
+  const output=prepare({...prepared,slot,remote:target(name)});
+  const r=target(name,'fetched');copyFileSync(output.request.file,r.path);r.version++;
+  prepared.versions[name]=r;s.proofs[slot]=fresh(r);
+  assert.equal(watchStep(s).phase,slot?'all_saved':'partly_saved');
+ }
+ const expected=watchStep(s);
+ const complete={...s,expected,phase:'confirmReservation',remote:s.base,intent:spec.intent};
+ const req=prepare(complete).request;
+ assert.equal(req.library_file_id,s.pins.idx);assert.equal(req.expected_current_version,s.base.version);
+ const j=JSON.parse(readFileSync(req.file));assert.equal(j.operation,undefined);assert.equal(j.lastOperation.id,spec.intent.id);
+ assert.throws(()=>prepare({...complete,expected:{...expected,progress:'changed'}}));
+ assert.throws(()=>prepare({...complete,who:to}));
+ assert.equal(watchStep({...s,proofs:[s.proofs[0],{...s.proofs[1],version:8}]}).phase,'version_conflict');
+});

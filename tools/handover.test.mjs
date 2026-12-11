@@ -33,8 +33,8 @@ function setup(t,name=lead,to=url(4)){
   const key=actor.send({caseId:'DEV-033',number,to,subject:'交代',body});
   for(const dest of to)actor.deliver(key,dest,path(filename(dest)));
  };
- send(name,name===lead?[board]:[board,lead],6,'旧URL '+from);
- send(board,[lead],7,handoverPlan(initial,original,change).notice);
+ send(name,name===board?[lead]:name===lead?[board]:[board,lead],6,'旧URL '+from);
+ send(name===board?lead:board,name===board?[board]:[lead],7,handoverPlan(initial,original,change).notice);
  for(const d of departments)d.sha256=hash(readFileSync(path(d.file)));
  const ix=audit(initial,root),pins={idx:'index',org:'tree'};
  const base={id:pins.idx,version:9,path:path('Kuranoe-Work-Index.json')};
@@ -287,4 +287,27 @@ test('旧リンクの保留解除は部署別に行う',()=>{
  const next=old+'\n2026-12-11　DEV-033/7　開発統括の担当スレを交代。';
  assert.ok(waitingForBoard(old,lead)&&waitingForBoard(old,app));
  assert.ok(!waitingForBoard(next,lead)&&waitingForBoard(next,app)&&!waitingForBoard(old,board));
+});
+
+test('取締役会の交代は統括の事前通知と両台帳を必要とする',async t=>{
+ const {directoryStep}=await import('./save-check.mjs');
+ const {ix,spec,change,original,path,evidence}=setup(t,board);
+ const get=(r)=>({...r,sha256:hash(readFileSync(r.path))});
+ const s={who:board,ownerId:board,url:change.from,pins:spec.pins,base:get(spec.base),tree:get(spec.tree),
+  publish:true,handover:{change,notice:'DEV-033/7'}};
+ assert.deepEqual(directoryStep(s).required,[board,lead]);
+ const proofs=[board,lead].map(n=>get(evidence(n)));
+ const ready=directoryStep({...s,proofs});assert.equal(ready.phase,'reserve');
+ assert.throws(()=>directoryStep({...s,proofs:[proofs[0],proofs[0]]}));
+ assert.throws(()=>prepare(spec));
+ const staged=directoryStep({...s,proofs,phase:'reserve',intent:{action:'syncDirectory',id:ready.id},remote:s.base},true);
+ copyFileSync(staged.request.file,s.base.path);s.base=get({...s.base,version:s.base.version+1});
+ const plan=handoverPlan(ix,original,change);
+ writeFileSync(s.tree.path,plan.tree);s.tree=get({...s.tree,version:s.tree.version+1});
+ const leadRow=ix.departments.find(x=>x.name===lead);
+ const confirm={...s,who:lead,ownerId:lead,url:leadRow.url,publish:false,proofs,phase:'confirmDirectory',
+  intent:{action:'syncDirectory',id:ready.id},remote:s.base};
+ const final=directoryStep(confirm,true);
+ assert.deepEqual(JSON.parse(read(final.request.file)),plan.index);
+ assert.equal(plan.index.departments.find(x=>x.name===board).library_file_id,board);
 });

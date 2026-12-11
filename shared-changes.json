@@ -245,5 +245,11 @@
     "title": "自部署受領でローカルファイルの版指定置換を選択",
     "repositories": ["kuranoe-templates"],
     "details": "2.4.0で直接置換と公式アップロード補助の入力形式に対応。受領の各段階で保存先、期待版、保存後の原本を照合する。"
+  },
+  {
+    "id": "dev048-reservation-watch-board-handover",
+    "title": "更新予約の監視・確定復旧と取締役会自身の交代",
+    "repositories": ["kuranoe-templates"],
+    "details": "確定済みの実ファイルから索引を復旧し、独立した障害通知と毎時点検を接続する。"
   }
 ]
