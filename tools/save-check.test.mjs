@@ -889,7 +889,7 @@ test('更新応答の成功フラグの型変更を検出し、保存済みの�
 });
 
 
-for (const mode of ['receive-file','receive-upload']) {
+for (const mode of ['receive-file','receive-upload','receive-managed-upload']) {
  test(mode+' は外部ステージなしで自部署の21便を版指定で保存し、再読・確定する',async t=>{
   const a=sessionExample(t),input=simulatedInbox(a,21),updates=[];
   let seq=0;
@@ -904,6 +904,13 @@ for (const mode of ['receive-file','receive-upload']) {
     const {purpose,local_path,...target}=args.uploads[0];
     assert.equal(purpose,'replace_library_file');
     request={...target,file:local_path};
+   }else if(mode==='receive-managed-upload'){
+    assert.equal(kind,'managed_upload');
+    assert.equal(args.operations.length,1);
+    const {operation,container_path,overwrite,...target}=args.operations[0];
+    assert.equal(operation,'upload');
+    assert.equal(overwrite,true);
+    request={...target,file:container_path};
    }else assert.equal(kind,'replace_file');
    assert.deepEqual(Object.keys(request).sort(),['expected_current_version','file','library_file_id']);
    updates.push(request);

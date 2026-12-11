@@ -93,7 +93,7 @@ export function office({lookup,materialize,materializeFixed,stage,materializeSta
 // One invocation per check or owner-authorized receive. Keep this process
 // running between replies. If interrupted after a write, reconcile separately.
 export async function dialogue({mode,input,auditPath,exchange}){
- need(['check','receive','receive-file','receive-upload'].includes(mode),'unsupported mode');
+ need(['check','receive','receive-file','receive-upload','receive-managed-upload'].includes(mode),'unsupported mode');
  let seq=0;
  const rpc=kind=>async args=>{
   const n=++seq,reply=await exchange({seq:n,kind,args});
@@ -105,6 +105,11 @@ export async function dialogue({mode,input,auditPath,exchange}){
   Object.assign(callbacks, {stage:rpc('stage_private'), materializeStage:rpc('read_staged'), update:rpc('conditional_update')});
  } else if (mode === 'receive-file') {
   callbacks.replaceFile = rpc('replace_file');
+ } else if (mode === 'receive-managed-upload') {
+  const upload = rpc('managed_upload');
+  callbacks.replaceFile = ({file, library_file_id, expected_current_version}) => upload({operations:[{
+   operation:'upload', container_path:file, library_file_id, expected_current_version, overwrite:true
+  }]});
  } else if (mode === 'receive-upload') {
   const upload = rpc('replace_upload');
   callbacks.replaceFile = ({file, library_file_id, expected_current_version}) => upload({uploads:[{

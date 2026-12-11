@@ -426,6 +426,7 @@ local-access と check に成功した担当は、実行側に公開された保
 | --- | --- | --- |
 | ローカルファイルを直接受け取って版指定で置換する機能（replace_library_file 等） | receive-file | replace_file で `{file,library_file_id,expected_current_version}` を1件渡す |
 | 既存ファイルを版指定で置換する公式アップロード補助 | receive-upload | replace_upload で `{uploads:[{purpose:"replace_library_file",local_path,library_file_id,expected_current_version}]}` を渡す。準備・転送・確定は公式補助が一体で行う |
+| files__manage_library が既存IDへの upload を提供し、提供元で期待版不一致を原子的に拒否すると確認済みの場合 | receive-managed-upload | managed_upload の operations 1件をそのまま渡す。container_path、library_file_id、expected_current_version、overwrite:true を使う。競合拒否が不明なら本番では選択しない。取得側の version_id は正規の十進整数文字列なら既存の counter で照合できる |
 | 非公開の一時実体を発行・再取得でき、実体参照による条件付き更新が使える場合 | receive | stage_private、read_staged、conditional_update を順に使う |
 
 receive-file と receive-upload は、台帳の共通処理が検証した同じ作業ファイルを使う。受領する担当が利用できる経路を開始前に一つ選ぶ。保存方式はいつでも試し書きせず定義を照合できる。定義が対応表と異なるときは、ツール名と更新内容・保存先・期待版の引数名、型、階層を開発統括に伝える。実値は非公開とする。
