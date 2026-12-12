@@ -38,6 +38,24 @@ test('任意本文、凍結担当、改変、別名、日時の不備を受け�
  assert.equal(rejected.status,1);assert.equal(JSON.parse(rejected.stdout).rejected,2);
  assert.ok(!rejected.stdout.includes('任意の指示'));
 });
+
+test('取得環境の障害は作成・照合の両方で代表に案内し、通常の版競合には出さない',t=>{
+ const {dir}=setup(t);
+ function exercise(reason,step) {
+  const made=run('make','開発統括',reason,step,dir);
+  assert.equal(made.status,0);
+  const receipt=JSON.parse(made.stdout);
+  const path=join(dir,receipt.local);
+  const reviewed=run('review',path);
+  assert.equal(reviewed.status,0);
+  assert.equal(JSON.parse(reviewed.stdout).representative_advice,receipt.representative_advice);
+  assert.equal(JSON.parse(readFileSync(path)).representative_advice,undefined);
+  return receipt.representative_advice;
+ }
+ assert.match(exercise('unavailable','transfer'),/モードとモデル.*Work.*後継スレ/);
+ assert.equal(exercise('version','reserve'),undefined);
+ assert.equal(exercise('busy','check'),undefined);
+});
 test('起動合図は別部署の通知・変更した宛先・壊れた台帳を拒否',t=>{
  const {dir,make}=setup(t),path=join(dir,JSON.parse(make('WalkHeading').stdout).local);
  const route=join(dir,'route.json');

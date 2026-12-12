@@ -215,6 +215,23 @@ def signal(owner, reason, step, at, detail=None):
     return pack(data, OWNERS)
 
 
+def needs_work_mode_check(data):
+    code = data.get('diagnostic', {}).get('code', 'unknown')
+    if code != 'unknown':
+        return code in {'receipt_missing', 'runtime_error', 'transfer_failed',
+                        'xattr_missing', 'xattr_unsupported', 'xattr_denied'}
+    return data['reason'] == 'runtime' or (
+        data['reason'] == 'unavailable' and
+        data['step'] in {'check', 'fetch_index', 'fetch_tree', 'fetch_ledger', 'transfer'})
+
+
+WORK_MODE_ADVICE = (
+    'まずWeb版ChatGPTでモードとモデルの表示を確認してください。'
+    '2026年12月12日はWorkとGPT-6.3 Astraを選び、同じプロジェクトに同じ担当の後継スレを作って復旧しました。'
+    '表示が違う場合は現在選べる名前をお知らせください。'
+    '新スレは保存途中の操作を先に照合します。代表向け手順は tools/WORK-MODE-RECOVERY.md にあります。')
+
+
 def create(args):
     at = args.at or datetime.now(JST).isoformat(timespec='minutes')
     name, content = signal(args.owner, args.reason, args.step, at)
@@ -233,7 +250,10 @@ def create(args):
         out.write(content)
     if dest.read_bytes() != content:
         raise ValueError()
-    print(json.dumps(dict(local=name, at=at, sent=False, diagnostic_fallback=fallback), ensure_ascii=False))
+    result = dict(local=name, at=at, sent=False, diagnostic_fallback=fallback)
+    if needs_work_mode_check(json.loads(content)):
+        result['representative_advice'] = WORK_MODE_ADVICE
+    print(json.dumps(result, ensure_ascii=False))
 
 
 def wake(args):
@@ -327,6 +347,8 @@ def review(args):
         done = reviewed(args.lead)
         out['checked'] = len(set(seen) & done)
         out['unreviewed'] = sorted(set(seen) - done, key=lambda k:seen[k]['at'])
+    if any(needs_work_mode_check(seen[name]) for name in out.get('unreviewed', seen)):
+        out['representative_advice'] = WORK_MODE_ADVICE
     print(json.dumps(dict(**out, signals=sorted(seen.values(), key=lambda v:v['at']),
                           rejected=rejected, duplicates=len(args.files)-rejected-len(seen)),
                      ensure_ascii=False))
