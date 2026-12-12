@@ -3,16 +3,16 @@ import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,rmSync,copyFileSync} from 'node:fs';
-import {hash,filename,bind,init} from './work-ledger.mjs';
+import {hash,filename,bind,init,handoverRequest} from './work-ledger.mjs';
 import {buildIndex} from './thread-inbox.mjs';
-import {handoverPlan,overview,syncAppendix} from './ledger-overview.mjs';
+import {handoverPlan,overview,syncAppendix,registrationPlan} from './ledger-overview.mjs';
 import {audit,stage} from './direct-ledger.mjs';
 import {directoryDigest,render,split} from './workspace.mjs';
 import {prepare} from './save-check.mjs';
 const lead='開発統括',board='取締役会',app='WalkHeading';
 const url=n=>'https://chatgpt.com/c/00000000-0000-0000-0000-'+String(n).padStart(12,'0');
 const read=p=>readFileSync(p,'utf8');
-function setup(t,name=lead,to=url(4)){
+function setup(t,name=lead,to=url(4),single=false){
  const root=mkdtempSync(join(tmpdir(),'transfer-'));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const path=(...xs)=>join(root,...xs);
@@ -33,7 +33,7 @@ function setup(t,name=lead,to=url(4)){
   const key=actor.send({caseId:'DEV-033',number,to,subject:'交代',body});
   for(const dest of to)actor.deliver(key,dest,path(filename(dest)));
  };
- send(name,name===board?[lead]:name===lead?[board]:[board,lead],6,'旧URL '+from);
+ send(name,name===board?[lead]:name===lead||single?[board]:[board,lead],6,'旧URL '+from);
  send(name===board?lead:board,name===board?[board]:[lead],7,handoverPlan(initial,original,change).notice);
  for(const d of departments)d.sha256=hash(readFileSync(path(d.file)));
  const ix=audit(initial,root),pins={idx:'index',org:'tree'};
@@ -143,8 +143,8 @@ test('共通変更一覧を読み取れ、変更IDが重複しない',()=>{
 });
 
 import {directoryStep,preflight} from './save-check.mjs';
-function auto(t,name=app,to=url(4)){
- const {ix,spec,evidence,change,original}=setup(t,name,to);
+function auto(t,name=app,to=url(4),single=false){
+ const {ix,spec,evidence,change,original}=setup(t,name,to,single);
  const {base,tree,pins}=spec;
  const plan=(who=board,handover)=>({
   base:{...base,sha256:hash(read(base.path))},tree:{...tree,sha256:hash(read(tree.path))},
@@ -310,4 +310,63 @@ test('取締役会の交代は統括の事前通知と両台帳を必要とす�
  const final=directoryStep(confirm,true);
  assert.deepEqual(JSON.parse(read(final.request.file)),plan.index);
  assert.equal(plan.index.departments.find(x=>x.name===board).library_file_id,board);
+});
+
+test('通常交代は一宛先で確認中に移り、再採番しても同じ後継への届出は増えない',t=>{
+ const {run,h,get}=auto(t,app,null,true);
+ assert.equal(run(board,h),'reserve');
+ assert.equal(run(board),'publishDirectory');
+ assert.equal(run(lead),'confirmDirectory');
+ assert.equal(get().departments.find(d=>d.name===app).handoverPending.key,h.change.key);
+ const {path}=setup(t);
+ const actor=bind(app,path(filename(app))),request=handoverRequest({owner:app,number:8,from:url(3),previous:'旧担当2',successor:'担当3'});
+ assert.deepEqual(request.data.to,[board]);
+ actor.send(request.data);
+ assert.throws(()=>actor.send({...request.data,number:9}),/already sent/);
+ assert.throws(()=>actor.send({...request.data,number:9,to:[board,lead]}));
+ const affected={...request.data,number:9,to:[lead],subject:'期限変更に伴う作業依頼'};
+ const key=actor.send(affected);actor.deliver(key,lead,path(filename(lead)));
+ assert.equal(bind(lead,path(filename(lead))).read(key).digest,actor.read(key).digest);
+ assert.throws(()=>bind(board,path(filename(board))).read(key).digest);
+ actor.send({...request.data,number:10,subject:'以前の交代届',body:'「担当3」から「担当4」へ交代しました。'});
+ const next=handoverRequest({owner:app,number:11,from:url(3),previous:'担当3',successor:'担当4'});
+ assert.throws(()=>actor.send(next.data),/already sent/);
+ assert.deepEqual(handoverRequest({owner:board,number:9,from:url(2),previous:'旧',successor:'新'}).data.to,[lead]);
+});
+test('独立台帳の新設を両当事者の原文と空の第0版から再現し、公開後の索引だけを確定',t=>{
+ const {ix,original,spec,path}=setup(t),name='システム障害・利用制限監視室',id='libfile_testnew';
+ const file=path(filename(name));init(file,name);
+ const change={name,parent:app,url:url(8),id,version:0,sha256:hash(readFileSync(file)),key:'DEV-033/8',date:'2026-12-12'};
+ const proposal=registrationPlan(ix,original,change),handover={kind:'registration',change,notice:'DEV-033/9'};
+ const send=(sender,dest,no,body)=>{
+  const actor=bind(sender,path(filename(sender)));
+  const key=actor.send({caseId:'DEV-033',number:no,to:[dest],subject:'新設',body});
+  actor.deliver(key,dest,path(filename(dest)));
+ };
+ send(board,lead,8,app+'に'+name+'を新設する');send(lead,board,9,proposal.notice);
+ for(const d of ix.departments)d.sha256=hash(readFileSync(path(d.file)));
+ const audited=audit(ix,path());writeFileSync(spec.base.path,JSON.stringify(audited));
+ const stamp=r=>({...r,sha256:hash(readFileSync(r.path))});
+ const proofs=[board,lead].map(n=>stamp({id:n,path:path(filename(n)),version:2}));
+ proofs.push(stamp({id,path:file,version:0}));
+ const state=()=>({base:stamp(spec.base),tree:stamp(spec.tree),pins:spec.pins,who:board,ownerId:board,url:url(2),publish:true,handover});
+ assert.deepEqual(directoryStep(state()).required,[board,lead,id]);
+ assert.throws(()=>directoryStep({...state(),proofs:[proofs[0],proofs[1],{...proofs[2],version:1}]}));
+ for(const patch of [{url:url(1)},{name:app},{parent:'不明'},{version:1},{sha256:'x'}])
+  assert.throws(()=>registrationPlan(ix,original,{...change,...patch}));
+ for(const phase of ['reserve','publishDirectory','confirmDirectory']){
+  const s={...state(),proofs};
+  if(phase==='confirmDirectory')Object.assign(s,{who:lead,ownerId:lead,url:url(1),publish:false});
+  const ready=directoryStep(s);assert.equal(ready.phase,phase);
+  const dst=phase==='publishDirectory'?spec.tree:spec.base;
+  const saved=prepare({...s,intent:{action:'syncDirectory',id:ready.id},phase,remote:stamp(dst)});
+  writeFileSync(dst.path,readFileSync(saved.request.file));dst.version++;
+  if(phase==='reserve')assert.equal(overview(JSON.parse(read(dst.path)),original,{stamp:{idx:dst,org:spec.tree}}).report.total.deliveries,audited.pending);
+ }
+ const result=JSON.parse(read(spec.base.path)),added=result.departments.at(-1);
+ assert.deepEqual(result.departments.slice(0,-1),audited.departments);
+ assert.equal(added.library_file_id,id);assert.equal(added.sha256,change.sha256);assert.equal(added.pending,0);
+ assert.equal(result.deliveries,audited.deliveries);assert.equal(read(spec.tree.path),proposal.tree);
+ assert.ok(proposal.tree.includes('- ['+app+']('+url(3)+')\n  - ['+name+']('+url(8)+')'));
+ assert.throws(()=>registrationPlan(result,proposal.tree,change));
 });

@@ -121,6 +121,42 @@ export function handoverPlan(index,oldTree,{name,from,to,key,date}){
  const notice='交代照合　'+[name,key,from,to??'確認中',version,index.org_sha256,next.org_sha256].join('　');
  return {tree,index:next,notice};
 }
+// A new child office starts with the already saved, independently identified empty ledger.
+export function registrationPlan(ix,old,c){
+ const {name,parent,url,id,version,sha256,key,date}=c;
+ assert.deepEqual(c,{name,parent,url,id,version,sha256,key,date});
+ const ds=ix.departments,parentRow=ds.find(d=>d.name===parent);
+ assert(ix.mode==='direct'&&ix.cutover?.at&&!ix.operation&&sameDirectory(ix,old)&&hash(old)===ix.org_sha256);
+ assert(Object.hasOwn(aliases,name)&&name!=='ThreadDeck'&&parentRow&&!parentRow.handoverPending&&parent!=='ThreadDeck');
+ assert(typeof id==='string'&&/^libfile_[a-zA-Z0-9_-]+$/.test(id)&&version===0&&/^[a-f0-9]{64}$/.test(sha256));
+ assert(/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(url));
+ assert(/^DEV-033\/[1-9]\d*$/.test(key)&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&new Date(date+'T00:00:00Z').toISOString().slice(0,10)===date);
+ assert(!old.includes(url.split('/').pop())&&!(ix.urlIdPairs||[]).some(r=>r.url===url||r.registered===url));
+ const file=filename(name);
+ assert(!ds.some(d=>d.name===name||d.url===url||d.library_file_id===id||d.file===file));
+ assert(matchesRoster(ds,old,linkMap(ix,old)));
+ const parentId=parentRow.url.split('/').pop(),lines=old.split('\n');
+ const at=lines.findIndex(line=>/^ *- \[[^\]\n]+\]\(https:\/\/chatgpt\.com\//.test(line)&&line.split(')')[0].endsWith('/c/'+parentId));
+ assert(at>=0,'registered parent missing');
+ lines.splice(at+1,0,lines[at].match(/^ */)[0]+'  - ['+name+']('+url+')');
+ const tree=lines.join('\n');
+ const row={name,url,file,library_file_id:id,version,sha256,incoming:0,received:0,pending:0,pendingKeys:[],cases:0,sent:0,unchecked:0,progress:[]};
+ const departments=[...ds,row],target=Number(ix.org_version)+1;
+ assert(Number.isSafeInteger(target)&&target>0);
+ const index={...ix,departments,org_version:String(target),org_sha256:hash(tree),org_directory_sha256:directoryDigest(tree,departments)};
+ assert(matchesRoster(departments,tree,linkMap(index,tree)));
+ const notice='新設照合　'+[name,parent,key,url,id,version,sha256,date,target,ix.org_sha256,index.org_sha256].join('　');
+ return {tree,index,notice};
+}
+export function directoryProposal(ix,old,h){
+ if(h.kind==='registration'){
+  assert.deepEqual(h,{kind:'registration',change:h.change,notice:h.notice});
+  return registrationPlan(ix,old,h.change);
+ }
+ const {name,from,to,key,date}=h.change;
+ assert.deepEqual(h,{change:{name,from,to,key,date},notice:h.notice});
+ return handoverPlan(ix,old,h.change);
+}
 function recover(row,dir){
  if(!dir||row.file!==filename(row.name))return;
  const file=join(dir,row.file);
@@ -142,10 +178,8 @@ export function directoryView(index,tree,stamp){
  assert(Number.isSafeInteger(stamp.idx.version)&&Number.isSafeInteger(stamp.org.version));
  let next;
  if(h){
-  const {name,from,to,key,date}=h.change;
-  assert.deepEqual(h,{change:{name,from,to,key,date},notice:h.notice});
   assert(op.owner==='取締役会'&&target===v+1&&/^DEV-033\/[1-9]\d*$/.test(h.notice));
-  next=handoverPlan(ix,old,h.change).tree;
+  next=directoryProposal(ix,old,h).tree;
  }else{
   next=render(old,ix);
   assert(next!==old);

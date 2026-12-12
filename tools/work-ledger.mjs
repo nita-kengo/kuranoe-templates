@@ -107,6 +107,16 @@ function accept(db,owner,key,summary,expectedDigest,now){
  assert(one(db,'SELECT receipt FROM history WHERE key=?',key).receipt===summary);
  return true;
 }
+// Human-confirmed titles identify one succession even while its new URL is unknown.
+export function handoverRequest({owner,number,from,previous,successor}){
+ assert(Object.hasOwn(aliases,owner)&&owner!=='ThreadDeck'&&Number.isSafeInteger(number)&&number>0);
+ assert(/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(from));
+ for(const title of [previous,successor])assert(typeof title==='string'&&title.trim()===title&&title&&!/[\r\n]/.test(title));
+ assert(previous!==successor);
+ const to=[owner==='取締役会'?'開発統括':'取締役会'];
+ return {action:'send',data:{caseId:'DEV-033',number,to,subject:'通常交代届　'+successor,
+  body:['旧スレ　'+previous,'登録済み旧URL　'+from,'後継スレ　'+successor,'本人指定に基づき、同じ担当・責任範囲・宛名・既存台帳を継承します。'].join('\n')}};
+}
 export function bind(owner,path) {
  const me=(f,ro=false)=>{const db=open(path,owner,false,ro);try{return ro?f(db):tx(db,()=>f(db))}finally{db.close()}};
  return Object.freeze({
@@ -150,6 +160,15 @@ export function bind(owner,path) {
    const lines=['案件 '+caseId+' ／ 便 '+String(number).padStart(2,'0')+' ／ 未処理','送信元　'+owner,'宛先　'+dest.join('、'),'件名　'+subject,...body.split('\n')];
    assert(parents.every(p=>p.startsWith(caseId+'/')&&Number(p.split('/')[1])<number&&Number(p.split('/')[1])>0));
    return me(db=>{
+    if(subject.startsWith('通常交代届　')){
+     assert(caseId==='DEV-033'&&subject.slice('通常交代届　'.length).trim(),'successor title required');
+     assert.deepEqual(to,[owner==='取締役会'?'開発統括':'取締役会'],'single handover destination');
+     const successor=subject.slice('通常交代届　'.length);
+     const previous=one(db,`select key from sent where sender=? and job='DEV-033' and
+      (subject=? or (instr(subject,'交代届')>0 and (instr(original,?)>0 or instr(original,?)>0))) limit 1`,
+      owner,'件名　'+subject,'「'+successor+'」へ交代','\n後継スレ　'+successor+'\n');
+     assert(!previous||previous.key===key,'handover already sent: '+previous?.key);
+    }
     job(db,caseId,owner);
     for(const t of dest)letter(db,{key,caseId,number,sender:owner,source:'direct',lines,parents:parents.map(k=>[k,'明示'])},'out',t);
     return key;

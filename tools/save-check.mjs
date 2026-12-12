@@ -8,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {hash,filename,inspect,bind} from './work-ledger.mjs';
 import {reconcile,summary,stage,directoryReservation} from './direct-ledger.mjs';
 import {sameDirectory,render,split} from './workspace.mjs';
-import {syncAppendix,handoverPlan} from './ledger-overview.mjs';
+import {syncAppendix,handoverPlan,directoryProposal} from './ledger-overview.mjs';
 const names={idx:'Kuranoe-Work-Index.json',org:'Kuranoe-Organization-Tree.md'};
 const sha=p=>hash(readFileSync(p)),json=p=>JSON.parse(readFileSync(p,'utf8'));
 const need=(x,msg)=>{if(!x)throw Error(msg)};
@@ -118,27 +118,50 @@ function checkHandover(s,ix,treeText){
  verifyLetters(owner,h,proposal);
  return proposal;
 }
-function verifyLetters(owner,h,proposal){
- const r=h.evidence,board=owner==='取締役会';
- const cx=new DatabaseSync(r.path,{readOnly:true});
+function confirmedLetter(path,owner,key,sender,recipient){
+ const cx=new DatabaseSync(path,{readOnly:true});
  try{
-  cx.exec('PRAGMA trusted_schema=OFF;PRAGMA query_only=ON');
-  function letter(key,sender,recipient){
-   const direction=sender===owner?'out':'in';
-   const m=cx.prepare("SELECT m.* FROM mail m JOIN route r USING(key) WHERE m.key=? AND m.sender=? AND r.recipient=? AND r.direction=? AND m.source='direct'").get(key,sender,recipient,direction);
-   need(m&&hash(m.original)===m.digest,'missing confirmed letter');
-   return m.original;
-  }
-  const {key,name,from}=h.change;
-  const boardChange=name==='取締役会';
- const declared=letter(key,name,boardChange?'開発統括':board||name===owner?'取締役会':owner);
-  need(declared.includes(from)&&/^DEV-033\/[1-9]\d*$/.test(h.notice)&&Number(h.notice.split('/')[1])>Number(key.split('/')[1]),
-   'handover declaration');
-  const approval=boardChange?letter(h.notice,'開発統括','取締役会'):letter(h.notice,'取締役会','開発統括');
- const lines=approval.split('\n').filter(x=>x.startsWith('交代照合　'));
-  need(lines.length===1&&lines[0]===proposal.notice,'board notice mismatch');
-  return [hash(declared),hash(approval)];
+  const direction=sender===owner?'out':'in';
+  need(owner===sender||owner===recipient,'unrelated ledger');
+  const m=cx.prepare("SELECT m.* FROM mail m JOIN route r USING(key) WHERE m.key=? AND m.sender=? AND r.recipient=? AND r.direction=? AND m.source='direct'").get(key,sender,recipient,direction);
+  need(m&&hash(m.original)===m.digest,'missing confirmed letter');
+  return m.original;
  }finally{cx.close()}
+}
+function verifyNotice(h,proposal,approval){
+ const prefix=h.kind==='registration'?'新設照合　':'交代照合　';
+ const lines=approval.split('\n').filter(x=>x.startsWith(prefix));
+ need(/^DEV-033\/[1-9]\d*$/.test(h.notice)&&Number(h.notice.split('/')[1])>Number(h.change.key.split('/')[1])&&
+  lines.length===1&&lines[0]===proposal.notice,'notice mismatch');
+}
+function verifyLetters(owner,h,proposal){
+ const {name,key,from}=h.change,board='取締役会',lead='開発統括',self=name===board;
+ const letter=(k,s,r)=>confirmedLetter(h.evidence.path,owner,k,s,r);
+ const declaration=letter(key,name,self?lead:owner===board||name===owner?board:owner);
+ need(declaration.includes(from),'handover declaration');
+ const approval=letter(h.notice,self?lead:board,self?board:lead);
+ verifyNotice(h,proposal,approval);
+}
+function verifyDirectoryProofs(h,proposal,proofs){
+ const board='取締役会',lead='開発統括',reg=h.kind==='registration';
+ const {name,parent,key,from}=h.change;
+ function paired(k,s,r){
+  const a=confirmedLetter(proofs.get(s).path,s,k,s,r);
+  const b=confirmedLetter(proofs.get(r).path,r,k,s,r);
+  need(a===b,'dispatch and inbox differ');
+  return a.split('\n').slice(4).join('\n');
+ }
+ const declaration=reg?paired(key,board,lead):paired(key,name,name===board?lead:board);
+ if(reg){
+  need(declaration.includes(name)&&declaration.includes(parent)&&declaration.includes('新設'),'registration request');
+  const cx=new DatabaseSync(proofs.get(name).path,{readOnly:true});
+  try{
+   for(const table of ['mail','route','receipts','journal','jobs','edges','checkpoints'])
+    need(!cx.prepare('select 1 from '+table+' limit 1').get(),'nonempty new ledger');
+  }finally{cx.close()}
+ }else need(declaration.includes(from),'handover declaration');
+ const independent=reg||name===board;
+ verifyNotice(h,proposal,paired(h.notice,independent?lead:board,independent?board:lead));
 }
 // Only recognize a published appendix when a byte-exact predecessor and
 // the new content can both be reproduced from confirmed observations.
@@ -174,12 +197,11 @@ export function directoryStep(s,write=false){
  if(!op&&h)need(publish&&before,'synchronize baseline first');
  if(!op&&before&&!publish)return {status:'current',version:v};
  const target=op?op.target:before?v+1:tree.version;
- let next,expected;
+ let next,expected,proposal;
  if(h){
   need((op?.owner??who)===board&&target===v+1,'unauthorized change');
-  const {name,from,to,key,date}=h.change;
-  assert.deepEqual(h,{change:{name,from,to,key,date},notice:h.notice},'unexpected change fields');
-  const proposal=handoverPlan(ix,old,h.change);
+  proposal=directoryProposal(ix,old,h);
+  if(h.kind==='registration')need(![pins.idx,pins.org].includes(h.change.id),'protected target');
   next=proposal.tree;expected=proposal.index;
  }else{
   next=render(old,ix);
@@ -191,21 +213,19 @@ export function directoryStep(s,write=false){
  const reservation=directoryReservation(ix,pins,op?base.version-1:base.version,op?.owner??who,old,target,next,h);
  if(op)assert.deepEqual(op,reservation,'foreign or modified reservation');
  if(op&&before&&who!==board)return {status:'awaiting-board'};
- const actors=h?[board,lead]:[...new Set([who,reservation.owner])];
- const required=actors.map(name=>row(name).library_file_id);
+ const actors=h?[...new Set([board,lead,h.change.name])]:[...new Set([who,reservation.owner])];
+ const proofRow=name=>row(name)??proposal.index.departments.find(d=>d.name===name);
+ const required=actors.map(name=>proofRow(name).library_file_id);
  if(!s.proofs)return {status:'evidence',required};
  need(s.proofs.length===actors.length,'missing proof');
- let firstEvidence;
+ const confirmed=new Map();
  for(const [i,name] of actors.entries()){
-  const d=row(name),r=s.proofs[i];
+  const d=proofRow(name),r=s.proofs[i];
   live(r,d.library_file_id,d.version,d.file,d.sha256);
   db(r.path,name,d.sha256);
-  if(h){
-   const evidence=verifyLetters(name,{...h,evidence:r},handoverPlan(ix,old,h.change));
-   if(firstEvidence)assert.deepEqual(evidence,firstEvidence,'dispatch and inbox differ');
-   firstEvidence=evidence;
-  }
+  confirmed.set(name,r);
  }
+ if(h)verifyDirectoryProofs(h,proposal,confirmed);
  const phase=!op?'reserve':before?'publishDirectory':'confirmDirectory';
  if(!write)return {status:'ready',phase,id:reservation.id,version:target};
  need(s.phase===phase&&s.intent.id===reservation.id&&s.intent.action==='syncDirectory','wrong sync phase');
