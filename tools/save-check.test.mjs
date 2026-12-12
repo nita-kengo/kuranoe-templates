@@ -1250,3 +1250,21 @@ test('用途別の必読箇所は同じ確定版から抽出し、欠損時に�
  }
  writeFileSync(f,src.replaceAll('代理受領','欠損'));assert.equal(install(),null);
 });
+test('着任では自部署の交代届だけを表示し、個別凍結と未確認案件を区別',async t=>{
+ const a=store(t),owner=bind(who,a.file(filename(who)));
+ owner.record({event:'pause',job:'DEV-400',kind:'試験',state:'凍結',text:'停止'});
+ for(const [number,subject] of [[1,who+'第9スレへの交代届'],[2,'別部署交代と登録の事前通知']]){
+  const key=owner.send({caseId:'DEV-033',number,subject,to:[board],body:'試験'});
+  owner.deliver(key,board,a.file(filename(board)));
+ }
+ const ix=JSON.parse(readFileSync(a.file(idx)));
+ for(const d of ix.departments)d.sha256=hash(readFileSync(a.file(d.file)));
+ writeFileSync(a.file(idx),JSON.stringify(audit(ix,join(a.file(idx),'..'))));
+ const {host}=measuredHost(a);
+ const read=async purpose=>JSON.parse(readFileSync((await host.inspectTurn({...a.input,purpose})).path));
+ const r=await read('resume'),full=await read('next');
+ assert.equal(r.resume.notice.key,'DEV-033/1');assert.equal(r.resume.frozen,false);
+ assert.deepEqual(r.resume.frozenJobs,['DEV-400']);
+ assert.deepEqual(r.resume.unconfirmed,['DEV-033']);
+ assert.deepEqual([...r.jobs.map(j=>j.job),...r.resume.unconfirmed].sort(),full.jobs.map(j=>j.job).sort());
+});

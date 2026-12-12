@@ -106,12 +106,18 @@ export async function view(s){
   if(board)result.board=board;
   if(s.purpose==='resume'){
    const ix=get(base.path),owner=ix.departments.find(d=>d.name===s.who);
-   const notice=cx.prepare("select key,subject,recipient from sent where job='DEV-033' and (subject like '%交代%' or subject like '%着任%') order by seq desc limit 1").get();
+   const dest=s.who==='取締役会'?'開発統括':'取締役会';
+   const notice=cx.prepare("select key,subject,recipient from sent where job='DEV-033' and sender=? and recipient=? and (subject like '件名　通常交代届　%' or (instr(subject,?)>0 and (subject like '%交代届' or subject like '%着任%'))) order by seq desc limit 1").get(s.who,dest,s.who);
    result.resume={who:s.who,versions:stamp.map(r=>r.version),url:owner.handoverPending?'pending':'registered',
-    notice:notice??null,frozen:s.who==='ThreadDeck'||jobs.some(x=>x.state.includes('凍結')),busy:ix.operation?.owner};
+    notice:notice??null,frozen:s.who==='ThreadDeck',frozenJobs:jobs.filter(x=>x.state==='凍結').map(x=>x.job),busy:ix.operation?.owner};
   }
   if(['next','resume'].includes(s.purpose)){
    result.jobs=jobs.filter(j=>prior?.jobs[j.job]!==history.jobs[j.job]);
+   if(s.purpose==='resume'){
+    const unknown=j=>j.state==='状態未確認'&&j.assignee===s.who&&![j.next,j.decision,j.hold,j.resume,j.artifact].some(Boolean);
+    result.resume.unconfirmed=jobs.filter(unknown).map(j=>j.job);
+    result.jobs=result.jobs.filter(j=>!unknown(j));
+   }
    result.closed=Object.keys(prior?.jobs??{}).filter(k=>!Object.hasOwn(history.jobs,k));
   }
   if(s.purpose==='overview'){
