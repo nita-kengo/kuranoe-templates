@@ -14,8 +14,7 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms
  const log=event=>python(`p,event=json.load(sys.stdin)
 fd=os.open(p,os.O_WRONLY|os.O_APPEND|os.O_CREAT|os.O_NOFOLLOW,0o600)
 with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`,[auditPath,event]);
- const read=async id=>{
-  const r=await readFile(id);
+ const confirmed=async(id,r)=>{
   const path=r.workspace_path;
   // The alternate reader is installed only by the authenticated files host.
   // A receipt, an input file or a caller-supplied flag cannot enable it.
@@ -27,6 +26,18 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
   tools.trace?.ok('content_hash');
   return {id,path,version:r.current_version_number,sha256};
  };
+ const read=async id=>confirmed(id,await readFile(id));
+ const group=async ids=>{
+  if(!ids.length)return [];
+  if(!readFile.many){
+   const rows=[];
+   for(const id of ids)rows.push(await read(id));
+   return rows;
+  }
+  const files=await readFile.many(ids);
+  if(files.length!==ids.length)throw Error('incomplete acquisition');
+  return Promise.all(files.map((r,i)=>confirmed(ids[i],r)));
+ };
  const latest=async s=>{
   const required=[s.reservation||s.base,s.tree,s.remote];
   if(s.intent.action==='syncDirectory'||s.phase==='confirmReservation')required.push(...s.proofs);
@@ -37,9 +48,8 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
   if(tools.ledgerVerifyById===true){
    // No name-search dependency. Check each distinct live file immediately
    // before writing. A failed read is never replaced by a cached receipt.
-   const seen=new Map(),rows=[];
+   const seen=new Map((await group([...new Set(required.map(r=>r.id))])).map(r=>[r.id,r])),rows=[];
    for(const r of required){
-    if(!seen.has(r.id))seen.set(r.id,await read(r.id));
     const current=seen.get(r.id);
     if(current.version===r.version&&current.sha256!==r.sha256)throw Error('same version changed');
    }
@@ -76,13 +86,42 @@ finally:
   tools.trace?.next('runtime','runtime_error');
   await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
   tools.trace?.ok('runtime');
-  const base=await read(pins.idx),tree=await read(pins.org),ledger=await read(ownerId);
+  const [base,tree,ledger]=await group([pins.idx,pins.org,ownerId]);
   tools.trace?.next('owner');
   const plan={who,url,ownerId,pins,base,tree,ledger};
   const result=JSON.parse(await shell(node+quote(codeDir+'/inbox-check.mjs')+
    " access <<'CHECK'\n"+JSON.stringify(plan)+"\nCHECK"));
   if(result.status!=='checked'||result.owner!==who)throw Error('access unconfirmed');
   return result;
+ };
+ // Return a private artifact path. The caller reads the complete JSON in chunks.
+ save.inspectTurn=async input=>{
+  const {who,url,ownerId,pins,purpose='check',cursor}=input;
+  if(!['check','next','overview'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
+    new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
+  const privateDir=auditPath.slice(0,auditPath.lastIndexOf('/'));
+  const cfg={who,url,ownerId,pins,purpose,cursor,privateDir};
+  const invoke=(mode,s)=>shell(node+quote(codeDir+'/turn-view.mjs')+' '+mode+" <<'VIEW'\n"+JSON.stringify(s)+"\nVIEW").then(JSON.parse);
+  const ids=[pins.idx,pins.org,ownerId],prior=await invoke('cache',cfg);
+  let cached=[];
+  if(prior&&tools.mcp__codex_apps__library_search){
+   try{
+    const names=prior.map(r=>r.path.split('/').pop());
+    const res=await tools.mcp__codex_apps__library_search({search_query:names.map(n=>({q:'"'+n+'"',search_title_only:true})),result_format:'metadata_only',top_k:20});
+    if(res.isError)throw Error('metadata unavailable');
+    const body=res.structuredContent?.structuredContent??res.structuredContent??JSON.parse(res.content[0].text);
+    const latest=body.results.map(({name,library_file_id,version_id})=>({name,library_file_id,version_id}));
+    cached=await invoke('cache',{...cfg,latest})??[];
+   }catch{cached=[]}
+  }
+  const missing=ids.filter((id,i)=>!cached[i]);
+  const fetched=await group(missing),parts=ids.map((id,i)=>cached[i]??fetched.find(r=>r.id===id));
+  const render=([base,tree,ledger])=>invoke('view',{...cfg,base,tree,ledger});
+  try{return {path:await render(parts),fetched:missing.length}}
+  catch(e){
+   if(missing.length===3)throw e;
+   return {path:await render(await group(ids)),fetched:missing.length+3};
+  }
  };
  const check=s=>shell(node+quote(codeDir+'/save-check.mjs')+" --preflight <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
  const copy=async(r,dir)=>{
@@ -105,7 +144,15 @@ finally:
     const delay=Math.min(16000,2000*2**(attempt-2))+Math.floor(Math.random()*1000);
     await sleep(delay);
    }
-   const base=await read(pins.idx),tree=await read(pins.org);
+   const base=await read(pins.idx);
+   // While another writer holds the index, acquire only that index. Once it is
+   // free the normal full directory, ownership and CAS gates still apply.
+   if(tools.compactTurn){
+    const queue=JSON.parse(await shell(node+quote(codeDir+'/save-check.mjs')+" --queue <<'Q'\n"+JSON.stringify({who,url,ownerId,pins,base})+"\nQ"));
+    if(queue.status==='busy'){await log({status:'busy',attempt});continue}
+    if(queue.status==='reconcile')return {status:'reconcile',attempt};
+   }
+   const tree=await read(pins.org);
    const s={who,url,ownerId,pins,request,pending,confirmedUrl,base,tree};
    const result=await check(s);
    if(result.status==='busy'){await log({status:'busy',attempt});continue}
@@ -114,8 +161,7 @@ finally:
    const binding=JSON.stringify(result.targets.map(t=>[t.name,t.id]));
    if(route&&route!==binding)throw Error('registration changed');
    route=binding;
-   const originals=[];
-   for(const t of result.targets)originals.push(await read(t.id));
+   const originals=await group(result.targets.map(t=>t.id));
    if(originals.some((r,i)=>r.version!==result.targets[i].version)){
     const newer=await read(pins.idx);
     if(newer.version>base.version)continue;
@@ -170,7 +216,7 @@ finally:
 
  save.reportIncident=async(input)=>{
   const {who,url,ownerId,pins,event}=input;
-  const base=await read(pins.idx),tree=await read(pins.org),ledger=await read(ownerId);
+  const [base,tree,ledger]=await group([pins.idx,pins.org,ownerId]);
   const s={who,url,ownerId,pins,event,base,tree,ledger};
   const out=JSON.parse(await shell(node+quote(codeDir+'/save-check.mjs')+" --watch-report <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN"));
   if(out.status!=='ready')return out;

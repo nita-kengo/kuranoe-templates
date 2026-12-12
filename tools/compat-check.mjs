@@ -9,6 +9,7 @@ const dir=import.meta.dirname;
 const text=name=>readFileSync(join(dir,name),'utf8');
 const known=readdirSync(dir).filter(p=>p.endsWith('.test.mjs')).sort();
 const groups=[
+ {roles:gate.required.map(r=>r.role),files:['turn.cjs','turn-view.mjs','turn-bundle.py'],all:true},
  {roles:['signal','poll'],files:['ledger-watch.cjs','ledger-watch-host.cjs'],tests:['ledger-watch','save-check','ledger-alert']},
  {roles:['directory','publisher'],files:['ledger-overview.mjs','workspace.mjs'],tests:['handover','inbox-check','ledger-overview','save-check']},
  {roles:['risk','service','lab','signal','poll'],files:['ledger-host.cjs','ledger-bridge.cjs','ledger-writer.cjs','save-check.mjs'],tests:['handover','save-check','direct-ledger','ledger-alert','ledger-watch']},

@@ -466,3 +466,34 @@ await runWatch({tools,save,input,checkpoint,routeId,folderId,codeDir,privateDir,
 3. 開発統括と取締役会が同じ確定索引と正本で ledger-overview.mjs の registrationPlan(index, tree, change) を実行する。change の name、parent、url、id、version、sha256、key、date は順に新設部署名、上位部署名、現行会話URL、初期台帳ID、整数版、ハッシュ、取締役会の依頼便キー、日付。開発統括が戻り値の notice 一行を同じ案件の新便で取締役会に直接送る。
 4. 取締役会が save.syncDirectory の通常の担当・固定IDに publish: true と handover: {kind: 'registration', change, notice} を加える。ここの notice は統括の返信便キー。処理は両台帳で依頼・返信の原文を照合し、新設台帳を再取得して検査する。取締役会が上位部署の子に一行だけ追加し、索引に同じ台帳を追加する。旧登録、便番号、総件数を保持する。正本が先に改版されたときは新しい予定版とハッシュで事前通知を取り直す。
 5. 最新の正本・索引で所属、現行URL、所有部署・ID・版・ハッシュを読み返してから新設担当が通常の初回連携に進む。未登録時の原稿は受領履歴に数えない。
+
+## 「次」の短い共通入口（DEV-048）
+
+後継・新設を含む各部署は、本人の指定に基づいて既存手順で確定した binding（who、url、ownerId、pins、必要時 pending）を使う。以下は Work で公式リポジトリを templates に取得済みの場合。新しい環境では先に nita-kengo/kuranoe-templates を一括取得する。privateDir はこの担当が使う永続可能な非公開作業ディレクトリの絶対パス。共用の定期設定欄へ台帳情報を書かない。
+
+```js
+// 取得したソースはツール内部でのみ使用し、AIには表示しない。
+const r = await tools.exec_command({cmd:
+  'git -C templates fetch -q origin main && git -C templates rev-parse FETCH_HEAD && git -C templates show FETCH_HEAD:tools/turn.cjs',
+  max_output_tokens: 6000})
+if (r.exit_code !== 0) throw Error('共通入口の取得を確認してください')
+const [revision, ...source] = r.output.split('\n')
+const m = {exports: {}}
+Function('module', source.join('\n'))(m)
+const turn = await m.exports({tools, repo: 'templates', revision, privateDir, binding})
+const inbox = await turn.inspect('next')
+```
+
+初回は確定コミットの全実行ファイルを一括展開する。同じ版は各ファイルの Git オブジェクトと照合して再利用し、新版・欠損・破損は別の作業先に展開する。版確定と入口読み取りの間で違うコミットを混ぜない。開始時の取得は一括。以後の受信照会では最新メタデータと手元の SHA-256・所有部署を照合し、改版・欠損分を再取得する。メタデータが不明なら固定IDから取り直す。
+
+- 通常の受信確認は `turn.inspect('check')`、単独の「次」には `turn.inspect('next')`。新着の key、digest、original と未完了案件の状態・次担当・保留条件を扱う。回答済みの同じ確認に限り、前回結果の cursor を渡すと変更分だけ返る。結果を受け取れなかった場合、新スレが原文を初めて確認する場合は cursor を省く。pending は差分件数ではなく全未受領数。開発統括の点検は独立警報も照合し、確認済み警報の行は第3引数で渡す。
+- 同時に決まった項目を `turn.commit({items, records})` に渡す。items は登録順の {key, digest, summary}。records は各案件に対する従来の record データに expected を加える。現存案件は inspect の version、新規案件は null を使う。一つの案件に一つの決定を渡す。受領だけ、複数記録だけでもよい。どちらも空なら書込み0回。未判断の案件や返信待ちをまとめるために既に決まった受領を待たせない。
+- 受領・月別履歴・進捗記録を一つの自部署DBトランザクションにし、索引の予約、DB保存、索引確定の各段階で条件付き保存と再読を行う。受領だけでは案件を完了しない。凍結・本人判断待ちの解除は結合処理の対象外。古い決定は受領を含む当該準備を取り消し、入力を再読する。受領自体が決まっていれば items だけで進める。送付・必須返信は従来の send を `turn.apply(request)` で行い、宛先の受信欄と照合して本人に原文を示す。配送はこの結合から独立して進める。
+- 他部署の予約中は索引だけを取得して最大6試行。待機と再照合は入口内で行う。上限で busy、自部署の未確定予約は reconcile。保存後の応答不明時は原本と予約を照合する。保存を再送しない。詳しい操作履歴は非公開の operations.jsonl で確認できる。
+- 処理開始から60秒以上なら直後に `turn.finish(cursor)` で再確認し、新着を登録順に処理する。追加分も同じ条件を適用する。応答直前は所要時間を問わず再確認する。単独の一覧・一・１・1 は従来の分類を適用し、開始時と終了直前に `turn.inspect('overview')` で最新の一覧を組み立てる。番号選択が優先される場合は従来どおり。照会では commit や apply を呼ばない。
+
+### 比較試験と並行更新
+
+`node --experimental-sqlite --disable-warning=ExperimentalWarning --test --test-name-pattern '便34' tools/save-check.test.mjs` は架空の同一3便・別案件の記録1件・返信0件で変更前後を比較する。開始・終了の照会をそろえ、返却JSONと作成した要求JSONそれぞれのUnicode文字数、ローカル経過ミリ秒、取得ファイル数・バイト・取得呼出数、保存数を出力する。実トークン・会話全体の生成量・Pro利用枠は計測できない。手元の試験では条件付き保存が6回から3回になった。ネットワーク・本番競合・担当の判断を含む60〜90秒の目標は各部署の実測で評価する。
+
+索引を部署別に分割すると独立した受領・記録の並行化が見込める。現行の全社共通採番、複数宛先の送信控え先行保存、一覧の整合、途中復旧の判定は同じ索引に依存する。構造変更を採用する前に、複製環境で部署別更新を並行実行し、現行索引との二重集計・月別照合・配送再開を比較する。移行するときは旧索引を正本として検証を開始し、差分が一致した境界でのみ切替、競合時は書込を止めて確定分を照合して旧索引の経路へ戻す。今回の本番形式は従来どおり。

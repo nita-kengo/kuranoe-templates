@@ -107,6 +107,28 @@ function accept(db,owner,key,summary,expectedDigest,now){
  assert(one(db,'SELECT receipt FROM history WHERE key=?',key).receipt===summary);
  return true;
 }
+export const jobVersion=row=>row?hash(JSON.stringify(row)):null;
+function recordJob(db,owner,{event,job:k,kind,text,state,decision,next,assignee,hold,resume,artifact},now){
+ assert(event && k && kind && text && state && owner!=='ThreadDeck');
+ assert(['進行中','完了','保留','本人判断待ち','未着手','凍結','確認待ち'].includes(state));
+ const fields=[state,decision,next,assignee||owner,hold,resume,artifact].map(x=>x??null);
+ if(['保留','本人判断待ち','確認待ち'].includes(state))assert(hold && resume);
+ const id='job:'+event,raw=JSON.stringify({text,fields});
+ if(one(db,'SELECT event FROM journal WHERE event=?',id)){note(db,id,k,kind,raw,'owner',now);return false}
+ job(db,k,owner);note(db,id,k,kind,raw,'owner',now);
+ run(db,'UPDATE jobs SET state=?,decision=?,next_step=?,assignee=?,hold_reason=?,resume_when=?,artifact=?,updated=? WHERE job=?',...fields,now,k);return true;
+}
+function acceptMany(db,owner,items,now){
+ assert(owner!=='ThreadDeck'&&Array.isArray(items)&&items.length>0);
+ const pending=rows(db,'SELECT key FROM inbox ORDER BY (SELECT m.rowid FROM mail m WHERE m.key=inbox.key) LIMIT ?',items.length);
+ assert.deepEqual(items.map(x=>x.key),pending.map(x=>x.key),'stale or unordered batch');
+ for(const x of items){
+ assert.deepEqual(Object.keys(x).sort(),['digest','key','summary']);
+ assert(typeof x.summary==='string'&&x.summary.trim());
+ assert(accept(db,owner,x.key,x.summary,x.digest,now),'already received');
+ }
+ return items.map(x=>x.key);
+}
 // Human-confirmed titles identify one succession even while its new URL is unknown.
 export function handoverRequest({owner,number,from,previous,successor}){
  assert(Object.hasOwn(aliases,owner)&&owner!=='ThreadDeck'&&Number.isSafeInteger(number)&&number>0);
@@ -121,34 +143,24 @@ export function bind(owner,path) {
  const me=(f,ro=false)=>{const db=open(path,owner,false,ro);try{return ro?f(db):tx(db,()=>f(db))}finally{db.close()}};
  return Object.freeze({
   read:key=>me(db=>one(db,'SELECT * FROM mail WHERE key=?',key),true),
-  record({event,job:k,kind,text,state,decision,next,assignee,hold,resume,artifact}){
-   assert(event && k && kind && text && state && owner!=='ThreadDeck');
-   assert(['進行中','完了','保留','本人判断待ち','未着手','凍結','確認待ち'].includes(state));
-   const fields=[state,decision,next,assignee||owner,hold,resume,artifact].map(x=>x??null);
-   if(['保留','本人判断待ち','確認待ち'].includes(state))assert(hold && resume);
-   return me(db=>{
-    const id='job:'+event,raw=JSON.stringify({text,fields}),now=stamp();
-    if(one(db,'SELECT event FROM journal WHERE event=?',id)){note(db,id,k,kind,raw,'owner',now);return false}
-    job(db,k,owner);note(db,id,k,kind,raw,'owner',now);
-    run(db,'UPDATE jobs SET state=?,decision=?,next_step=?,assignee=?,hold_reason=?,resume_when=?,artifact=?,updated=? WHERE job=?',...fields,now,k);return true;
-   })
-  },
+  record(data){return me(db=>recordJob(db,owner,data,stamp()))},
   receive(key,summary,expectedDigest){
    assert(owner!=='ThreadDeck'&&summary?.trim()&&expectedDigest);
    return me(db=>accept(db,owner,key,summary,expectedDigest,stamp()));
   },
-  receiveMany(items){
-   assert(owner!=='ThreadDeck'&&Array.isArray(items)&&items.length>0);
+  receiveMany(items){return me(db=>acceptMany(db,owner,items,stamp()))},
+  batch(items,records){
+   assert(owner!=='ThreadDeck'&&Array.isArray(items)&&Array.isArray(records)&&records.length);
+   assert(new Set(records.map(r=>r.job)).size===records.length,'one decision per job');
    return me(db=>{
-    const pending=rows(db,'SELECT key FROM inbox ORDER BY (SELECT m.rowid FROM mail m WHERE m.key=inbox.key) LIMIT ?',items.length);
-    assert.deepEqual(items.map(x=>x.key),pending.map(x=>x.key),'stale or unordered batch');
-    const now=stamp();
-    for(const x of items){
-     assert.deepEqual(Object.keys(x).sort(),['digest','key','summary']);
-     assert(typeof x.summary==='string'&&x.summary.trim());
-     assert(accept(db,owner,x.key,x.summary,x.digest,now),'already received');
+    for(const r of records){
+     const prior=one(db,'SELECT * FROM jobs WHERE job=?',r.job);
+     assert.equal(r.expected,jobVersion(prior),'stale job decision');
+     if(['凍結','本人判断待ち'].includes(prior?.state))assert.equal(r.state,prior.state,'protected job');
     }
-    return items.map(x=>x.key);
+    const now=stamp(),keys=items.length?acceptMany(db,owner,items,now):[];
+    for(const r of records)assert(recordJob(db,owner,r,now),'already recorded');
+    return keys;
    });
   },
   send({caseId,number,to,subject,body,parents=[]}){

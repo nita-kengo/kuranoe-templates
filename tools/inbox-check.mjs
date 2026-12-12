@@ -104,7 +104,7 @@ export async function check(dir,owner,url,receipts,{latest,next=false,originals}
   d.cases===new Set(d.pendingKeys.map(x=>x.split('/')[0])).size&&
   Number.isSafeInteger(d.received)&&d.received>=0&&d.incoming===d.pending+d.received,'summary');
  verifyHistory(path,d);
- if(originals||d.pending||next){
+ if(d.pending||next){
   const {read}=await import('./direct-ledger.mjs');
   const full=read(index,dir,owner,url);
   need(!full.updating&&JSON.stringify(full.pending.map(m=>m.key))===JSON.stringify(d.pendingKeys),'pending keys');

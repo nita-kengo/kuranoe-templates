@@ -1,8 +1,9 @@
+import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,rmSync,copyFileSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,rmSync,copyFileSync,readdirSync} from 'node:fs';
 import {init,filename,hash,bind} from './work-ledger.mjs';
 import {audit,stage} from './direct-ledger.mjs';
 import {directoryDigest} from './workspace.mjs';
@@ -977,4 +978,184 @@ test('監視は全件の実保存を照合した予約の索引だけを確定�
  assert.throws(()=>prepare({...complete,expected:{...expected,progress:'changed'}}));
  assert.throws(()=>prepare({...complete,who:to}));
  assert.equal(watchStep({...s,proofs:[s.proofs[0],{...s.proofs[1],version:8}]}).phase,'version_conflict');
+});
+
+test('便34・同一台帳の受領3件と決定1件を1予約で保存し、前後を同じ模擬環境で比較',async t=>{
+ const results=[];
+ for(const compact of [false,true]){
+  const a=store(t),input=simulatedInbox(a,3),stats={files:0,bytes:0,groups:0,metadata:0,waits:0};
+  const measured=async id=>{
+   const r=await a.read(id);stats.files++;stats.bytes+=readFileSync(r.workspace_path).length;return r;
+  };
+  const reader=async id=>{stats.groups++;return measured(id)};
+  if(compact)reader.many=async ids=>{stats.groups++;return Promise.all(ids.map(measured))};
+  const api={...a.api,ledgerVerifyById:true,compactTurn:compact,
+   mcp__codex_apps__library_search:async arg=>{stats.metadata++;return a.api.mcp__codex_apps__library_search(arg)}};
+  const host=connect(api,reader,save,import.meta.dirname,a.file('compare.log'),async()=>{stats.waits++});
+  const {items}=input.request.data;
+  const record={job:'DEV-452',event:'progress1',state:'進行中',kind:'進捗',text:'検査を開始した。'};
+  const aiIn=[],aiOut=[],start=performance.now();
+  const full=async()=>JSON.parse(readFileSync((await host.inspectTurn({...input,purpose:'next'})).path));
+  const before=await full();assert.equal(before.letters.length,3);aiIn.push(before);
+  const send=async request=>{
+   aiOut.push(request);
+   const r=await host.runWhenFree({...input,request});assert.equal(r.status,'verified');
+   aiIn.push(compact?{status:r.status,attempt:r.attempt,operation:r.operation,indexVersion:r.done.version,ownerVersion:r.versions[to].version}:r);
+  };
+  if(compact)await send({action:'receiveMany',data:{items,records:[{...record,expected:null}]}});
+  else{await send(input.request);await send({action:'record',data:record})}
+  const after=JSON.parse(readFileSync((await host.inspectTurn({...input,purpose:'next',cursor:before.cursor})).path));
+  aiIn.push(after);assert.equal(after.pending,0);
+  assert.equal(after.jobs.find(r=>r.job===record.job).state,'進行中');
+  const elapsedMs=Math.round(performance.now()-start);
+  const count=sequence=>sequence.reduce((acc,v)=>acc+Array.from(JSON.stringify(v)).length,0);
+  results.push({compact,elapsedMs,...stats,writes:a.writes.length,returnedChars:count(aiIn),requestChars:count(aiOut)});
+  const clean=await host.inspectTurn({...input,purpose:'next',cursor:after.cursor});
+  assert.equal(clean.fetched,0);
+  assert.deepEqual(JSON.parse(readFileSync(clean.path)).jobs,[]);
+  assert.equal(a.writes.length,compact?3:6);
+  await assert.rejects(host.runWhenFree({...input,request:{action:'receiveMany',data:{items,records:[{...record,expected:null}]}}}));
+  assert.equal(a.writes.length,compact?3:6);
+ }
+ const [old,now]=results;
+ assert(now.files<old.files&&now.groups<old.groups);
+ assert(now.returnedChars+now.requestChars<old.returnedChars+old.requestChars);
+ console.log('turn-comparison '+JSON.stringify(results));
+});
+
+test('便別要約・月別履歴と複数案件を原子的に保存し、末尾失敗・他部署・凍結・古い決定を拒絶',t=>{
+ const a=store(t),input=simulatedInbox(a,3),items=input.request.data.items;
+ const actor=bind(to,a.file(filename(to)));
+ const rec=(job,event)=>({job,event,kind:'進捗',text:'確認',state:'進行中',expected:null});
+ const first=rec('DEV-503','r1'),second=rec('DEV-504','r2');
+ assert.throws(()=>actor.batch(items,[first,{...second,text:''}]));
+ assert.throws(()=>actor.batch(items,[first,{...second,expected:'old'}]));
+ assert.throws(()=>bind(board,a.file(filename(board))).batch(items,[first]));
+ assert.equal(actor.read(items[0].key).digest,items[0].digest);
+ assert.throws(()=>actor.batch([items[1]],[first]));
+ assert.deepEqual(actor.batch(items,[first,second]),items.map(r=>r.key));
+ assert.throws(()=>actor.batch(items,[first]));
+ const db=new DatabaseSync(a.file(filename(to)),{readOnly:true});
+ assert.equal(db.prepare('select count(*) n from history').get().n,3);
+ assert.equal(db.prepare("select count(*) n from jobs where state='進行中'").get().n,2);
+ assert.equal(db.prepare("select count(distinct month) n from history").get().n,1);db.close();
+ const frozen={...rec('DEV-555','freeze'),state:'凍結'};actor.record(frozen);
+ const c=new DatabaseSync(a.file(filename(to)),{readOnly:true});
+ const expected=hash(JSON.stringify(c.prepare('select * from jobs where job=?').get(frozen.job)));c.close();
+ assert.throws(()=>actor.batch([],[{...frozen,event:'thaw',state:'進行中',expected}]),/protected job/);
+});
+
+test('競合中に索引だけを取得し、解除後に三原本を照合して一度だけ保存',async t=>{
+ const a=store(t,{busy:2}),calls=[],waits=[];
+ const reader=async id=>{calls.push(id);return a.read(id)};
+ reader.many=ids=>Promise.all(ids.map(reader));
+ const host=connect({...a.api,compactTurn:true},reader,save,import.meta.dirname,a.file('fast.log'),ms=>waits.push(ms));
+ const r=await host.runWhenFree(a.input);
+ assert.deepEqual(calls.slice(0,3),['index','index','index']);
+ assert.equal(r.attempt,3);assert.equal(waits.length,2);assert.deepEqual(a.writes,['index',who,to,'index']);
+});
+
+test('差分カーソルは未受領を維持し、新着だけを返す。欠損・破損・不明版では原本を再取得',async t=>{
+ const a=store(t),input=simulatedInbox(a,1),host=connect(a.api,a.read,save,import.meta.dirname,a.file('view.log'));
+ const peek=async cursor=>{
+  const r=await host.inspectTurn({...input,purpose:'next',cursor});
+  return {...JSON.parse(readFileSync(r.path)),fetched:r.fetched};
+ };
+ const cold=await peek();assert.equal(cold.fetched,3);assert.equal(cold.letters.length,1);
+ const warm=await peek(cold.cursor);assert.equal(warm.fetched,0);assert.equal(warm.pending,1);assert.deepEqual(warm.letters,[]);
+ const path=join(a.file('views'),readdirSync(a.file('views'))[0],'latest.json'),rows=JSON.parse(readFileSync(path)).rows;
+ writeFileSync(rows[0].path,'broken');rmSync(rows[1].path);
+ assert.equal((await peek(warm.cursor)).fetched,2);
+ const extra=await host.runWhenFree({...a.input,request:{action:'send',data:{caseId:'DEV-451',number:2,to:[to],subject:'追加',body:'追加原文'}}});
+ assert.equal(extra.status,'verified');const next=await peek(warm.cursor);
+ assert.equal(next.pending,2);assert.deepEqual(next.letters.map(r=>r.key),['DEV-451/2']);
+ assert.equal((await peek('missing')).letters.length,2);
+ const report=JSON.parse(readFileSync((await host.inspectTurn({...input,purpose:'overview'})).path));
+ assert.match(report.overview,/未受領/);assert.equal(a.writes.length,4);
+});
+
+import openTurn from './turn.cjs';
+test('短い入口で初回一括取得、再利用、破損修復、改版と空受信欄の無書込みを確認',async t=>{
+ const a=store(t),repo=a.file('source'),dir=join(repo,'tools');
+ mkdirSync(dir,{recursive:true});
+ for(const n of readdirSync(import.meta.dirname).filter(n=>/\.(py|mjs|cjs)$/.test(n)&&!n.endsWith('.test.mjs')))
+  copyFileSync(join(import.meta.dirname,n),join(dir,n));
+ const git=(...args)=>execFileSync('git',['-C',repo,...args],{encoding:'utf8'}).trim();
+ git('init','-q');git('add','tools');
+ const commit=()=>{git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture');return git('rev-parse','HEAD')};
+ let revision=commit();const calls=[];
+ const api={...a.api,mcp__codex_apps__library_prepare_materialize:async({items,destination})=>{
+  calls.push(items.length);
+  const transfers=await Promise.all(items.map(async({library_file_id:id})=>{
+   const r=await a.read(id),name=r.workspace_path.split('/').pop(),p=join(destination.directory,name);
+   copyFileSync(r.workspace_path,p);
+   execFileSync('python3',['-c',"import os,sys; p,i,v=sys.argv[1:];os.chmod(p,0o600);os.setxattr(p,'user.library-file-id',i.encode());os.setxattr(p,'user.library-file-version',v.encode())",p,id,String(r.current_version_number)]);
+   return {library_file_id:id,current_version_number:r.current_version_number,file_name:name,workspace_path:p};
+  }));return {structuredContent:{transfers:transfers.reverse()}};
+ }};
+ const privateDir=a.file('private'),binding={...a.input,who:to,ownerId:to,url:JSON.parse(readFileSync(a.file(idx))).departments.find(d=>d.name===to).url};
+ const open=()=>openTurn({tools:api,repo,revision,privateDir,binding});
+ const first=await open();assert(first.installed);
+ const start=await first.inspect('next');assert.equal(start.pending,0);assert.deepEqual(calls,[3]);
+ const warm=await open();assert.equal(warm.installed,false);
+ assert.equal((await warm.finish(start.cursor)).pending,0);assert.deepEqual(calls,[3]);
+ assert.deepEqual(await warm.commit({}),{status:'unchanged'});
+ assert.deepEqual(a.writes,[]);
+ const corrupt=join(privateDir,'runtime',readdirSync(join(privateDir,'runtime')).find(n=>n.startsWith(revision)),'ledger-host.cjs');
+ writeFileSync(corrupt,'broken');assert.equal((await open()).installed,true);
+ writeFileSync(join(dir,'extra.mjs'),'// new release\n');git('add','tools');revision=commit();
+ assert.equal((await open()).installed,true);
+ // Exercise the normal new entry and batch transfer path through all three writes.
+ const input=simulatedInbox(a,3);
+ // Simulate freshly visible input using normal metadata increments.
+ for(const id of ['index',to,who])a.objects.get(id).version++;
+ const ix=JSON.parse(readFileSync(a.file(idx)));
+ for(const d of ix.departments)if([to,who].includes(d.name))d.version++;
+ writeFileSync(a.file(idx),JSON.stringify(ix));
+ const check=await warm.inspect('next');assert.equal(check.pending,3);
+ const out=await warm.commit({items:input.request.data.items,records:[{job:'DEV-600',event:'checked',expected:null,state:'進行中',text:'結果',kind:'進捗'}]});
+ assert.equal(out.status,'verified');assert.deepEqual(a.writes,['index',to,'index']);
+ assert.equal((await warm.finish(check.cursor)).pending,0);
+});
+test('結合保存後の応答喪失から、受領と記録を再実行せず索引だけを確定',async t=>{
+ const a=store(t),input=simulatedInbox(a,3),record={job:'DEV-590',event:'one',text:'記録',kind:'進捗',state:'進行中',expected:null};
+ let lose=true;
+ const api={...a.api,compactTurn:true,mcp__codex_apps__library_replace_library_file:async req=>{
+  const result=await a.api.mcp__codex_apps__library_replace_library_file(req);
+  if(lose&&req.library_file_id===to){lose=false;throw Error('response lost')}
+  return result;
+ }};
+ const host=connect(api,a.read,save,import.meta.dirname,a.file('lost.log'));
+ const req={...input,request:{...input.request,data:{...input.request.data,records:[record]}}};
+ await assert.rejects(host.runWhenFree(req),e=>e.unconfirmed);
+ assert.deepEqual(a.writes,['index',to]);assert.equal((await host.runWhenFree(req)).status,'reconcile');
+ const expected=await host.observeReservation(a.input);assert.equal(expected.phase,'all_saved');
+ assert.equal((await host.completeReservation({...a.input,expected})).status,'verified');
+ assert.deepEqual(a.writes,['index',to,'index']);
+ assert.equal((await host.checkAccess(input)).pending,0);
+});
+
+test('二部署が同時に記録を開始しても順に確定し、別部署の状態と版を保つ',async t=>{
+ const a=store(t);
+ let reserveSeen,wakeOwner,finished;
+ const reserved=new Promise(r=>{reserveSeen=r}),release=new Promise(r=>{wakeOwner=r}),done=new Promise(r=>{finished=r});
+ let held=false,waits=0;
+ const firstApi={...a.api,compactTurn:true,mcp__codex_apps__library_replace_library_file:async req=>{
+  const saved=await a.api.mcp__codex_apps__library_replace_library_file(req);
+  if(!held&&req.library_file_id==='index'){held=true;reserveSeen();await release}
+  return saved;
+ }};
+ const h1=connect(firstApi,a.read,save,import.meta.dirname,a.file('first.log'));
+ const h2=connect({...a.api,compactTurn:true},a.read,save,import.meta.dirname,a.file('second.log'),async()=>{waits++;wakeOwner();await done});
+ const row=JSON.parse(readFileSync(a.file(idx))).departments.find(d=>d.name===to);
+ const data={records:[{job:'DEV-600',event:'test',state:'進行中',kind:'進捗',text:'初回',expected:null}]};
+ const first=h1.runWhenFree({...a.input,request:{action:'record',data}}).finally(finished);
+ await reserved;
+ const [one,two]=await Promise.all([first,h2.runWhenFree({...a.input,who:to,ownerId:to,url:row.url,request:{action:'record',data}})]);
+ assert.equal(one.status,'verified');assert.equal(two.status,'verified');assert.equal(waits,1);
+ assert.deepEqual(a.writes,['index',who,'index','index',to,'index']);
+ const ix=JSON.parse(readFileSync(two.done.path));assert(!ix.operation);
+ for(const d of ix.departments.filter(d=>[to,who].includes(d.name))){
+  assert.equal(d.version,4);assert.equal(d.progress[0].job,'DEV-600');
+ }
 });

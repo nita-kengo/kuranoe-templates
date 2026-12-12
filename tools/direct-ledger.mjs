@@ -3,7 +3,7 @@
 import {waitingForBoard} from './workspace.mjs';
 import {patch,remember} from './ledger-delta.mjs';
 import {DatabaseSync} from 'node:sqlite';
-import {readFileSync,writeFileSync,copyFileSync,mkdirSync,existsSync} from 'node:fs';
+import {readFileSync,writeFileSync,copyFileSync,chmodSync,mkdirSync,existsSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
@@ -203,7 +203,7 @@ export function stage(index,dir,owner,url,req,output,actual){
  const p=n=>join(output,find(n).file);
  for(const n of names){
   const row=find(n),src=join(dir,row.file);assert.equal(sha(src),row.sha256,'stale '+n);
-  copyFileSync(src,p(n));assert.equal(sha(p(n)),row.sha256);
+  copyFileSync(src,p(n));chmodSync(p(n),0o600);assert.equal(sha(p(n)),row.sha256);
   inspect(p(n),n);
  }
  const actor=bind(owner,p(owner));let key;
@@ -211,9 +211,16 @@ export function stage(index,dir,owner,url,req,output,actual){
   key=actor.send(data);
   for(const dest of data.to)actor.deliver(key,dest,p(dest));
  }else if(action==='receiveMany'){
-  assert.deepEqual(Object.keys(data),['items']);key=actor.receiveMany(data.items);
+  if(Object.hasOwn(data,'records')){
+   assert.deepEqual(Object.keys(data).sort(),['items','records']);assert(data.items.length);
+   key=actor.batch(data.items,data.records);
+  }else{
+   assert.deepEqual(Object.keys(data),['items']);key=actor.receiveMany(data.items);
+  }
  }else if(action==='receive'){
   key=data.key;assert(actor.receive(key,data.summary,data.digest),'already received');
+ }else if(Object.hasOwn(data,'records')){
+  assert.deepEqual(Object.keys(data),['records']);actor.batch([],data.records);
  }else assert(actor.record(data),'already recorded');
  const changes=names.map(n=>{
   const row=find(n),x=summary(row,output);

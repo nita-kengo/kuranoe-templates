@@ -1,6 +1,6 @@
 // Host integration only. No IDs, names, locations or methods from envelopes.
 // Trusted callbacks use the same storage contract as native versioned I/O.
-module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,codeDir,auditPath,transferHelper,
+module.exports=function bridge({diagnostics=true,trace,batchReads=false,tools,connect,writer,codeDir,auditPath,transferHelper,
  exec=tools?.exec_command,readLatest,prepareTransfer=tools?.mcp__codex_apps__library_prepare_materialize,replaceVersioned=tools?.mcp__codex_apps__library_replace_library_file}){
  const need=(v,m)=>{if(!v)throw Error(m)};
  const path=p=>typeof p==='string'&&p.startsWith('/')&&!/[\x00-\x1f]/.test(p);
@@ -14,7 +14,7 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
  const restrict=host=>{
   if(!missing.length)return host;
   const blocked=async()=>{throw Error('read only: missing '+missing.join(','))};
-  return Object.assign(blocked,{runWhenFree:blocked,syncDirectory:blocked,completeReservation:blocked,reportIncident:blocked,observeReservation:input=>host.observeReservation(input),
+  return Object.assign(blocked,{runWhenFree:blocked,syncDirectory:blocked,completeReservation:blocked,reportIncident:blocked,observeReservation:input=>host.observeReservation(input),inspectTurn:input=>host.inspectTurn(input),
    checkAccess:async input=>{
     const result=await host.checkAccess(input);
     return {...result,status:'checked_read_only',missing:[...missing]};
@@ -64,7 +64,7 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
  };
  // A separate trace per invocation. No shared mutable state between jobs.
  if(diagnostics){
-  const raw={diagnostics:false,tools,connect,writer,codeDir,auditPath,transferHelper,exec,readLatest,prepareTransfer,replaceVersioned};
+  const raw={diagnostics:false,batchReads,tools,connect,writer,codeDir,auditPath,transferHelper,exec,readLatest,prepareTransfer,replaceVersioned};
   const run=method=>async input=>{
    const {pins={},ownerId}=input;
    const targets=new Map([[pins.idx,'index'],[pins.org,'tree'],[ownerId,'own_ledger']]);
@@ -138,7 +138,7 @@ module.exports=function bridge({diagnostics=true,trace,tools,connect,writer,code
     throw error;
    }
   };
-  return Object.assign(run('save'),{checkAccess:run('checkAccess'),runWhenFree:run('runWhenFree'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
+  return Object.assign(run('save'),{checkAccess:run('checkAccess'),inspectTurn:run('inspectTurn'),runWhenFree:run('runWhenFree'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
  }
  // Select private storage before fetching any originals. Only the disposable
  // probe carries a test attribute. Never write identity attributes here.
@@ -215,7 +215,8 @@ else: sys.exit(1)`)+" "+quote(auditPath));
  if(readLatest===undefined){
   need(typeof prepareTransfer==='function','missing prepareTransfer or readLatest');
   let setup;
-  readLatest=async id=>{
+  const fetchMany=async ids=>{
+   need(ids.length>0&&ids.length<=20&&new Set(ids).size===ids.length,'invalid batch');
    trace?.next('transfer','transfer_failed');
    setup??=(async()=>{
     const root=await chooseRoot();
@@ -227,14 +228,25 @@ else: sys.exit(1)`)+" "+quote(auditPath));
    need(path(base)&&base.startsWith(root+'/'),'private read directory');
    trace?.next('fetch','transfer_failed');
    const q=unwrap(await prepareTransfer({
-    items:[{library_file_id:id}],destination:{directory:base}}));
-   // Accept a native single transfer too. Never infer a missing identity
-   // from the request or pick the first of several possible receipts.
+    items:ids.map(library_file_id=>({library_file_id})),destination:{directory:base}}));
    const body=q.result===undefined?q:unwrap(q.result);
+   // Some providers return only one member of a multi-file read. Discard
+   // that partial delivery and obtain new independently verified singletons.
    const formats=[body.transfers,body.results,body.library_file_id===undefined?undefined:[body]]
     .filter(x=>x!==undefined);
-   need(formats.length===1&&Array.isArray(formats[0])&&formats[0].length===1,'ambiguous download');
-   const t=unwrap(formats[0][0]);
+   need(formats.length===1&&Array.isArray(formats[0]),'ambiguous download');
+   if(ids.length>1&&formats[0].length>0&&formats[0].length<ids.length){
+    const subset=formats[0].map(r=>unwrap(r).library_file_id);
+    need(new Set(subset).size===subset.length&&subset.every(id=>ids.includes(id)),'ambiguous download');
+    return Promise.all(ids.map(async id=>(await fetchMany([id]))[0]));
+   }
+   need(formats[0].length===ids.length,'ambiguous download');
+   const rows=formats[0].map(unwrap);
+   need(new Set(rows.map(r=>r.file_name)).size===rows.length,'duplicate local filename');
+   return Promise.all(ids.map(async id=>{
+   const hits=rows.filter(r=>r.library_file_id===id);
+   need(hits.length===1,'ambiguous download');
+   const t=hits[0];
    metadata(t,id);
    // Resolve the mode for every transfer, including post-write readback.
    // Only the official helper handles the opaque transfer descriptor.
@@ -274,13 +286,15 @@ print('ok')`)+" <<'INPUT'\n"+JSON.stringify([p,id,t.current_version_number,t.siz
     need(local,'missing transfer helper');
    }
    return {...t,workspace_path:p};
+   }));
   };
+  readLatest=async id=>(await fetchMany([id]))[0];
+  if(batchReads)readLatest.many=fetchMany;
  }
  need(typeof readLatest==='function','missing read method');
  const used=new Set();
- const readFile=async id=>{
-  trace?.start(id,custom?'custom':'unknown');
-  const r=unwrap(await readLatest(id)),p=r.workspace_path;
+ const confirmRead=async(id,result)=>{
+  const r=unwrap(result),p=r.workspace_path;
   if(custom)trace?.ok('fetch');
   trace?.next('fetch','receipt_missing');
   const version=metadata(r,id);
@@ -301,7 +315,17 @@ print("checked")`)+" <<'METADATA'\n"+JSON.stringify([p,id,version])+"\nMETADATA"
   return {workspace_path:p,library_file_id:id,current_version_number:version,
           status:'succeeded',local_metadata_applied:true};
  };
- const adapter={trace,exec_command:exec,ledgerVerifyById:true,
+ const readFile=async id=>{
+  trace?.start(id,custom?'custom':'unknown');
+  return confirmRead(id,await readLatest(id));
+ };
+ if(batchReads)readFile.many=async ids=>{
+  if(!readLatest.many)return Promise.all(ids.map(readFile));
+  const rows=await readLatest.many(ids);
+  return Promise.all(rows.map((r,i)=>confirmRead(ids[i],r)));
+ };
+ const adapter={trace,exec_command:exec,ledgerVerifyById:true,compactTurn:batchReads,
+  mcp__codex_apps__library_search:tools?.mcp__codex_apps__library_search,
   mcp__codex_apps__library_replace_library_file:async req=>{
    need(path(req.file)&&req.library_file_id&&Number.isSafeInteger(req.expected_current_version)&&
     req.expected_current_version>=0,'invalid conditional write');

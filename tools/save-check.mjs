@@ -2,7 +2,7 @@
 // No remote I/O. Only the host writer may use the result, once, immediately.
 import assert from 'node:assert/strict';
 import {basename,join,resolve,dirname} from 'node:path';
-import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,mkdirSync,rmSync,existsSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,mkdirSync,rmSync,existsSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {hash,filename,inspect,bind} from './work-ledger.mjs';
@@ -52,7 +52,7 @@ function delivery(src,actor,key,dest,before,after){
  const tmp=mkdtempSync(join(dirname(after),'check-'));
  try{
   const p=join(tmp,filename(dest));
-  copyFileSync(before,p);
+  copyFileSync(before,p);chmodSync(p,0o600);
   bind(actor,src).deliver(key,dest,p);
   need(sha(p)===sha(after),'not an exact delivery');
  }finally{rmSync(tmp,{recursive:true,force:true})}
@@ -242,6 +242,17 @@ export function directoryStep(s,write=false){
 // Reduce contention without ever reusing staged bytes after a lost race.
 // Only ordinary owner requests. Recovery, tree changes and migrations use
 // their separate verified paths. No input from a delivered envelope.
+export function queueState({who,url,ownerId,pins,base}){
+ live(base,pins.idx,base.version,names.idx,base.sha256);
+ const ix=json(base.path),d=ix.departments.find(x=>x.name===who);
+ need(ix.mode==='direct'&&ix.cutover?.at&&d?.url===url&&d.library_file_id===ownerId,'owner binding');
+ const op=ix.operation;
+ if(!op)return {status:'free'};
+ if(op.action==='syncDirectory')return {status:'busy'};
+ operation(ix,op,op.owner,op.url,{action:op.action,id:op.id});
+ need(ix.departments.some(d=>d.name===op.owner&&d.url===op.url),'unknown reservation');
+ return {status:op.owner===who?'reconcile':'busy'};
+}
 export function preflight(s){
  const {base,tree,pins,who,url,request}=s;
  live(base,pins.idx,base.version,names.idx,base.sha256);
@@ -474,7 +485,7 @@ export function prepare(s){
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  try{
-  const run=process.argv[2]==='--watch-report'?watchReport:process.argv[2]==='--watch'?watchStep:process.argv[2]==='--directory'?directoryStep:process.argv[2]==='--preflight'?preflight:prepare;
+  const run=process.argv[2]==='--queue'?queueState:process.argv[2]==='--watch-report'?watchReport:process.argv[2]==='--watch'?watchStep:process.argv[2]==='--directory'?directoryStep:process.argv[2]==='--preflight'?preflight:prepare;
   console.log(JSON.stringify(run(JSON.parse(readFileSync(0,'utf8')))));
  }
  catch(e){console.error(e.code||e.message.split('\n')[0]);process.exitCode=1}
