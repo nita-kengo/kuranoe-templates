@@ -63,5 +63,45 @@ def install(repo, revision, cache):
         return {'codeDir': str(directory), 'installed': True, 'revision': revision}
 
 
+def guides(repo, revision):
+    def read(path):
+        obj = revision + ':' + path
+        raw = subprocess.check_output(['git', '-C', repo, 'show', obj], stderr=subprocess.DEVNULL)
+        oid = subprocess.check_output(['git', '-C', repo, 'rev-parse', obj]).decode().strip()
+        if hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest() != oid:
+            raise ValueError('manual mismatch')
+        return raw.decode(), hashlib.sha256(raw).hexdigest()
+
+    name = 'tools/WORK-LEDGER.md'
+    src, digest = read(name)
+    manual, policy = read('COMMON-DEVELOPMENT.md')
+    if '## 全体部門の方針' not in manual or 'DEV-048' not in manual:
+        raise ValueError('missing policy')
+    out = dict(source=name, digest=digest, policy=policy)
+    sections = dict(common='本人指定 固定ID 版 ハッシュ 代理受領 凍結解除 承認代行 非公開 月別履歴 照会専用 上書き',
+                    start='名乗る resume 未確定 交代届 初回連携 URL未確認 保存能力',
+                    mail='原文 cursor 登録順 受領 commit 60秒 送信控え 再読 全宛先 返信全文 finish',
+                    board='取締役会 受領済み 未解決 旧URL 一担当 事前通知 独立照合 syncDirectory',
+                    recovery='未確定 操作ID 全宛先 版 ハッシュ 未保存分 応答喪失 再送 保留')
+    if src.count('<!-- turn:') != len(sections) or src.count('<!-- /turn -->') != len(sections):
+        raise ValueError('manual coverage')
+    for key, terms in sections.items():
+        marker = '<!-- turn:' + key + ' -->'
+        if src.count(marker) != 1:
+            raise ValueError('section mismatch')
+        head, tail = src.split(marker)
+        body, end, _ = tail.partition('<!-- /turn -->')
+        if not end or '<!--' in body or not all(word in body for word in terms.split()):
+            raise ValueError('incomplete safety coverage')
+        line = head.count('\n') + 2
+        out[key] = dict(lines=[line, line + len(body.strip().splitlines()) - 1], text=body.strip())
+    return out
+
+
 if __name__ == '__main__':
-    print(json.dumps(install(sys.argv[1], sys.argv[2], Path(sys.argv[3]).resolve())))
+    pkg = install(sys.argv[1], sys.argv[2], Path(sys.argv[3]).resolve())
+    try:
+        pkg['guides'] = guides(sys.argv[1], sys.argv[2])
+    except (subprocess.CalledProcessError, ValueError):
+        pkg['guides'] = None
+    print(json.dumps(pkg, ensure_ascii=False))

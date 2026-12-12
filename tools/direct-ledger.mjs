@@ -272,7 +272,13 @@ export function reconcile(index,dir,owner,url,id,live){
   const [job,no]=op.key.split('/');
   assert.equal(idx.nextNumbers[job]??1,Number(no));idx.nextNumbers[job]=Number(no)+1;
   const msg=bind(owner,join(dir,find(owner).file)).read(op.key);
-  for(const c of op.changes.slice(1))assert.equal(bind(c.name,join(dir,c.file)).read(op.key).digest,msg.digest);
+  assert(msg.sender===owner&&hash(msg.original)===msg.digest);
+  const targets=op.changes.slice(1).map(c=>c.name);
+  assert.equal(msg.original.split('\n')[2],'宛先　'+targets.join('、'));
+  for(const c of op.changes.slice(1)){
+   const m=bind(c.name,join(dir,c.file)).read(op.key);
+   assert(m.sender===owner&&m.digest===msg.digest&&m.original===msg.original&&find(c.name).pendingKeys.includes(op.key),'delivery mismatch');
+  }
  }
  if(op.action==='receiveMany'){
   const row=find(owner),db=new DatabaseSync(join(dir,row.file),{readOnly:true});

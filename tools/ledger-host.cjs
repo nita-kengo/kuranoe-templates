@@ -24,7 +24,7 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
   const sha256=(await shell('sha256sum -- '+quote(path))).slice(0,64);
   if(viaProvider&&sha256!==r.sha256)throw Error('provider bytes changed');
   tools.trace?.ok('content_hash');
-  return {id,path,version:r.current_version_number,sha256};
+  return {id,path,version:r.current_version_number,sha256,...(r.backing?{backing:r.backing}:{})};
  };
  const read=async id=>confirmed(id,await readFile(id));
  const group=async ids=>{
@@ -38,14 +38,49 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
   if(files.length!==ids.length)throw Error('incomplete acquisition');
   return Promise.all(files.map((r,i)=>confirmed(ids[i],r)));
  };
+ // Only a successful, unambiguous live lookup of the exact immutable versions
+ // may replace a pre-write body transfer. Never satisfy a readback this way.
+ const metadata=async required=>{
+  const lookup=tools.mcp__codex_apps__library_search;
+  if(!tools.compactTurn||!lookup)return null;
+  const unique=[...new Map(required.map(r=>[r.id,r])).values()];
+  if(unique.length>5||unique.some(r=>!r.backing))return null;
+  const name=r=>r.path.split('/').pop();
+  const valid=x=>x&&!x.isError&&!x.error&&x.success!==false&&x.ok!==false;
+  let data;
+  try{
+   const a=await lookup({search_query:unique.map(r=>({q:'"'+name(r)+'"',search_title_only:true})),result_format:'metadata_only',top_k:20});
+   const b=a?.structuredContent??JSON.parse(a.content[0].text);
+   data=b?.structuredContent??b;
+   if(![a,b,data].every(valid)||!Array.isArray(data.results)||data.next_cursor||data.has_more||data.truncated)return null;
+  }catch{return null}
+  const rows=[];
+  for(const r of unique){
+   const hits=data.results.filter(x=>x?.library_file_id===r.id||x?.name===name(r));
+   if(hits.length!==1)return null;
+   const x=hits[0];
+   if(!valid(x)||!['number','string'].includes(typeof x.version_id)||x.library_file_id!==r.id||x.name!==name(r)||!x.version_id&&x.version_id!==0||
+      !/^(0|[1-9]\d*)$/.test(String(x.version_id))||!Number.isSafeInteger(Number(x.version_id))||
+      Number(x.version_id)<r.version||!r.sha256||!r.backing||!x.file_id||
+      x.metadata?.version_id!=null&&String(x.metadata.version_id)!==String(x.version_id)||
+      x.metadata?.file_id!=null&&x.metadata.file_id!==x.file_id)return null;
+   if(Number(x.version_id)===r.version&&x.file_id!==r.backing)return null;
+   rows.push({id:r.id,version:Number(x.version_id),file:x.name});
+  }
+  return rows;
+ };
  const latest=async s=>{
   const required=[s.reservation||s.base,s.tree,s.remote];
   if(s.intent.action==='syncDirectory'||s.phase==='confirmReservation')required.push(...s.proofs);
   else if(s.handover&&['tree','reserve'].includes(s.phase))required.push(s.handover.evidence);
   if(s.phase==='reserve'&&s.repair)required.push(s.repair.actual);
-  if(s.phase==='ledger'&&s.slot>0)required.push(s.versions[s.who]);
+  if(s.phase==='ledger'&&s.slot>0)required.push(...Object.values(s.versions));
   if(['finish','cancel'].includes(s.phase))required.push(...Object.values(s.versions));
   if(tools.ledgerVerifyById===true){
+   if(['reserve','ledger','finish','publishDirectory','confirmDirectory'].includes(s.phase)&&!s.repair&&!s.sync){
+    const fresh=await metadata(required);
+    if(fresh)return {required,rows:fresh};
+   }
    // No name-search dependency. Check each distinct live file immediately
    // before writing. A failed read is never replaced by a cached receipt.
    const seen=new Map((await group([...new Set(required.map(r=>r.id))])).map(r=>[r.id,r])),rows=[];
@@ -97,10 +132,10 @@ finally:
  // Return a private artifact path. The caller reads the complete JSON in chunks.
  save.inspectTurn=async input=>{
   const {who,url,ownerId,pins,purpose='check',cursor}=input;
-  if(!['check','next','overview'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
+  if(!['check','next','overview','resume','board'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
   const privateDir=auditPath.slice(0,auditPath.lastIndexOf('/'));
-  const cfg={who,url,ownerId,pins,purpose,cursor,privateDir};
+  const cfg={who,url,ownerId,pins,purpose,cursor,privateDir,policy:input.policy};
   const invoke=(mode,s)=>shell(node+quote(codeDir+'/turn-view.mjs')+' '+mode+" <<'VIEW'\n"+JSON.stringify(s)+"\nVIEW").then(JSON.parse);
   const ids=[pins.idx,pins.org,ownerId],prior=await invoke('cache',cfg);
   let cached=[];
@@ -110,13 +145,26 @@ finally:
     const res=await tools.mcp__codex_apps__library_search({search_query:names.map(n=>({q:'"'+n+'"',search_title_only:true})),result_format:'metadata_only',top_k:20});
     if(res.isError)throw Error('metadata unavailable');
     const body=res.structuredContent?.structuredContent??res.structuredContent??JSON.parse(res.content[0].text);
-    const latest=body.results.map(({name,library_file_id,version_id})=>({name,library_file_id,version_id}));
+    if(body.next_cursor||body.has_more||body.error||body.truncated||body.success===false)throw Error('incomplete metadata');
+    const latest=body.results.map(({name,library_file_id,version_id,file_id,metadata,error})=>({
+     name,library_file_id,version_id,file_id,invalid:!!error||
+      metadata?.version_id!=null&&String(metadata.version_id)!==String(version_id)||
+      metadata?.file_id!=null&&metadata.file_id!==file_id}));
     cached=await invoke('cache',{...cfg,latest})??[];
    }catch{cached=[]}
   }
   const missing=ids.filter((id,i)=>!cached[i]);
   const fetched=await group(missing),parts=ids.map((id,i)=>cached[i]??fetched.find(r=>r.id===id));
-  const render=([base,tree,ledger])=>invoke('view',{...cfg,base,tree,ledger});
+  const render=async([base,tree,ledger])=>{
+   const s={...cfg,base,tree,ledger};
+   const res=await invoke('view',s);
+   if(typeof res==='string')return res;
+   if(purpose!=='resume'||!Array.isArray(res.required))throw Error('invalid proof request');
+   const proofs=[ledger,...await group(res.required)];
+   const current=await read(pins.idx);
+   if(current.version!==base.version||current.sha256!==base.sha256)throw Error('reservation changed');
+   return invoke('view',{...s,proofs});
+  };
   try{return {path:await render(parts),fetched:missing.length}}
   catch(e){
    if(missing.length===3)throw e;
@@ -138,18 +186,22 @@ finally:
   tools.trace?.next('runtime','runtime_error');
   await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
   tools.trace?.ok('runtime');
-  let route;
+  let route,busy;
   for(let attempt=1;attempt<=6;attempt++){
    if(attempt>1){
     const delay=Math.min(16000,2000*2**(attempt-2))+Math.floor(Math.random()*1000);
     await sleep(delay);
    }
+   if(busy&&(await metadata([busy]))?.[0].version===busy.version){
+    await log({status:'busy',attempt});continue;
+   }
+   busy=null;
    const base=await read(pins.idx);
    // While another writer holds the index, acquire only that index. Once it is
    // free the normal full directory, ownership and CAS gates still apply.
    if(tools.compactTurn){
     const queue=JSON.parse(await shell(node+quote(codeDir+'/save-check.mjs')+" --queue <<'Q'\n"+JSON.stringify({who,url,ownerId,pins,base})+"\nQ"));
-    if(queue.status==='busy'){await log({status:'busy',attempt});continue}
+    if(queue.status==='busy'){busy=base;await log({status:'busy',attempt});continue}
     if(queue.status==='reconcile')return {status:'reconcile',attempt};
    }
    const tree=await read(pins.org);
@@ -170,7 +222,7 @@ finally:
    const staged=await check({...s,originals});
    if(staged.status!=='staged')throw Error('stale preparation');
    const plan={root:staged.root,who,url,pins,base,tree,intent:{id:staged.id,action:request.action},versions:{}};
-   await log({status:'staged',attempt,operation:staged.id,root:plan.root});
+   await log({status:'staged',attempt,operation:staged.id,root:plan.root,requestHash:staged.requestHash});
    try{plan.reservation=await save({...plan,phase:'reserve',remote:base})}
    catch(e){if(e.code==='INDEX_ADVANCED'&&!e.unconfirmed)continue;throw e}
    await copy(plan.reservation,plan.root+'/reserved');
@@ -180,9 +232,28 @@ finally:
     await copy(saved,plan.root+'/fetched');
    }
    const done=await save({...plan,phase:'finish',remote:plan.reservation});
-   return {status:'verified',attempt,operation:staged.id,done,versions:plan.versions,root:plan.root};
+   return {status:'verified',attempt,operation:staged.id,done,...(request.action==='send'?{reservation:plan.reservation}:{}),versions:plan.versions,root:plan.root};
   }
   return {status:'busy',attempt:6};
+ };
+ // Explicit recovery reopens every original. Skip saved slots, never re-stage.
+ save.resumeOwn=async input=>{
+  const {who,url,ownerId,pins,expected,request}=JSON.parse(JSON.stringify(input));
+  if(!/^[0-9a-f]{64}$/.test(expected))throw Error('reservation required');
+  const [base,tree]=await group([pins.idx,pins.org]);
+  const s={who,url,ownerId,pins,expected,request,base,tree,auditPath};
+  const inspect=()=>shell(node+quote(codeDir+'/save-check.mjs')+" --recover <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
+  const {required}=await inspect();
+  s.proofs=await group([ownerId,...required]);
+  const {root,base:original,intent,saved,names}=await inspect();
+  const plan={who,url,pins,base:original,tree,root,intent,reservation:base,versions:{}};
+  for(const [slot,remote] of s.proofs.entries()){
+   const row=slot<saved?remote:await save({...plan,phase:'ledger',slot,remote});
+   plan.versions[names[slot]]=row;
+   if(slot>=saved)await copy(row,root+'/fetched');
+  }
+  const done=await save({...plan,phase:'finish',remote:base});
+  return {status:'verified',attempt:2,operation:intent.id,root,done,reservation:base,versions:plan.versions};
  };
  // Bind recovery to one observed reservation and one durable set of file hashes.
  // Reading an unstable snapshot never authorizes a later write.
@@ -230,21 +301,25 @@ finally:
   tools.trace?.next('runtime','runtime_error');
   await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
   tools.trace?.ok('runtime');
+  let busy;
   for(let attempt=1;attempt<=6;attempt++){
    if(attempt>1)await sleep(Math.min(16000,2000*2**(attempt-2))+Math.floor(Math.random()*1000));
-   let base=await read(pins.idx),tree=await read(pins.org),operation;
+   if(busy&&(await metadata([busy]))?.[0].version===busy.version){
+    await log({status:'busy',attempt});continue;
+   }
+   busy=null;
+   let [base,tree]=await group([pins.idx,pins.org]),operation;
+   const evidence=new Map();
    for(let step=0;step<3;step++){
     const s={who,url,ownerId,pins,publish,handover,base,tree};
     let result=await assess(s);
-    if(result.status==='busy'){await log({status:'busy',attempt});break}
+    if(result.status==='busy'){busy=base;await log({status:'busy',attempt});break}
     if(result.status!=='evidence')return {...result,attempt};
-    s.proofs=[];
-    for(const id of result.required)s.proofs.push(await read(id));
-    const changed=await read(pins.idx);
-    if(changed.version!==base.version){
-     if(operation)return {status:'reconcile',attempt,operation};
-     break;
-    }
+    // Immutable proofs are local to this exact reservation. The writer
+    // checks all current IDs/versions again immediately before every save.
+    const missing=result.required.filter(id=>!evidence.has(id));
+    for(const r of await group(missing))evidence.set(r.id,r);
+    s.proofs=result.required.map(id=>evidence.get(id));
     result=await assess(s);
     if(result.status!=='ready'||operation&&operation!==result.id)throw Error('directory changed');
     const phase=result.phase,intent={action:'syncDirectory',id:result.id};

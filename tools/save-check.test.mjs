@@ -1159,3 +1159,94 @@ test('二部署が同時に記録を開始しても順に確定し、別部署�
   assert.equal(d.version,4);assert.equal(d.progress[0].job,'DEV-600');
  }
 });
+
+import {deliveryResult} from './save-check.mjs';
+function measuredHost(a,available=true){
+ const stats={groups:0,files:0,bytes:0,metadata:0};
+ const take=async id=>{
+  const r=await a.read(id);
+  stats.files++;stats.bytes+=readFileSync(r.workspace_path).length;
+  return {...r,backing:id+'-'+r.current_version_number};
+ };
+ const reader=async id=>{stats.groups++;return take(id)};
+ reader.many=async ids=>{stats.groups++;return Promise.all(ids.map(take))};
+ const api={...a.api,ledgerVerifyById:true,compactTurn:true,mcp__codex_apps__library_search:async args=>{
+  stats.metadata++;
+  const r=await a.api.mcp__codex_apps__library_search(args);
+  for(const x of r.structuredContent.results)x.file_id=available?x.library_file_id+'-'+x.version_id:'conflict';
+  return r;
+ }};
+ return {stats,host:connect(api,reader,save,import.meta.dirname,a.file('measurement.log'),async()=>{})};
+}
+test('送信の本文取得を削減。証跡照合は通信なし。矛盾時は現物に戻る',async t=>{
+ for(const available of [false,true]){
+  const a=store(t),{host,stats}=measuredHost(a,available),start=performance.now();
+  const result=await host.runWhenFree(a.input),before=structuredClone(stats);
+  assert.equal(result.status,'verified');
+  const report=()=>deliveryResult({...a.input,result});
+  assert.equal(report().state,'delivered');assert.equal(report().original.split('\n').at(-1),'本文');
+  assert.deepEqual(stats,before);assert.equal(a.writes.length,4);
+  assert.equal(stats.files,available?8:21);
+  console.log('send-trial',JSON.stringify({available,...stats,ms:Math.round(performance.now()-start),writes:a.writes.length,report:Array.from(JSON.stringify(report())).length}));
+  result.versions[to].sha256='f'.repeat(64);assert.throws(report);
+ }
+});
+test('再開の優先順位、送信控え保存後の中断、証拠改変、他部署の代理再開禁止',async t=>{
+ const a=store(t,{failLedger:true}),{host}=measuredHost(a);
+ const inspect=async input=>JSON.parse(readFileSync((await host.inspectTurn({...input,purpose:'resume'})).path));
+ const initial=await inspect(a.input);assert.equal(initial.resume.who,who);
+ assert.equal(initial.pending,0);assert.deepEqual(initial.resume.versions,[3,3,3]);
+ await assert.rejects(host.runWhenFree(a.input));
+ const r=await inspect(a.input);assert.equal(r.recovery.next,to);assert.equal(r.recovery.saved,1);
+ assert.equal(r.recovery.phase,'ledger');assert.match(r.recovery.original,/本文/);
+ const other=await inspect({...a.input,who:to,ownerId:to,url:JSON.parse(readFileSync(a.file(idx))).departments[1].url});
+ assert.equal(other.recovery.phase,'await_owner');assert.equal(other.recovery.original,undefined);
+ a.objects.get(to).version++;await assert.rejects(inspect(a.input));
+ assert.equal(a.writes.length,3);
+});
+test('新スレは3便の原文から開始。確認済みだけ省略、同時更新時は再計算',async t=>{
+ const a=store(t),input=simulatedInbox(a,3),{host,stats}=measuredHost(a);
+ const get=async cursor=>JSON.parse(readFileSync((await host.inspectTurn({...input,purpose:'resume',cursor})).path));
+ const r=await get();assert.equal(r.letters.length,3);
+ assert.deepEqual((await get(r.cursor)).letters,[]);assert.equal(stats.files,3);
+ assert.equal((await get('0'.repeat(64))).letters.length,3);
+ const b=store(t,{race:true}),run=measuredHost(b);
+ const result=await run.host.runWhenFree(b.input);
+ assert.equal(result.attempt,2);assert.equal(deliveryResult({...b.input,result}).rechecked,true);
+ assert.equal(b.writes.length,4);
+});
+test('元の監査記録と予約だけで未保存の宛先から再開、再起動・別原文・操作重複を拒否',async t=>{
+ const a=store(t,{failLedger:true}),{host}=measuredHost(a);
+ await assert.rejects(host.runWhenFree(a.input));
+ const expected=JSON.parse(readFileSync(a.objects.get('index').path)).operation.id;
+ const props={...a.input,expected};
+ await assert.rejects(host.resumeOwn({...props,expected:'a'.repeat(64)}));
+ const bad=structuredClone(props);bad.request.data.body='別の本文';
+ await assert.rejects(host.resumeOwn(bad));assert.equal(a.writes.length,3);
+ const api={...a.api,mcp__codex_apps__library_replace_library_file:async r=>{
+  const id=r.library_file_id,x=a.objects.get(id);assert.equal(r.expected_current_version,x.version);
+  x.version++;x.path=r.file;a.writes.push(id);
+  return {structuredContent:{library_file_id:id,current_version_number:x.version}};
+ }};
+ const recovered=connect(api,a.read,save,import.meta.dirname,a.file('measurement.log'));
+ const result=await recovered.resumeOwn(props);
+ assert(deliveryResult({...props,result}).rechecked);
+ assert.deepEqual(a.writes.slice(3),[to,'index']);
+ await assert.rejects(recovered.resumeOwn(props));assert.equal(a.writes.length,5);
+});
+test('用途別の必読箇所は同じ確定版から抽出し、欠損時に正本へ戻す',t=>{
+ const a=store(t),repo=a.file('source');mkdirSync(repo);mkdirSync(join(repo,'tools'));
+ const git=(...args)=>execFileSync('git',['-C',repo,...args],{encoding:'utf8'}).trim();
+ git('init','-q');
+ for(const p of ['tools/WORK-LEDGER.md','COMMON-DEVELOPMENT.md','tools/turn-bundle.py'])copyFileSync(join(import.meta.dirname,'..',p),join(repo,p));
+ const install=()=>{
+  git('add','.');git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture');
+  return JSON.parse(execFileSync('python3',['-I',join(repo,'tools/turn-bundle.py'),repo,git('rev-parse','HEAD'),a.file('local')],{encoding:'utf8'})).guides;
+ };
+ const good=install(),f=join(repo,'tools/WORK-LEDGER.md'),src=readFileSync(f,'utf8');
+ assert.equal(good.digest,hash(src));
+ for(const purpose of ['common','start','board','mail','recovery']){
+  const g=good[purpose];assert.equal(src.split('\n').slice(g.lines[0]-1,g.lines[1]).join('\n'),g.text);
+ }
+ writeFileSync(f,src.replaceAll('代理受領','欠損'));assert.equal(install(),null);
+});

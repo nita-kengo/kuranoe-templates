@@ -6,7 +6,8 @@ import {readFileSync,writeFileSync,mkdirSync,renameSync,mkdtempSync,existsSync,r
 import {join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {hash,filename,jobVersion} from './work-ledger.mjs';
-import {overview,formatOverview} from './ledger-overview.mjs';
+import {resumeStep} from './save-check.mjs';
+import {overview,formatOverview,verifyRoster} from './ledger-overview.mjs';
 import {checkOriginals} from './inbox-check.mjs';
 
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
@@ -34,12 +35,49 @@ export function cached(s){
  }catch{return null}
 }
 function refreshOne(r,latest){
- const hits=latest.filter(x=>x.library_file_id===r.id);
- return hits.length!==1||hits[0].name!==basename(r.path)||!/^(0|[1-9][0-9]*)$/.test(String(hits[0].version_id))||Number(hits[0].version_id)!==r.version;
+ const hits=latest.filter(x=>x.library_file_id===r.id||x.name===basename(r.path));
+ return hits.length!==1||hits[0].invalid||hits[0].library_file_id!==r.id||r.backing&&hits[0].file_id!==r.backing||!['number','string'].includes(typeof hits[0].version_id)||hits[0].name!==basename(r.path)||!/^(0|[1-9][0-9]*)$/.test(String(hits[0].version_id))||Number(hits[0].version_id)!==r.version;
+}
+function boardReview(s,cx,prior,history){
+ assert.equal(s.who,'取締役会');
+ const ix=get(s.base.path),tree=readFileSync(s.tree.path,'utf8');
+ assert(!ix.operation&&Number(ix.org_version)===s.tree.version&&ix.org_sha256===s.tree.sha256,'sync or reconcile first');
+ verifyRoster(ix,tree);
+ const unresolved=[],rows=Object.create(null),sources=new Map();
+ function add(id,row,label){rows[id]=hash(JSON.stringify(row));sources.set(id,label)}
+ for(const d of ix.departments){
+  add('部署/'+d.name,[d.name,d.url,d.handoverPending,d.file,d.library_file_id],d.name);
+  if(d.handoverPending)unresolved.push(d.name);
+ }
+ add('組織図',ix.org_sha256,'正本・履歴');
+ add('照合',ix.urlIdPairs,'照合欄の根拠');
+ add('方針',s.policy??null,'共通方針');
+ for(const m of cx.prepare('select m.*,h.month from mail m left join history h on m.key=h.key and h.recipient=?').all(s.who)){
+  assert(hash(m.original)===m.digest);
+  if(m.job==='DEV-033'||/組織|改称|交代|新設|登録|後継|担当変更|統合|廃止|方針|代表決定|URL/.test(m.original))
+   add(m.key,[m.digest,m.month],m.subject);
+ }
+ for(const r of cx.prepare('select event,job,kind,original from journal').all()){
+  if(r.job==='DEV-033'||/組織|交代|新設|後継|代表|方針|決定|改称|登録|担当変更|統合|廃止/.test(r.kind+r.original))
+   add('記録/'+r.event,r,[r.job,r.kind]);
+ }
+ for(const r of cx.prepare('select job,state,decision,hold_reason,resume_when from jobs').all()){
+  if(r.decision||r.job==='DEV-033')add('案件/'+r.job,r,r.state);
+  if(r.job==='DEV-033'&&r.state!=='完了')unresolved.push(r.job);
+ }
+ history.board=rows;
+ const old=hex(s.policy)&&prior?.purpose==='board'&&prior.board||null;
+ const changed=Object.keys(rows).filter(k=>rows[k]!==old?.[k]).map(k=>[k,sources.get(k)]);
+ const removed=Object.keys(old??{}).filter(k=>!Object.hasOwn(rows,k));
+ return {full:!old,changed,removed,unresolved,noChange:!!old&&!changed.length&&!removed.length};
 }
 export async function view(s){
- assert(['next','check','overview'].includes(s.purpose));
+ assert(['next','check','overview','resume','board'].includes(s.purpose));
  const d=directory(s),{base,tree,ledger}=s,stamp=[base,tree,ledger];
+ if(s.purpose==='resume'){
+  const recovery=resumeStep(s);
+  if(recovery)return recovery.required?recovery:{status:'reconcile',recovery,owner:s.who,versions:stamp.map(r=>r.version)};
+ }
  await checkOriginals(s);
  // Read only verified local bytes; use the same file for all rows in this view.
  const cx=new DatabaseSync(ledger.path,{readOnly:true});
@@ -47,15 +85,17 @@ export async function view(s){
   cx.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
   const letters=cx.prepare('select m.key,m.job,m.sender,m.subject,m.original,m.digest from inbox m join mail x using(key) where m.recipient=? order by x.rowid').all(s.who);
   for(const r of letters)assert(hash(r.original)===r.digest);
-  const jobs=s.purpose==='next'?cx.prepare("select * from jobs where state<>'完了' or job in (select job from inbox) order by job").all().map(r=>({
-   job:r.job,state:r.state,assignee:r.assignee,next:r.next_step,hold:r.hold_reason,resume:r.resume_when,version:jobVersion(r)
+  const jobs=['next','resume'].includes(s.purpose)?cx.prepare("select * from jobs where state<>'完了' or job in (select job from inbox) order by job").all().map(r=>({
+   job:r.job,state:r.state,assignee:r.assignee,next:r.next_step,hold:r.hold_reason,resume:r.resume_when,version:jobVersion(r),...(s.purpose==='resume'?{decision:r.decision,artifact:r.artifact}:{})
   })):[];
   const history={purpose:s.purpose,letters:s.purpose==='overview'?{}:Object.fromEntries(letters.map(l=>[l.key,l.digest])),jobs:Object.fromEntries(jobs.map(j=>[j.job,hash(JSON.stringify(j))]))};
-  const content=JSON.stringify(history),cursor=hash(content);
+
   let prior;
   if(hex(s.cursor)){
    try{const raw=readFileSync(join(d,s.cursor+'.json'),'utf8');if(hash(raw)===s.cursor)prior=JSON.parse(raw)}catch{}
   }
+  const board=s.purpose==='board'?boardReview(s,cx,prior,history):undefined;
+  const content=JSON.stringify(history),cursor=hash(content);
   const tmp=mkdtempSync(join(d,'view-'));
   writeFileSync(join(tmp,'cursor'),content,{mode:0o600});
   renameSync(join(tmp,'cursor'),join(d,cursor+'.json'));
@@ -63,7 +103,14 @@ export async function view(s){
   renameSync(join(tmp,'latest'),join(d,'latest.json'));
   rmdirSync(tmp);
   const result={status:'checked',pending:letters.length,cursor,letters:letters.filter(l=>prior?.letters[l.key]!==l.digest)};
-  if(s.purpose==='next'){
+  if(board)result.board=board;
+  if(s.purpose==='resume'){
+   const ix=get(base.path),owner=ix.departments.find(d=>d.name===s.who);
+   const notice=cx.prepare("select key,subject,recipient from sent where job='DEV-033' and (subject like '%交代%' or subject like '%着任%') order by seq desc limit 1").get();
+   result.resume={who:s.who,versions:stamp.map(r=>r.version),url:owner.handoverPending?'pending':'registered',
+    notice:notice??null,frozen:s.who==='ThreadDeck'||jobs.some(x=>x.state.includes('凍結')),busy:ix.operation?.owner};
+  }
+  if(['next','resume'].includes(s.purpose)){
    result.jobs=jobs.filter(j=>prior?.jobs[j.job]!==history.jobs[j.job]);
    result.closed=Object.keys(prior?.jobs??{}).filter(k=>!Object.hasOwn(history.jobs,k));
   }
@@ -80,6 +127,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  if(process.argv[2]==='cache')console.log(JSON.stringify(cached(s)));
  else{
   const value=await view(s),dir=directory(s),out=join(mkdtempSync(join(dir,'result-')),'response.json');
+  if(value.required){console.log(JSON.stringify(value));process.exit(0)}
   writeFileSync(out,JSON.stringify(value),{mode:0o600});console.log(JSON.stringify(out));
  }
 }

@@ -1,6 +1,6 @@
 // Host integration only. No IDs, names, locations or methods from envelopes.
 // Trusted callbacks use the same storage contract as native versioned I/O.
-module.exports=function bridge({diagnostics=true,trace,batchReads=false,tools,connect,writer,codeDir,auditPath,transferHelper,
+module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,connect,writer,codeDir,auditPath,transferHelper,
  exec=tools?.exec_command,readLatest,prepareTransfer=tools?.mcp__codex_apps__library_prepare_materialize,replaceVersioned=tools?.mcp__codex_apps__library_replace_library_file}){
  const need=(v,m)=>{if(!v)throw Error(m)};
  const path=p=>typeof p==='string'&&p.startsWith('/')&&!/[\x00-\x1f]/.test(p);
@@ -14,7 +14,7 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=false,tools,co
  const restrict=host=>{
   if(!missing.length)return host;
   const blocked=async()=>{throw Error('read only: missing '+missing.join(','))};
-  return Object.assign(blocked,{runWhenFree:blocked,syncDirectory:blocked,completeReservation:blocked,reportIncident:blocked,observeReservation:input=>host.observeReservation(input),inspectTurn:input=>host.inspectTurn(input),
+  return Object.assign(blocked,{runWhenFree:blocked,resumeOwn:blocked,syncDirectory:blocked,completeReservation:blocked,reportIncident:blocked,observeReservation:input=>host.observeReservation(input),inspectTurn:input=>host.inspectTurn(input),
    checkAccess:async input=>{
     const result=await host.checkAccess(input);
     return {...result,status:'checked_read_only',missing:[...missing]};
@@ -126,7 +126,7 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=false,tools,co
    };
    try{
     if(!readLatest&&!path(transferHelper))trace.next('transfer','transfer_failed');
-    const host=bridge({...raw,trace});
+    const host=bridge({...raw,trace,batchReads:batchReads&&method!=='checkAccess'});
     const result=await (method==='save'?host(input):host[method](input));
     if(result.status==='busy'||result.status==='reconcile'){
      trace.next('unknown',result.status==='busy'?'busy_timeout':'unknown');
@@ -138,7 +138,7 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=false,tools,co
     throw error;
    }
   };
-  return Object.assign(run('save'),{checkAccess:run('checkAccess'),inspectTurn:run('inspectTurn'),runWhenFree:run('runWhenFree'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
+  return Object.assign(run('save'),{checkAccess:run('checkAccess'),inspectTurn:run('inspectTurn'),runWhenFree:run('runWhenFree'),resumeOwn:run('resumeOwn'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
  }
  // Select private storage before fetching any originals. Only the disposable
  // probe carries a test attribute. Never write identity attributes here.
@@ -313,18 +313,19 @@ os.close(fd)
 print("checked")`)+" <<'METADATA'\n"+JSON.stringify([p,id,version])+"\nMETADATA");
   need(proof==='checked','missing file identity');
   return {workspace_path:p,library_file_id:id,current_version_number:version,
+          ...(!custom&&typeof r.file_id==='string'&&r.file_id?{backing:r.file_id}:{}),
           status:'succeeded',local_metadata_applied:true};
  };
  const readFile=async id=>{
   trace?.start(id,custom?'custom':'unknown');
   return confirmRead(id,await readLatest(id));
  };
- if(batchReads)readFile.many=async ids=>{
+ if(batchReads&&!custom)readFile.many=async ids=>{
   if(!readLatest.many)return Promise.all(ids.map(readFile));
   const rows=await readLatest.many(ids);
   return Promise.all(rows.map((r,i)=>confirmRead(ids[i],r)));
  };
- const adapter={trace,exec_command:exec,ledgerVerifyById:true,compactTurn:batchReads,
+ const adapter={trace,exec_command:exec,ledgerVerifyById:true,compactTurn:batchReads&&!custom,
   mcp__codex_apps__library_search:tools?.mcp__codex_apps__library_search,
   mcp__codex_apps__library_replace_library_file:async req=>{
    need(path(req.file)&&req.library_file_id&&Number.isSafeInteger(req.expected_current_version)&&

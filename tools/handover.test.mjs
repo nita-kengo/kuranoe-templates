@@ -370,3 +370,59 @@ test('独立台帳の新設を両当事者の原文と空の第0版から再現�
  assert.ok(proposal.tree.includes('- ['+app+']('+url(3)+')\n  - ['+name+']('+url(8)+')'));
  assert.throws(()=>registrationPlan(result,proposal.tree,change));
 });
+
+test('取締役会の正常照合と変更差分。URLの未確認、証拠不足、担当境界',async t=>{
+ const {spec,evidence,path,ix}=setup(t,app,null,true);
+ const rows=[spec.base,spec.tree,evidence(board)];
+ const get=id=>rows.find(r=>r.id===id);
+ const api={exec_command:async({cmd})=>{try{return {exit_code:0,output:execSync(cmd,{encoding:'utf8',stdio:'pipe'})}}catch(e){return {exit_code:1,output:String(e.stderr)}}}};
+ const readFile=async id=>({workspace_path:get(id).path,current_version_number:get(id).version,library_file_id:id,status:'succeeded',local_metadata_applied:true});
+ const host=connect(api,readFile,writer,import.meta.dirname,path('log'));
+ const inspect=async(cursor,policy=hash('manual'))=>JSON.parse(readFileSync((await host.inspectTurn({...spec,ownerId:board,purpose:'board',cursor,policy})).path));
+ const a=await inspect(),b=await inspect(a.cursor);
+ assert(a.board.full&&a.board.changed.some(([k])=>k==='DEV-033/6'));
+ assert(b.board.noChange&&!b.board.full);assert.deepEqual(b.letters,[]);
+ assert((await inspect('f'.repeat(64))).board.full);
+ assert.deepEqual((await inspect(a.cursor,hash('changed'))).board.changed,[['方針','共通方針']]);
+ console.log('board-delta',JSON.stringify([a,b].map(x=>Array.from(JSON.stringify(x)).length)));
+ ix.departments[0].url=ix.departments[1].url;writeFileSync(spec.base.path,JSON.stringify(ix));
+ await assert.rejects(inspect(a.cursor));
+});
+test('組織図の一括読取と照合。変更なし、照合欄のみ、交代確定と確認中。複数同時は不許可',async t=>{
+ for(const mode of ['none','extra','transfer','pending']){
+  const {spec,evidence,path,ix,change}=setup(t,app,mode==='pending'?null:url(4),true);
+  const rows=[spec.base,spec.tree,evidence(board),evidence(lead),evidence(app)],writes=[];
+  const get=id=>rows.find(r=>r.id===id);
+  if(mode==='extra'){
+   ix.urlIdPairs.push({owner:board,workspace:'c'.repeat(64),registered:url(2),url:url(2),source:'direct',event:'third',at:'t'});
+   writeFileSync(spec.base.path,JSON.stringify(ix));
+  }
+  const stats={files:0,gets:0,meta:0,bytes:0},start=performance.now();
+  const api={compactTurn:true,ledgerVerifyById:true,exec_command:async({cmd})=>({exit_code:0,output:execSync(cmd,{encoding:'utf8',stdio:'pipe'})}),
+   mcp__codex_apps__library_search:async()=>{
+    stats.meta++;
+    return {structuredContent:{results:rows.map(r=>({file_id:r.id+r.version,library_file_id:r.id,version_id:String(r.version),name:r.path.split('/').pop()}))}};
+   },mcp__codex_apps__library_replace_library_file:async r=>{
+    const row=get(r.library_file_id);
+    assert.equal(row.version,r.expected_current_version);
+    writes.push(row.id);row.path=r.file;row.version++;
+    return {structuredContent:{library_file_id:row.id,current_version_number:row.version}};
+   }};
+  const one=async id=>{
+   const x=get(id);stats.files++;stats.bytes+=readFileSync(x.path).length;
+   return {workspace_path:x.path,backing:x.id+x.version,current_version_number:x.version,library_file_id:id,status:'succeeded',local_metadata_applied:true};
+  };
+  const readFile=async id=>{stats.gets++;return one(id)};
+  readFile.many=async ids=>{stats.gets++;return Promise.all(ids.map(one))};
+  const host=connect(api,readFile,writer,import.meta.dirname,path('log'));
+  const h={change,notice:'DEV-033/7'},input={pins:spec.pins,who:board,url:url(2),ownerId:board,publish:true};
+  if(['transfer','pending'].includes(mode))input.handover=h;
+  const result=await host.syncDirectory(input);
+  assert.equal(result.status,mode==='none'?'current':'verified');
+  assert.equal(writes.length,mode==='none'?0:3);
+  assert.equal(stats.gets+stats.meta+writes.length,mode==='none'?1:11);
+  console.log('sync-trial',JSON.stringify({mode,...stats,writes:writes.length,ms:Math.round(performance.now()-start)}));
+  await assert.rejects(host.syncDirectory({...input,handover:[h,h]}));
+  assert.equal(writes.length,mode==='none'?0:3);
+ }
+});

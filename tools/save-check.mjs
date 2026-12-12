@@ -253,6 +253,77 @@ export function queueState({who,url,ownerId,pins,base}){
  need(ix.departments.some(d=>d.name===op.owner&&d.url===op.url),'unknown reservation');
  return {status:op.owner===who?'reconcile':'busy'};
 }
+// Read-only. Only the original sender may request proofs for its own slots.
+export function resumeStep(s){
+ const {base,tree,who,url,pins,ownerId,proofs}=s;
+ const queue=queueState(s),ix=json(base.path),op=ix.operation;
+ if(!op)return null;
+ live(tree,pins.org,tree.version,names.org,tree.sha256);
+ if(op.action==='syncDirectory')return {phase:'directory',owner:op.owner,action:op.action};
+ if(queue.status!=='reconcile'){
+  if(!op.changes.some(c=>c.name===who))return null;
+  return {phase:'await_owner',owner:op.owner,action:op.action};
+ }
+ registry(ix,who,url,pins,readFileSync(tree.path,'utf8'));
+ need(tree.version===Number(ix.org_version)&&tree.sha256===ix.org_sha256,'directory drift');
+ need(op.changes[0].id===ownerId&&!op.changes.some(c=>c.name==='ThreadDeck'),'frozen');
+ if(!proofs)return {required:op.changes.slice(1).map(c=>c.id)};
+ need(proofs.length===op.changes.length,'missing slots');
+ let first=-1,msg;
+ for(const [i,c] of op.changes.entries()){
+  const r=proofs[i];
+  live(r,c.id,r.version,c.file,r.sha256);db(r.path,c.name,r.sha256);
+  if(r.version===c.version&&r.sha256===c.before){if(first<0)first=i;continue}
+  need(first<0&&r.version===c.version+1&&r.sha256===c.after,'reservation mismatch');
+  if(op.action==='send'){
+   const x=bind(c.name,r.path).read(op.key);
+   need(x.sender===who&&hash(x.original)===x.digest,'bad original');
+   if(!i){
+    msg=x;need(x.original.split('\n')[2]==='宛先　'+op.changes.slice(1).map(a=>a.name).join('、'),'bad route');
+   }else{
+    const cx=new DatabaseSync(r.path,{readOnly:true});
+    try{need(x.original===msg.original&&x.digest===msg.digest&&cx.prepare('select 1 from inbox where recipient=? and key=?').get(c.name,op.key),'bad delivery')}
+    finally{cx.close()}
+   }
+  }
+ }
+ return {phase:first<0?'finish':'ledger',operation:op.id,key:op.key,action:op.action,owner:who,
+  saved:first<0?proofs.length:first,next:op.changes[first]?.name,original:msg?.original};
+}
+// Reconstruct only an existing, user-authorized local stage. Never synthesize
+// a letter, receipt, decision or reservation from the resume view.
+export function recoverOwn(s){
+ const {base:reservation,who,url,pins,tree,expected,proofs}=s;
+ const state=resumeStep(s);
+ const op=json(reservation.path).operation;
+ need(op&&op.owner===who&&op.id===expected&&hex(expected)&&op.action===s.request?.action,'unexpected reservation');
+ if(!proofs){need(state?.required,'no recovery plan');return state}
+ need(state?.operation===expected,'wrong recovery owner');
+ const audit=readFileSync(s.auditPath,'utf8').trim().split('\n').map(l=>JSON.parse(l));
+ const rows=audit.filter(e=>e.status==='staged'&&e.operation===expected);
+ need(rows.length&&rows.at(-1).root&&rows.at(-1).requestHash===hash(JSON.stringify(s.request)),'no original private stage');
+ const src=rows.at(-1).root;
+ const root=mkdtempSync(join(dirname(reservation.path),'recovery-'));
+ for(const d of ['reserved','fetched','stage'])mkdirSync(join(root,d),{mode:0o700});
+ for(const name of [names.idx,names.org,...op.changes.map(c=>c.file)]){
+  need(basename(name)===name,'invalid source');copyFileSync(join(src,name),join(root,name));
+ }
+ for(const name of ['reserve.json',...op.changes.map(c=>c.file)])copyFileSync(join(src,'stage',name),join(root,'stage',name));
+ if(op.action==='send'){
+  const {caseId,number,to,subject,body}=s.request.data;
+  const src=bind(who,join(root,'stage',filename(who))).read(op.key);
+  need(op.key===caseId+'/'+number&&src.subject==='件名　'+subject&&src.original.split('\n').slice(4).join('\n')===body,'recovery request mismatch');
+  assert.deepEqual(op.changes.slice(1).map(c=>c.name),to);
+ }
+ const path=join(root,names.idx),base={id:pins.idx,version:reservation.version-1,path,sha256:sha(path)};
+ const intent={action:op.action,id:expected};
+ const check=prepare({root,who,url,pins,base,tree,remote:base,phase:'reserve',intent});
+ need(check.after===reservation.sha256&&check.before===base.sha256,'stage not reserved');
+ copyFileSync(reservation.path,join(root,'reserved',names.idx));
+ const done=op.changes.slice(0,state.saved);
+ for(const [i,c] of done.entries())copyFileSync(proofs[i].path,join(root,'fetched',c.file));
+ return {root,base,intent,saved:state.saved,names:op.changes.map(c=>c.name)};
+}
 export function preflight(s){
  const {base,tree,pins,who,url,request}=s;
  live(base,pins.idx,base.version,names.idx,base.sha256);
@@ -290,7 +361,7 @@ export function preflight(s){
  for(const r of [base,tree,...s.originals])copyFileSync(r.path,join(root,basename(r.path)));
  for(const dir of ['reserved','fetched'])mkdirSync(join(root,dir),{mode:0o700});
  const {operation:op}=stage(ix,root,who,url,request,join(root,'stage'),s.pending?'--handover-pending':s.confirmedUrl);
- return {status:'staged',root,id:op.id};
+ return {status:'staged',root,id:op.id,requestHash:hash(JSON.stringify(request))};
 }
 
 // A coordinator may confirm only the index of an existing operation whose entire
@@ -392,6 +463,42 @@ export function watchReport(s){
  return {status:'ready',request:{action:'send',data:{caseId:'DEV-048',number:ix.nextNumbers['DEV-048']??1,to,subject,body}}};
 }
 
+// Only the authenticated host's verified readbacks are passed here, never
+// a report or a user-supplied path. No re-delivery and no remote reads.
+export function deliveryResult({who,url,pins,ownerId,request,result}){
+ const {done,operation:id,versions,attempt,reservation}=result;
+ need(result.status==='verified'&&request.action==='send'&&hex(id),'no verified send');
+ live(done,pins.idx,reservation.version+1,names.idx,done.sha256);
+ live(reservation,pins.idx,reservation.version,names.idx,reservation.sha256);
+ const ix=json(done.path),locked=json(reservation.path),op=locked.operation;
+ operation(locked,op,who,url,{action:'send',id});
+ const {caseId,number,to,subject,body}=request.data,key=caseId+'/'+number;
+ need(ix.lastOperation?.id===id&&ix.lastOperation.action==='send'&&ix.lastOperation.owner===who&&
+   ix.lastOperation.key===key&&!ix.operation&&op.key===key&&op.changes[0].id===ownerId,'wrong completed send');
+ assert.deepEqual(op.changes.map(c=>c.name),[who,...to]);
+ const stamps=[];
+ for(const c of op.changes){
+  const d=ix.departments.find(x=>x.name===c.name),r=versions[c.name];
+  need(d&&d.version===r.version&&d.library_file_id===r.id&&d.sha256===r.sha256&&
+   r.id===c.id&&r.version===c.version+1&&r.sha256===c.after,'proof mismatch');
+  if(c.name!==who)need(d.pendingKeys.includes(key),'missing route');
+  stamps.push([c.name,r.version]);
+ }
+ const src=versions[who];
+ live(src,ownerId,src.version,filename(who),src.sha256);
+ const msg=bind(who,src.path).read(key);
+ const expected=['案件 '+caseId+' ／ 便 '+String(number).padStart(2,'0')+' ／ 未処理','送信元　'+who,
+  '宛先　'+to.join('、'),'件名　'+subject,body].join('\n');
+ need(msg.sender===who&&msg.original===expected&&hash(expected)===msg.digest,'wrong original');
+ // After any contention verify each readback again locally against its route.
+ if(attempt>1)for(const name of to){
+  const r=versions[name];live(r,r.id,r.version,filename(name),r.sha256);
+  const cx=new DatabaseSync(r.path,{readOnly:true});
+  try{need(cx.prepare('select original from inbox where key=? and recipient=? and digest=?').get(key,name,msg.digest)?.original===expected,'recheck required')}
+  finally{cx.close()}
+ }
+ return {key,stamps,digest:msg.digest,original:msg.original,state:'delivered',rechecked:attempt>1};
+}
 export function prepare(s){
  if(s.phase==='confirmReservation')return watchStep(s,true);
  if(s.intent?.action==='syncDirectory')return directoryStep(s,true);
@@ -485,7 +592,13 @@ export function prepare(s){
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  try{
-  const run=process.argv[2]==='--queue'?queueState:process.argv[2]==='--watch-report'?watchReport:process.argv[2]==='--watch'?watchStep:process.argv[2]==='--directory'?directoryStep:process.argv[2]==='--preflight'?preflight:prepare;
+  if(process.argv[2]==='--delivery'){
+   const s=JSON.parse(readFileSync(0,'utf8')),value=deliveryResult(s);
+   const file=join(mkdtempSync(join(s.result.root,'delivery-')),'receipt.json');
+   writeFileSync(file,JSON.stringify(value),{mode:0o600,flag:'wx'});
+   console.log(JSON.stringify(file));process.exit(0);
+  }
+  const run=process.argv[2]==='--recover'?recoverOwn:process.argv[2]==='--queue'?queueState:process.argv[2]==='--watch-report'?watchReport:process.argv[2]==='--watch'?watchStep:process.argv[2]==='--directory'?directoryStep:process.argv[2]==='--preflight'?preflight:prepare;
   console.log(JSON.stringify(run(JSON.parse(readFileSync(0,'utf8')))));
  }
  catch(e){console.error(e.code||e.message.split('\n')[0]);process.exitCode=1}

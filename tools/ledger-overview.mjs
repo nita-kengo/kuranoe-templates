@@ -45,6 +45,12 @@ function matchesRoster(ds,tree,links){
   !links.has(d.url)&&stripped.filter(l=>l.startsWith('- '+pendingLine(d.name))&&
     ['','（'].includes(l.slice(2+pendingLine(d.name).length,3+pendingLine(d.name).length))).length===1);
 }
+export function verifyRoster(ix,tree){
+ const ds=ix.departments;
+ for(const k of ['name','url','file','library_file_id'])assert(ds.every(d=>d[k])&&new Set(ds.map(d=>d[k])).size===ds.length,'duplicate or missing '+k);
+ assert(ds.every(d=>d.file===filename(d.name))&&sameDirectory(ix,tree)&&matchesRoster(ds,tree,linkMap(ix,tree)),'inconsistent active roster');
+ return true;
+}
 // Only for the coordinator's explicit, version-checked sync of a directory
 // with no roster changes. No writes here. Preserve history, routing and jobs.
 export function syncAppendix(index,oldTree,tree,version,expectedHash,owner){
