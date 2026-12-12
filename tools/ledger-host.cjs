@@ -21,7 +21,7 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
   const viaProvider=typeof tools.verifyFilesRead==='function'&&tools.verifyFilesRead(r);
   if(!path||r.status!=='succeeded'||r.library_file_id!==id||(!r.local_metadata_applied&&!viaProvider))throw Error('missing read receipt');
   tools.trace?.next('content_hash');
-  const sha256=(await shell('sha256sum -- '+quote(path))).slice(0,64);
+  const sha256=tools.nativeDigest?.(r)??(await shell('sha256sum -- '+quote(path))).slice(0,64);
   if(viaProvider&&sha256!==r.sha256)throw Error('provider bytes changed');
   tools.trace?.ok('content_hash');
   return {id,path,version:r.current_version_number,sha256,...(r.backing?{backing:r.backing}:{})};
@@ -129,14 +129,25 @@ finally:
   if(result.status!=='checked'||result.owner!==who)throw Error('access unconfirmed');
   return result;
  };
- // Return a private artifact path. The caller reads the complete JSON in chunks.
+ // Reuse only final, verified readbacks. A hint never replaces the live
+ // metadata query, local byte checks or monthly history at the next boundary.
+ const privateDir=auditPath.slice(0,auditPath.lastIndexOf('/'));
+ const invoke=(mode,s)=>shell(node+quote(codeDir+'/turn-view.mjs')+' '+mode+" <<'VIEW'\n"+JSON.stringify(s)+"\nVIEW").then(JSON.parse);
+ const remember=async({who,url,ownerId,pins,tree},base,ledger)=>{
+  if(!tools.compactTurn||!base.backing||!tree.backing||!ledger.backing)return;
+  // A failed refresh cannot downgrade a completed write or trigger a retry.
+  try{await invoke('remember',{privateDir,who,url,ownerId,pins,tree,base,ledger})}catch{}
+ };
  save.inspectTurn=async input=>{
   const {who,url,ownerId,pins,purpose='check',cursor}=input;
   if(!['check','next','overview','resume','board'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
-  const privateDir=auditPath.slice(0,auditPath.lastIndexOf('/'));
-  const cfg={who,url,ownerId,pins,purpose,cursor,privateDir,policy:input.policy};
-  const invoke=(mode,s)=>shell(node+quote(codeDir+'/turn-view.mjs')+' '+mode+" <<'VIEW'\n"+JSON.stringify(s)+"\nVIEW").then(JSON.parse);
+  const cfg={who,url,ownerId,pins,purpose,cursor,privateDir,policy:input.policy,inline:input.inline===true};
+  const wrap=(r,fetched)=>{
+   if(typeof r==='string')return {path:r,fetched};
+   if(cfg.inline&&['checked','reconcile'].includes(r?.inline?.status))return {inline:r.inline,fetched};
+   throw Error('incomplete inspection');
+  };
   const ids=[pins.idx,pins.org,ownerId],prior=await invoke('cache',cfg);
   let cached=[];
   if(prior&&tools.mcp__codex_apps__library_search){
@@ -150,7 +161,10 @@ finally:
      name,library_file_id,version_id,file_id,invalid:!!error||
       metadata?.version_id!=null&&String(metadata.version_id)!==String(version_id)||
       metadata?.file_id!=null&&metadata.file_id!==file_id}));
-    cached=await invoke('cache',{...cfg,latest})??[];
+    const reuse=await invoke('reuse',{...cfg,latest});
+    if(reuse?.missing)cached=reuse.rows??[];
+    else if(reuse?.required)cached=[];
+    else return wrap(reuse,0);
    }catch{cached=[]}
   }
   const missing=ids.filter((id,i)=>!cached[i]);
@@ -158,17 +172,17 @@ finally:
   const render=async([base,tree,ledger])=>{
    const s={...cfg,base,tree,ledger};
    const res=await invoke('view',s);
-   if(typeof res==='string')return res;
+   if(typeof res==='string'||res?.inline)return res;
    if(purpose!=='resume'||!Array.isArray(res.required))throw Error('invalid proof request');
    const proofs=[ledger,...await group(res.required)];
    const current=await read(pins.idx);
    if(current.version!==base.version||current.sha256!==base.sha256)throw Error('reservation changed');
    return invoke('view',{...s,proofs});
   };
-  try{return {path:await render(parts),fetched:missing.length}}
+  try{return wrap(await render(parts),missing.length)}
   catch(e){
    if(missing.length===3)throw e;
-   return {path:await render(await group(ids)),fetched:missing.length+3};
+   return wrap(await render(await group(ids)),missing.length+3);
   }
  };
  const check=s=>shell(node+quote(codeDir+'/save-check.mjs')+" --preflight <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
@@ -204,7 +218,10 @@ finally:
     if(queue.status==='busy'){busy=base;await log({status:'busy',attempt});continue}
     if(queue.status==='reconcile')return {status:'reconcile',attempt};
    }
-   const tree=await read(pins.org);
+   // The queue check binds the owner's pinned ID and rules out a pending
+   // reservation. For owner-only writes fetch the two independent inputs together.
+   const own=tools.compactTurn&&tools.nativeDigest&&['receive','receiveMany','record'].includes(request.action);
+   const [tree,owner]=own?await group([pins.org,ownerId]):[await read(pins.org)];
    const s={who,url,ownerId,pins,request,pending,confirmedUrl,base,tree};
    const result=await check(s);
    if(result.status==='busy'){await log({status:'busy',attempt});continue}
@@ -213,7 +230,8 @@ finally:
    const binding=JSON.stringify(result.targets.map(t=>[t.name,t.id]));
    if(route&&route!==binding)throw Error('registration changed');
    route=binding;
-   const originals=await group(result.targets.map(t=>t.id));
+   if(owner&&(result.targets.length!==1||result.targets[0].id!==owner.id))throw Error('owner mismatch');
+   const originals=owner?[owner]:await group(result.targets.map(t=>t.id));
    if(originals.some((r,i)=>r.version!==result.targets[i].version)){
     const newer=await read(pins.idx);
     if(newer.version>base.version)continue;
@@ -232,6 +250,7 @@ finally:
     await copy(saved,plan.root+'/fetched');
    }
    const done=await save({...plan,phase:'finish',remote:plan.reservation});
+   await remember(s,done,plan.versions[who]);
    return {status:'verified',attempt,operation:staged.id,done,...(request.action==='send'?{reservation:plan.reservation}:{}),versions:plan.versions,root:plan.root};
   }
   return {status:'busy',attempt:6};

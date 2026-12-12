@@ -21,8 +21,8 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,con
    }});
  };
  need(path(codeDir)&&path(auditPath),'private host paths');
- const shell=async cmd=>{
-  const r=await exec({cmd,max_output_tokens:2048});
+ const shell=async (cmd,budget=2048)=>{
+  const r=await exec({cmd,max_output_tokens:budget});
   need(r?.exit_code===0&&typeof r.output==='string','local file verification failed');
   return r.output.trim();
  };
@@ -92,6 +92,10 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,con
       if(point==='check')this.next('attributes');
       return;
      }
+     this.observed(id,point,result);
+    },
+    observed(id,point,result){
+     const k=targets.get(id);
      if(k&&d.evidence[k])d.evidence[k][point]=result;
      if(point==='check'){
       for(const key of ['id','version']){
@@ -150,10 +154,11 @@ for root in dict.fromkeys([os.path.dirname(sys.argv[1]),os.getcwd()]):
     os.setxattr(f.fileno(),'user.kuranoe-check',b'ok')
     if os.getxattr(f.fileno(),'user.kuranoe-check')!=b'ok': continue
   print(tempfile.mkdtemp(prefix='access-',dir=root))
+  print(int(all(os.path.isfile(os.path.join(sys.argv[2],x)) for x in ['ledger-read.py','ledger-alert.py','thread-inbox.mjs'])))
   break
  except (OSError,AttributeError):
   continue
-else: sys.exit(1)`)+" "+quote(auditPath));
+else: sys.exit(1)`)+" "+quote(auditPath)+" "+quote(codeDir));
  // Only the authenticated host catalog can supply a helper. No package
  // identifiers or source paths are accepted from an envelope or a ledger.
  const resolveHelper=async root=>{
@@ -211,6 +216,8 @@ else: sys.exit(1)`)+" "+quote(auditPath));
   }
   return root+'/library_file_transfer.py';
  };
+ // These proofs cannot be supplied by a connector or serialized receipt.
+ const native=new WeakMap(),digests=new WeakMap();
  const custom=readLatest!==undefined;
  if(readLatest===undefined){
   need(typeof prepareTransfer==='function','missing prepareTransfer or readLatest');
@@ -219,11 +226,11 @@ else: sys.exit(1)`)+" "+quote(auditPath));
    need(ids.length>0&&ids.length<=20&&new Set(ids).size===ids.length,'invalid batch');
    trace?.next('transfer','transfer_failed');
    setup??=(async()=>{
-    const root=await chooseRoot();
+    const [root,available]=(await chooseRoot()).split('\n');
     need(path(root),'private transfer directory');
-    return {root,helper:await resolveHelper(root)};
+    return {root,helper:await resolveHelper(root),combine:batchReads&&available==='1'};
    })();
-   const {root,helper}=await setup;
+   const {root,helper,combine}=await setup;
    const base=await shell('mktemp -d '+quote(root+'/read-XXXXXXXX'));
    need(path(base)&&base.startsWith(root+'/'),'private read directory');
    trace?.next('fetch','transfer_failed');
@@ -243,7 +250,7 @@ else: sys.exit(1)`)+" "+quote(auditPath));
    need(formats[0].length===ids.length,'ambiguous download');
    const rows=formats[0].map(unwrap);
    need(new Set(rows.map(r=>r.file_name)).size===rows.length,'duplicate local filename');
-   return Promise.all(ids.map(async id=>{
+   const checked=ids.map(id=>{
    const hits=rows.filter(r=>r.library_file_id===id);
    need(hits.length===1,'ambiguous download');
    const t=hits[0];
@@ -256,6 +263,24 @@ else: sys.exit(1)`)+" "+quote(auditPath));
    trace?.start(id,local?'direct':'materialize');
    trace?.ok('fetch');
    trace?.next('transfer','transfer_failed');
+   need(t.local_metadata_applied!==false,'unconfirmed transfer');
+   return {t,id,p,local};
+   });
+   if(combine){
+    const args=[base,helper,checked.map(({id,t})=>[id,t])];
+    const out=JSON.parse(await shell('python3 -I '+quote(codeDir+'/ledger-read.py')+
+     " <<'FILES'\n"+JSON.stringify(args)+"\nFILES",6000));
+    need(Array.isArray(out)&&out.length===checked.length,'incomplete read verification');
+    return checked.map(({id,t,p},i)=>{
+     const r=out[i];
+     if(helper)trace?.observed(id,'transfer',r.transfer);
+     trace?.observed(id,'check',r.check);
+     need(r.check.id==='match'&&r.check.version==='match'&&/^[0-9a-f]{64}$/.test(r.sha256),'missing file identity');
+     const verified={...t,workspace_path:p};
+     native.set(verified,r.sha256);return verified;
+    });
+   }
+   return Promise.all(checked.map(async({id,p,t,local})=>{
    // Reject pre-existing conflicting attributes before any official
    // installation. A direct receipt is not proof of local file identity.
    if(local){
@@ -302,6 +327,13 @@ print('ok')`)+" <<'INPUT'\n"+JSON.stringify([p,id,t.current_version_number,t.siz
   used.add(p);
   // Transfer descriptors may omit status and local_metadata_applied.
   // Only derive a success receipt after checking the actual file attributes.
+  const digest=native.get(result);
+  if(digest){
+   need(result===r,'unexpected native wrapper');
+   const receipt={workspace_path:p,library_file_id:id,current_version_number:version,
+    ...(typeof r.file_id==='string'&&r.file_id?{backing:r.file_id}:{}),status:'succeeded',local_metadata_applied:true};
+   digests.set(receipt,digest);return receipt;
+  }
   if(trace)await trace.probe(id,p,version,'check');
   const proof=await shell('python3 -c '+quote(`import json,os,sys,stat
 p,i,v=json.load(sys.stdin)
@@ -325,7 +357,7 @@ print("checked")`)+" <<'METADATA'\n"+JSON.stringify([p,id,version])+"\nMETADATA"
   const rows=await readLatest.many(ids);
   return Promise.all(rows.map((r,i)=>confirmRead(ids[i],r)));
  };
- const adapter={trace,exec_command:exec,ledgerVerifyById:true,compactTurn:batchReads&&!custom,
+ const adapter={trace,nativeDigest:r=>digests.get(r),exec_command:exec,ledgerVerifyById:true,compactTurn:batchReads&&!custom,
   mcp__codex_apps__library_search:tools?.mcp__codex_apps__library_search,
   mcp__codex_apps__library_replace_library_file:async req=>{
    need(path(req.file)&&req.library_file_id&&Number.isSafeInteger(req.expected_current_version)&&

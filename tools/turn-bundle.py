@@ -104,4 +104,10 @@ if __name__ == '__main__':
         pkg['guides'] = guides(sys.argv[1], sys.argv[2])
     except (subprocess.CalledProcessError, ValueError):
         pkg['guides'] = None
+    if sys.argv[4:] == ['entry']:
+        # Send the already validated modules in the same private response.
+        modules = ['ledger-bridge.cjs', 'ledger-host.cjs', 'ledger-writer.cjs', 'ledger-alert-host.cjs']
+        paths = [Path(pkg['codeDir']) / name for name in modules]
+        if all(p.is_file() for p in paths):
+            pkg['sources'] = [p.read_text(encoding='utf-8') for p in paths]
     print(json.dumps(pkg, ensure_ascii=False))

@@ -1268,3 +1268,89 @@ test('着任では自部署の交代届だけを表示し、個別凍結と未�
  assert.deepEqual(r.resume.unconfirmed,['DEV-033']);
  assert.deepEqual([...r.jobs.map(j=>j.job),...r.resume.unconfirmed].sort(),full.jobs.map(j=>j.job).sort());
 });
+
+test('一括起動と短い受領入力。確定版の再利用、原文改変、古い版、別所有者を検査',async t=>{
+ const a=store(t),input=simulatedInbox(a,3),repo=a.file('repo'),dir=join(repo,'tools');
+ mkdirSync(dir,{recursive:true});
+ for(const n of readdirSync(import.meta.dirname).filter(n=>/\.(py|mjs|cjs)$/.test(n)&&!n.endsWith('.test.mjs')))
+  copyFileSync(join(import.meta.dirname,n),join(dir,n));
+ const git=(...args)=>execFileSync('git',['-C',repo,...args],{encoding:'utf8'}).trim();
+ git('init','-q');git('add','tools');git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture');
+ const revision=git('rev-parse','HEAD'),privateDir=a.file('private');
+ const calls=[],counts={exec:0,meta:0};let truncate=false;
+ const api={...a.api,exec_command:async args=>{
+  counts.exec++;const r=await a.api.exec_command(args);
+  if(truncate&&args.cmd.endsWith(' entry'))r.output=r.output.slice(0,195);
+  return r;
+ },mcp__codex_apps__library_search:async args=>{
+  counts.meta++;const r=await a.api.mcp__codex_apps__library_search(args);
+  for(const x of r.structuredContent.results)x.file_id=x.library_file_id+'-'+x.version_id;
+  return r;
+ },mcp__codex_apps__library_prepare_materialize:async({items,destination})=>{
+  calls.push(items.length);
+  const transfers=await Promise.all(items.map(async({library_file_id:id})=>{
+   const r=await a.read(id),name=r.workspace_path.split('/').pop(),p=join(destination.directory,name);
+   copyFileSync(r.workspace_path,p);
+   execFileSync('python3',['-c',"import os,sys; p,i,v=sys.argv[1:];os.chmod(p,0o600);os.setxattr(p,'user.library-file-id',i.encode());os.setxattr(p,'user.library-file-version',v.encode())",p,id,String(r.current_version_number)]);
+   return {library_file_id:id,current_version_number:r.current_version_number,file_id:id+'-'+r.current_version_number,file_name:name,workspace_path:p};
+  }));return {structuredContent:{transfers:transfers.reverse()}};
+ }};
+ const open=(binding=input)=>openTurn({tools:api,repo,revision,privateDir,binding});
+ const turn=await open(),r=await turn.inspect('next'),cold=counts.exec;
+ assert.equal(r.pending,3);assert.deepEqual(calls,[3]);
+ const warmStart=counts.exec;
+ const warmed=await open();const brief=await warmed.inspect('next',r.cursor);const warm=counts.exec-warmStart;
+ assert.deepEqual(brief.letters,[]);assert.deepEqual(calls,[3]);
+ const record={job:'DEV-600',event:'checked',expected:null,state:'進行中',text:'結果',kind:'進捗'};
+ const plain={items:input.request.data.items,records:[record]};
+ const short={items:plain.items.map(({key,summary})=>({key,summary})),records:[record]};
+ const review=warmed.review(r);
+ assert.deepEqual(review.view.letters.map(x=>x.original),r.letters.map(x=>x.original));
+ const size=(x,y)=>Array.from(JSON.stringify(x)+JSON.stringify(y)).length;
+ const sizes=[size(r,plain),size(review.view,short)];
+ const tamper=structuredClone(r);tamper.letters[0].original+='不正な変更';
+ await assert.rejects(warmed.review(tamper).commit(short));
+ await assert.rejects(warmed.review(brief).commit(short));
+ const other=await open(a.input);await assert.rejects(other.review(r).commit(short));
+ assert.equal(a.writes.length,0);
+ const saveStart=counts.exec;
+ const saved=await review.commit(short);
+ const saveExec=counts.exec-saveStart;
+ assert.equal(saved.status,'verified');assert.deepEqual(a.writes,['index',to,'index']);
+ const before=calls.length,after=await warmed.finish(r.cursor);
+ assert.equal(after.pending,0);
+ const more=calls.length-before;
+ console.log('native-run',JSON.stringify({cold,warm,saveExec,more,calls,sizes}));
+ assert(cold<=8&&warm<=4&&more===0&&sizes[1]<sizes[0]);
+ await assert.rejects(review.commit(short));assert.equal(a.writes.length,3);
+ const latest=await warmed.inspect('next');
+ const next=warmed.review(latest);
+ const draft={job:'DEV-600',event:'checked2',state:'完了',text:'確認',kind:'進捗'};
+ assert.equal((await next.commit({records:[draft]})).status,'verified');
+ await assert.rejects(next.commit({records:[{...draft,event:'old'}]}));
+ assert.equal(a.writes.length,6);
+ truncate=true;
+ assert.equal((await (await open()).finish(latest.cursor)).pending,0);
+});
+test('一括検査は提供元の自己申告ハッシュを信用せず、属性欠損や偽の実体を拒否する',async t=>{
+ for(const damage of ['wrong-id','absent','symlink','hardlink','size','wrong-version','fake-hash']){
+  const a=store(t);
+  const tools={...a.api,mcp__codex_apps__library_prepare_materialize:async({items,destination})=>{
+   const transfers=[];
+   for(const {library_file_id:id} of items){
+    const r=await a.read(id),name=r.workspace_path.split('/').pop(),p=join(destination.directory,name);
+    copyFileSync(r.workspace_path,p);
+    const mode=id===who?damage:'good';
+    execFileSync('python3',['-c',"import os,sys\np,i,v,mode=sys.argv[1:]\nif mode!='absent':\n os.setxattr(p,'user.library-file-id',b'wrong' if mode=='wrong-id' else i.encode())\n os.setxattr(p,'user.library-file-version',b'99' if mode=='wrong-version' else v.encode())\nif mode=='symlink':\n os.rename(p,p+'-moved')\n os.symlink(p+'-moved',p)\nif mode=='hardlink':\n os.link(p,p+'-other')\n",p,id,String(r.current_version_number),mode]);
+    transfers.push({library_file_id:id,file_name:name,workspace_path:p,current_version_number:r.current_version_number,
+     sha256:'a'.repeat(64),...(mode==='size'?{size_bytes:0}:{})});
+   }
+   return {structuredContent:{transfers}};
+  }};
+  const host=bridge({tools,connect,writer:save,codeDir:import.meta.dirname,auditPath:a.file('reading.log')});
+  const call=()=>host.inspectTurn({...a.input,purpose:'next'});
+  if(damage==='fake-hash')assert.equal(JSON.parse(readFileSync((await call()).path)).pending,0);
+  else await assert.rejects(call());
+  assert.deepEqual(a.writes,[]);
+ }
+});

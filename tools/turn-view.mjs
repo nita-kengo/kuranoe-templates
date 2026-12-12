@@ -17,6 +17,17 @@ function directory({privateDir,who,url,ownerId,pins}){
  const p=join(privateDir,'views',hash(JSON.stringify([who,url,ownerId,pins.idx,pins.org])));
  mkdirSync(p,{mode:0o700,recursive:true});return p;
 }
+function persist(dir,name,body){
+ const dst=join(dir,name);
+ try{if(readFileSync(dst,'utf8')===body)return}catch{}
+ const tmp=mkdtempSync(join(dir,'view-'));
+ writeFileSync(join(tmp,'data'),body,{mode:0o600});
+ renameSync(join(tmp,'data'),dst);
+ rmdirSync(tmp);
+}
+function remember(s,rows){
+ persist(directory(s),'latest.json',JSON.stringify({rows,digest:hash(JSON.stringify(rows))}));
+}
 export function cached(s){
  const d=directory(s),file=join(d,'latest.json');
  if(!existsSync(file))return null;
@@ -96,12 +107,8 @@ export async function view(s){
   }
   const board=s.purpose==='board'?boardReview(s,cx,prior,history):undefined;
   const content=JSON.stringify(history),cursor=hash(content);
-  const tmp=mkdtempSync(join(d,'view-'));
-  writeFileSync(join(tmp,'cursor'),content,{mode:0o600});
-  renameSync(join(tmp,'cursor'),join(d,cursor+'.json'));
-  writeFileSync(join(tmp,'latest'),JSON.stringify({rows:stamp,digest:hash(JSON.stringify(stamp))}),{mode:0o600});
-  renameSync(join(tmp,'latest'),join(d,'latest.json'));
-  rmdirSync(tmp);
+  persist(d,cursor+'.json',content);
+  remember(s,stamp);
   const result={status:'checked',pending:letters.length,cursor,letters:letters.filter(l=>prior?.letters[l.key]!==l.digest)};
   if(board)result.board=board;
   if(s.purpose==='resume'){
@@ -132,8 +139,40 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const s=get(0);
  if(process.argv[2]==='cache')console.log(JSON.stringify(cached(s)));
  else{
-  const value=await view(s),dir=directory(s),out=join(mkdtempSync(join(dir,'result-')),'response.json');
-  if(value.required){console.log(JSON.stringify(value));process.exit(0)}
-  writeFileSync(out,JSON.stringify(value),{mode:0o600});console.log(JSON.stringify(out));
+  const run=async()=>{
+   if(process.argv[2]==='proof'){
+    assert(hex(s.cursor));
+    const raw=readFileSync(join(directory(s),s.cursor+'.json'),'utf8');
+    assert.equal(hash(raw),s.cursor);
+    const prior=JSON.parse(raw);
+    assert(['next','check','resume'].includes(prior.purpose));
+    for(const x of s.letters){
+     assert.equal(hash(x.original),x.digest);
+     assert.equal(prior.letters[x.key],x.digest);
+    }
+    for(const x of s.jobs)assert.equal(prior.jobs[x.job],hash(JSON.stringify(x)));
+    return true;
+   }
+   if(process.argv[2]==='remember'){
+    const rows=[s.base,s.tree,s.ledger];
+    assert(rows.every(r=>r.backing));
+    await checkOriginals(s);
+    remember(s,rows);
+    return true;
+   }
+   if(process.argv[2]==='reuse'){
+    const rows=cached(s);
+    if(!rows||!rows.every(Boolean))return {missing:true,rows};
+    [s.base,s.tree,s.ledger]=rows;
+   }
+   const value=await view(s);
+   if(value.required)return value;
+   const data=JSON.stringify(value);
+   if(s.inline&&Buffer.byteLength(data)<1400)return {inline:value};
+   const out=join(mkdtempSync(join(directory(s),'result-')),'response.json');
+   writeFileSync(out,data,{mode:0o600});
+   return out;
+  };
+  console.log(JSON.stringify(await run()));
  }
 }

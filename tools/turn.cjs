@@ -6,8 +6,8 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
   return "'"+s.replace(/'/g,"'\\''")+"'";
  };
  if(!/^[a-f0-9]{40}$/.test(revision)||!privateDir?.startsWith('/'))throw Error('invalid installation');
- const shell=async cmd=>{
-  let r=await tools.exec_command({cmd,max_output_tokens:9000}),output=r.output;
+ const shell=async (cmd,maxOutput=9000)=>{
+  let r=await tools.exec_command({cmd,max_output_tokens:maxOutput}),output=r.output;
   while(r.session_id!=null&&r.exit_code==null){
    r=await tools.write_stdin({session_id:r.session_id,chars:'',max_output_tokens:9000});
    output+=r.output;
@@ -16,8 +16,15 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
   return output;
  };
  const git='git -C '+quote(repo);
- const pkg=JSON.parse(await shell(git+' show '+revision+':tools/turn-bundle.py | python3 -I - '+
-  [repo,revision,privateDir+'/runtime'].map(quote).join(' ')));
+ const install=git+' show '+revision+':tools/turn-bundle.py | python3 -I - '+
+  [repo,revision,privateDir+'/runtime'].map(quote).join(' ');
+ let pkg;
+ const raw=await shell(install+' entry',36000);
+ try{pkg=JSON.parse(raw)}catch{
+  // Small-output hosts still install and verify the identical pinned tree.
+  pkg=JSON.parse(await shell(install));
+ }
+ if(pkg.revision!==revision)throw Error('incorrect runtime version');
  const readText=async p=>{
   const data=[];
   for(let i=0;;i+=4096){
@@ -26,8 +33,8 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
    data.push(piece);if(end)return data.join('');
   }
  };
- const modules=await Promise.all(['ledger-bridge.cjs','ledger-host.cjs','ledger-writer.cjs','ledger-alert-host.cjs'].map(async n=>{
-  const source=await readText(pkg.codeDir+'/'+n),m={exports:{}};
+ const modules=await Promise.all(['ledger-bridge.cjs','ledger-host.cjs','ledger-writer.cjs','ledger-alert-host.cjs'].map(async (n,i)=>{
+  const source=pkg.sources?.[i]??await readText(pkg.codeDir+'/'+n),m={exports:{}};
   Function('module','exports',source)(m,m.exports);return m.exports;
  }));
  const [bridge,connect,writer,alert]=modules;
@@ -36,8 +43,8 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
  async function inspect(purpose='check',cursor,previous=[]){
   if(!['next','check','overview','resume','board'].includes(purpose))throw Error('invalid purpose');
   const observe=async()=>{
-   const result=await host.inspectTurn({...input,purpose,cursor,policy:pkg.guides?.policy});
-   return JSON.parse(await readText(result.path));
+   const result=await host.inspectTurn({...input,purpose,cursor,policy:pkg.guides?.policy,inline:true});
+   return result.inline??JSON.parse(await readText(result.path));
   };
   if(input.who!=='開発統括')return observe();
   const {alerts,inbox}=await alert.atBoundary({tools,previous,inspectInbox:observe});
@@ -60,7 +67,46 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
   return {status:r.status,attempt:r.attempt,...(delivery?{delivery}:{}),operation:r.operation,indexVersion:r.done.version,
    ownerVersion:r.versions[input.who].version};
  }
- return {revision:pkg.revision,installed:pkg.installed,inspect,apply:request=>execute(request),
+ // Keep the unabridged result in the private host, never in a user-authored
+ // message. Drop only redundant fields from the display, never from a request.
+ function review(snapshot){
+  const s=JSON.parse(JSON.stringify(snapshot));
+  if(s?.status!=='checked'||Object.hasOwn(s,'overview')||s.board||!Array.isArray(s.letters))throw Error('owner view required');
+  const {letters,jobs,cursor,...rest}=s;
+  const compact=x=>Object.fromEntries(Object.entries(x).filter(([,v])=>v!=null&&(!Array.isArray(v)||v.length)));
+  const view={...compact(rest),letters:letters.map(({key,original})=>({key,original}))};
+  if(jobs){
+   const unknown=jobs.filter(j=>j.state==='状態未確認'&&j.assignee===input.who&&!j.decision&&!j.next&&!j.hold&&!j.resume&&!j.artifact);
+   if(unknown.length)view.unconfirmed=unknown.map(j=>j.job);
+   view.jobs=jobs.filter(j=>!unknown.includes(j)).map(({version,...j})=>compact(j));
+  }
+  const proof=(rows,k,id,field,v)=>{
+   const hits=(rows||[]).filter(r=>r[k]===id),saved=hits[0]?.[field];
+   if(hits.length!==1||!/^[a-f0-9]{64}$/.test(saved)||v!==undefined&&saved!==v)throw Error('reread '+field);
+   return saved;
+  };
+  return {view,cursor,async commit({items=[],records=[]}){
+   const checked=items.map(r=>({...r,digest:proof(letters,'key',r.key,'digest',r.digest)}));
+   const decisions=records.map(r=>r.expected===null&&!jobs?.some(j=>j.job===r.job)?r:
+    {...r,expected:proof(jobs,'job',r.job,'version',r.expected)});
+   // The retained cursor must belong to this owner and match all selected
+   // originals and decisions. Storage still verifies their current versions.
+   if(checked.length||decisions.some(d=>d.expected!==null)){
+    const p={...input,privateDir,cursor,letters:letters.filter(x=>checked.some(y=>y.key===x.key)),
+     jobs:(jobs??[]).filter(x=>decisions.some(y=>y.job===x.job))};
+    if((await shell('node --disable-warning=ExperimentalWarning --experimental-sqlite '+quote(pkg.codeDir+'/turn-view.mjs')+
+     " proof <<'DATA'\n"+JSON.stringify(p)+"\nDATA")).trim()!=='true')throw Error('inspection not confirmed');
+   }
+   return commit({items:checked,records:decisions});
+  }};
+ }
+ async function commit({items=[],records=[]}){
+  if(!Array.isArray(items)||!Array.isArray(records))throw Error('invalid work');
+  if(!items.length&&!records.length)return {status:'unchanged'};
+  return execute(items.length?{action:'receiveMany',data:records.length?{items,records}:{items}}:
+   {action:'record',data:{records}});
+ }
+ return {revision:pkg.revision,installed:pkg.installed,inspect,review,commit,apply:request=>execute(request),
   async resumeOwn(expected,request){
    if(typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected)||!request?.action)throw Error('original operation required');
    return execute(request,expected);
@@ -75,12 +121,6 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
    if(typeof publish!=='boolean'||Array.isArray(handover)||handover&&!publish)throw Error('single change required');
    const r=await host.syncDirectory({...input,publish,handover});
    return {status:r.status,attempt:r.attempt,version:r.tree?.version??r.version,operation:r.operation};
-  },
-  async commit({items=[],records=[]}){
-   if(!Array.isArray(items)||!Array.isArray(records))throw Error('invalid work');
-   if(!items.length&&!records.length)return {status:'unchanged'};
-   return execute(items.length?{action:'receiveMany',data:records.length?{items,records}:{items}}:
-    {action:'record',data:{records}});
   },
   finish:(cursor,previous)=>inspect('check',cursor,previous)};
 };
