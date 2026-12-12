@@ -1113,6 +1113,10 @@ test('短い入口で初回一括取得、再利用、破損修復、改版と�
  for(const d of ix.departments)if([to,who].includes(d.name))d.version++;
  writeFileSync(a.file(idx),JSON.stringify(ix));
  const check=await warm.inspect('next');assert.equal(check.pending,3);
+ assert.deepEqual(await warm.forMessage('　２　'),{...check,command:'next'});
+ assert.equal((await warm.forMessage('二',{awaitingNumber:true})).command,'selection');
+ assert.equal((await warm.forMessage('2',{inEnvelope:true})).command,'other');
+ assert.deepEqual(a.writes,[]);
  const out=await warm.commit({items:input.request.data.items,records:[{job:'DEV-600',event:'checked',expected:null,state:'進行中',text:'結果',kind:'進捗'}]});
  assert.equal(out.status,'verified');assert.deepEqual(a.writes,['index',to,'index']);
  assert.equal((await warm.finish(check.cursor)).pending,0);
@@ -1353,4 +1357,28 @@ test('一括検査は提供元の自己申告ハッシュを信用せず、属�
   else await assert.rejects(call());
   assert.deepEqual(a.writes,[]);
  }
+});
+
+test('受信入口で短縮入力と次が同じ残件・原文を返す。番号回答・引用・説明・一覧は処理しない',async t=>{
+ const a=store(t);
+ bind(to,a.file(filename(to))).record({job:'DEV-600',kind:'確認',event:'pending',text:'残件',state:'進行中'});
+ const input=simulatedInbox(a,3),{host}=measuredHost(a);
+ const get=async(text,options={})=>{
+  const r=await host.inspectTurn({...input,message:{text,options}});
+  return {command:r.command,...JSON.parse(readFileSync(r.path))};
+ };
+ const baseline=await get('次');
+ assert.equal(baseline.command,'next');assert.equal(baseline.letters.length,3);
+ assert(baseline.jobs.length);
+ for(const token of ['2','２','二']){
+  assert.deepEqual(await get(token),baseline);
+  const choice=await get(token,{awaitingNumber:true});
+  assert.equal(choice.command,'selection');assert.equal(choice.jobs,undefined);
+ }
+ for(const [s,ctx] of [['2',{quoted:true}],['二',{inEnvelope:true}],['2と次の違い']]){
+  const r=await get(s,ctx);assert.equal(r.command,'other');assert.equal(r.jobs,undefined);
+ }
+ const overview=await get('1');
+ assert.equal(overview.command,'overview');assert(overview.overview);
+ assert.deepEqual(a.writes,[]);
 });

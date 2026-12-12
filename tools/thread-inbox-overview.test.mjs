@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildIndex, isOverviewQuery, overview, inboxReader} from './thread-inbox.mjs';
+import {buildIndex, classifyCommand, isNextCommand, isOverviewQuery, overview, inboxReader} from './thread-inbox.mjs';
 
 const doc={documentId:'example',tabId:'live',revisionId:'a',paragraphs:[
   '案件 DEV-027 ／ 便 07 ／ 未処理','宛先　家庭書類管理アプリ専用スレ、システム管理部門',
@@ -67,4 +67,26 @@ test('組織図を変えず既知の会話だけを直通表示',()=>{
   assert.equal(report.rows.length,3);
   assert.match(report.review.join(' '),/不明/);
   assert.match(src,/g-p-example/);
+});
+
+test('DEV-047　2・２・二は単独入力だけ次。選択を求めた直後は番号回答',()=>{
+ for(const s of ['2','２','二','　2　','\n ２\t',' 二\n']){
+  assert.equal(classifyCommand(s),'next');
+  assert(isNextCommand(s));assert(!isOverviewQuery(s));
+  assert.equal(classifyCommand(s,{awaitingNumber:true}),'selection');
+  assert(!isNextCommand(s,{awaitingNumber:true}));
+  for(const ctx of [{quoted:true},{inEnvelope:true},{quoted:true,awaitingNumber:true}]){
+   assert.equal(classifyCommand(s,ctx),'other');
+  }
+ }
+ for(const s of ['次','次の1件','次の一件','次の送り状','次に進みましょう']){
+  assert(isNextCommand(s,{awaitingNumber:true}));
+  assert(!isNextCommand(s,{inEnvelope:true}));
+ }
+ for(const s of ['1','１','一']){
+  assert.equal(classifyCommand(s),'overview');
+  assert.equal(classifyCommand(s,{awaitingNumber:true}),'selection');
+ }
+ for(const s of ['12','20','22','２２','二件','2を説明','「2」','> ２','2\n二','送り状\n二','便2','②','弐','2.','2️⃣','２番','次　というコマンドを　2　２　二　でもいけるようにしてくれませんか？',2,undefined,null])
+  assert.equal(classifyCommand(s),'other');
 });

@@ -175,10 +175,20 @@ export function inboxReader() {
 }
 
 /** Match the complete user turn, without compatibility folding numbers or quotes. */
-export function isOverviewQuery(input, {awaitingNumber=false, quoted=false, inEnvelope=false}={}) {
-  if (quoted || inEnvelope || typeof input!=='string') return false;
+export function classifyCommand(input, {awaitingNumber=false, quoted=false, inEnvelope=false}={}) {
+  if (quoted || inEnvelope || typeof input!=='string') return 'other';
   const s=input.trim();
-  return s==='一覧' || (!awaitingNumber && (s==='一' || s==='１' || s==='1'));
+  if (s==='一覧') return 'overview';
+  if (['次','次に進みましょう','次の1件','次の一件','次の送り状'].includes(s)) return 'next';
+  if (['一','１','1'].includes(s)) return awaitingNumber ? 'selection' : 'overview';
+  if (['2','２','二'].includes(s)) return awaitingNumber ? 'selection' : 'next';
+  return 'other';
+}
+export function isOverviewQuery(input, options) {
+  return classifyCommand(input, options)==='overview';
+}
+export function isNextCommand(input, options) {
+  return classifyCommand(input, options)==='next';
 }
 
 /** Read-only receipt counts. The caller supplies the current organization tree.

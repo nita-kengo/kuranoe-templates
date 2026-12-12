@@ -143,12 +143,17 @@ finally:
   if(!['check','next','overview','resume','board'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
   const cfg={who,url,ownerId,pins,purpose,cursor,privateDir,policy:input.policy,inline:input.inline===true};
+  // Route once, on the existing cache lookup. Neither the text nor the
+  // transient number-selection state belongs in an audit or cached cursor.
+  const route=input.message===undefined?null:await invoke('route',{...cfg,message:input.message});
+  const label=route?{command:route.command}:{};
+  if(route)cfg.purpose=['next','overview'].includes(route.command)?route.command:'check';
   const wrap=(r,fetched)=>{
-   if(typeof r==='string')return {path:r,fetched};
-   if(cfg.inline&&['checked','reconcile'].includes(r?.inline?.status))return {inline:r.inline,fetched};
+   if(typeof r==='string')return {...label,path:r,fetched};
+   if(cfg.inline&&['checked','reconcile'].includes(r?.inline?.status))return {...label,inline:r.inline,fetched};
    throw Error('incomplete inspection');
   };
-  const ids=[pins.idx,pins.org,ownerId],prior=await invoke('cache',cfg);
+  const ids=[pins.idx,pins.org,ownerId],prior=route?route.prior:await invoke('cache',cfg);
   let cached=[];
   if(prior&&tools.mcp__codex_apps__library_search){
    try{

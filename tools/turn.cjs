@@ -40,11 +40,13 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
  const [bridge,connect,writer,alert]=modules;
  const host=bridge({tools,connect,writer,batchReads:true,codeDir:pkg.codeDir,auditPath:privateDir+'/operations.jsonl',transferHelper});
  const input=JSON.parse(JSON.stringify(binding));
- async function inspect(purpose='check',cursor,previous=[]){
+ async function inspect(purpose='check',cursor,previous=[],message){
   if(!['next','check','overview','resume','board'].includes(purpose))throw Error('invalid purpose');
   const observe=async()=>{
-   const result=await host.inspectTurn({...input,purpose,cursor,policy:pkg.guides?.policy,inline:true});
-   return result.inline??JSON.parse(await readText(result.path));
+   const result=await host.inspectTurn({...input,purpose,cursor,message,policy:pkg.guides?.policy,inline:true});
+   const value=result.inline??JSON.parse(await readText(result.path));
+   if(message&&!['next','overview','selection','other'].includes(result.command))throw Error('command route unavailable');
+   return message?{...value,command:result.command}:value;
   };
   if(input.who!=='開発統括')return observe();
   const {alerts,inbox}=await alert.atBoundary({tools,previous,inspectInbox:observe});
@@ -106,7 +108,14 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
   return execute(items.length?{action:'receiveMany',data:records.length?{items,records}:{items}}:
    {action:'record',data:{records}});
  }
- return {revision:pkg.revision,installed:pkg.installed,inspect,review,commit,apply:request=>execute(request),
+ // Only the full current user turn can be a command. Long messages
+ // cannot match. Do not transfer their contents to the local classifier.
+ function forMessage(input,{awaitingNumber=false,quoted=false,inEnvelope=false}={},cursor,previous=[]){
+  const text=typeof input==='string'?input.trim():'';
+  return inspect('check',cursor,previous,{text:text.length<=12?text:'',
+   options:{awaitingNumber:!!awaitingNumber,quoted:!!quoted,inEnvelope:!!inEnvelope}});
+ }
+ return {revision:pkg.revision,installed:pkg.installed,inspect,forMessage,review,commit,apply:request=>execute(request),
   async resumeOwn(expected,request){
    if(typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected)||!request?.action)throw Error('original operation required');
    return execute(request,expected);
