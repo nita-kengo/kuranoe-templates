@@ -89,3 +89,10 @@ test('照会・引用・選択は受領不可、質問での終了例外、凍�
  const t=trial();for(const job of ['A','B'])await assert.rejects(t.session.receive({...batch,records:[{job,state:'完了'}]}),/保護/);
  assert.deepEqual(t.counts(),[1,0]);
 });
+test('新規相談・新設・明示後継の区別を設定冒頭に維持',()=>{
+ assert.ok(p.prompt.startsWith('新しい会話は担当なしで開始。'));
+ assert.match(p.prompt,/後継と明示した場合だけ既存担当を照合/);
+ assert.match(p.prompt,/新設は本人指定名で開始し既存担当を探さない/);
+ assert.doesNotMatch(p.prompt,/不明なら組織図で担当照合/);
+ assert.match(p.cards['着任'],/着任済みと確認でき/);
+});
