@@ -98,7 +98,31 @@ def guides(repo, revision):
     return out
 
 
-if __name__ == '__main__':
+def entry(repo):
+    """Generate code for the private host from committed blobs only."""
+    def git(*args):
+        return subprocess.check_output(['git', '-C', repo, *args])
+
+    rev = git('rev-parse', 'FETCH_HEAD^{commit}').decode().strip()
+    if not re.fullmatch('[a-f0-9]{40}', rev) or git('rev-parse', 'refs/remotes/origin/main^{commit}').decode().strip() != rev:
+        raise ValueError('main commit required')
+
+    def verified(name):
+        obj = rev + ':tools/' + name
+        data = git('show', obj)
+        oid = git('rev-parse', obj).decode().strip()
+        if hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest() != oid:
+            raise ValueError('entry mismatch')
+        return data.decode()
+
+    print('((module)=>{const open=((module)=>{', verified('turn.cjs'), 'return module.exports})({});',
+          verified('turn-call.cjs'), 'return module.exports({tools,store,load,open,repo:',
+          json.dumps(repo), ',revision:', json.dumps(rev), '})})({})', sep='\n')
+
+
+if __name__ == '__main__' and len(sys.argv) == 2:
+    entry(sys.argv[1])
+elif __name__ == '__main__':
     pkg = install(sys.argv[1], sys.argv[2], Path(sys.argv[3]).resolve())
     try:
         pkg['guides'] = guides(sys.argv[1], sys.argv[2])

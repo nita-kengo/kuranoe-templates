@@ -300,3 +300,122 @@ test('便45 同一案件・同一版の同時予約は片方だけ確定、同�
  assert.equal(x.writes.filter(n=>n===office).length,1);
  assert.equal((await x.snapshot()).pending.length,0);
 });
+
+// Same disposable direct ledgers, transfer metadata, operations and replies.
+// The generated host expression only contains committed runtime sources.
+import {copyFileSync,mkdirSync,readdirSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+async function callFixture(t,mode){
+ const x=await setup(t),binding=x.user(mode==='normal'?app:office);
+ const repo=join(x.dir,'repo'),dir=join(repo,'tools'),privateDir=join(x.dir,'private');
+ mkdirSync(dir,{recursive:true});
+ for(const n of readdirSync(import.meta.dirname).filter(n=>['PROJECT-RULES.md','WORK-LEDGER.md'].includes(n)||
+   /\.(py|mjs|cjs)$/.test(n)&&!n.endsWith('.test.mjs')))copyFileSync(join(import.meta.dirname,n),join(dir,n));
+ copyFileSync(join(import.meta.dirname,'../COMMON-DEVELOPMENT.md'),join(repo,'COMMON-DEVELOPMENT.md'));
+ const git=(...args)=>execFileSync('git',['-C',repo,...args],{encoding:'utf8'}).trim();
+ git('init','-q','-b','main');git('add','tools','COMMON-DEVELOPMENT.md');
+ git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture');
+ git('remote','add','origin','.');
+ const stamp=execFileSync(process.execPath,[join(dir,'project-policy.cjs'),'stamp'],{encoding:'utf8'}).trim();
+ const tools={...x.service,mcp__codex_apps__library_prepare_materialize:async({items,destination})=>{
+  const transfers=items.map(({library_file_id:id})=>{
+   const r=x.map.get(id),name=basename(r.path),path=join(destination.directory,name);
+   copyFileSync(r.path,path);
+   execFileSync('python3',['-c',"import os,sys; p,i,v=sys.argv[1:];os.chmod(p,0o600);os.setxattr(p,'user.library-file-id',i.encode());os.setxattr(p,'user.library-file-version',v.encode())",path,id,String(r.version)]);
+   return {library_file_id:id,current_version_number:r.version,file_id:r.backing,file_name:name,workspace_path:path};
+  });
+  return {structuredContent:{transfers}};
+ }};
+ // Include real unchanged jobs on every boundary, plus three originals on receipt.
+ const seed=Array.from({length:4},(_,i)=>({...record('DEV-'+(900+i)).data.records[0],
+  next:'機器の確認後に再開',hold:'端末待ち',resume:'試験結果の到着',state:'確認待ち'}));
+ assert.equal((await x.apply(binding.who,{action:'record',data:{records:seed}})).status,'verified');
+ x.writes.length=0;
+ const cache=new Map(),store=(k,v)=>cache.set(k,structuredClone(v)),load=k=>structuredClone(cache.get(k));
+ const settings={privateDir,binding,stamp};
+ const cmd='git -C '+repo+' fetch -q origin main && git -C '+repo+' show FETCH_HEAD:tools/turn-bundle.py | python3 -I - '+repo;
+ const make=async()=>{
+  const r=await tools.exec_command({cmd});assert.equal(r.exit_code,0);
+  store('K',r.output);return reopen();
+ };
+ const reopen=()=>Function('tools','store','load','return '+load('K'))(tools,store,load);
+ const summaries=Object.fromEntries(x.items.map(item=>[item.key,item.summary]));
+ return {x,settings,repo,tools,make,reopen,summaries,store,load,cache};
+}
+test('便47 短い入口で3便の原文、別呼出しからの一括受領・進捗・返信、保存証跡、終了確認を維持',async t=>{
+ const f=await callFixture(t,'new'),{settings,x,summaries}=f,k=await f.make();
+ const first=await k.begin('２',settings);
+ assert.equal(first.status,'checked',JSON.stringify(first));assert.equal(first.pending,3);assert.ok(first.detail.includes('登録順'));
+ assert.deepEqual(first.letters.map(l=>l.original),x.items.map(i=>bind(office,x.map.get(office).path).read(i.key).original));
+ const again=f.reopen(),receipt=await again.receive(summaries);
+ assert.equal(receipt.status,'verified',JSON.stringify(receipt));assert.equal(receipt.proof,1);
+ assert.equal(again.read(1).receipt.ownerVersion,x.map.get(office).version);
+ assert.equal((await k.receive(summaries)).status,'stopped');
+ const more=f.reopen();assert.equal((await more.after()).pending,0);
+ const saved=await more.record(record('DEV-925').data.records);
+ assert.equal(saved.status,'verified',JSON.stringify(saved));
+ const sent=await more.send('DEV-701/3',lead,sample[1],sample[2]);
+ assert.equal(sent.status,'verified',JSON.stringify(sent));assert.equal(sent.key,'DEV-701/4');
+ assert.equal(sent.original,bind(lead,x.map.get(lead).path).read(sent.key).original);
+ assert.equal(more.read(sent.proof).receipt.rechecked,true);
+ const end=await more.end();assert.equal(end.pending,0);assert.equal(end.jobs.length,1);
+ assert.equal(end.jobs[0].job,'DEV-925');assert.equal((await f.reopen().receive(summaries)).status,'stopped');
+ assert.equal(x.writes.length,6);
+});
+test('便47 設定印・番号選択・一覧・別担当・再起動・直前の新着は未確認のまま書き込まない',async t=>{
+ const f=await callFixture(t,'normal'),{x,settings}=f,k=await f.make();
+ assert.equal((await k.begin('２',{...settings,stamp:'a'.repeat(64)})).status,'unconfirmed');
+ assert.equal((await k.record([])).status,'stopped');
+ assert.equal((await k.begin('２',{...settings,binding:{...settings.binding,ownerId:board}})).status,'unconfirmed');
+ for(const [word,options,command] of [['２',{awaitingNumber:true},'selection'],['1',{},'overview'],['次',{quoted:true},'other']]){
+  const s=await k.begin(word,{...settings,...options});assert.equal(s.command,command);
+  assert.equal((await k.send('DEV-701',board,'不可','不可')).status,'stopped');
+  assert.equal((await k.record(record('DEV-950').data.records)).status,'stopped');
+  assert.equal((await k.receive({})).status,'stopped');
+  const end=await k.end();assert.equal(end.pending,0);if(word==='1')assert.ok(end.overview);
+ }
+ assert.equal(x.writes.length,0);
+ assert.equal((await k.begin('次',settings)).pending,0);
+ const mail=await x.mail.send('DEV-701',app,'追加','新着原文');
+ assert.equal(mail.status,'verified');
+ const changed=await f.reopen().record(record('DEV-960').data.records);
+ assert.equal(changed.status,'review');assert.equal(changed.executed,false);
+ assert.equal(changed.check.pending,1);assert.match(changed.check.letters[0].original,/新着原文/);
+ assert.equal(x.writes.length,4);
+ f.cache.clear();const fresh=await f.make();
+ assert.equal((await fresh.receive({[mail.key]:'確認'})).status,'stopped');
+ const view=await fresh.begin('次',settings);assert.deepEqual(view.letters,changed.check.letters);
+ assert.equal((await fresh.receive({[mail.key]:'確認'})).status,'verified');
+ const late=await x.mail.send('DEV-701',app,'追加2','最後の新着');
+ const latest=await fresh.end();assert.equal(latest.letters[0].key,late.key);
+ assert.equal((await fresh.receive({[late.key]:'再確認'})).status,'verified');
+ assert.equal((await fresh.end()).pending,0);
+});
+test('便47 受領先の保存応答喪失と送達途中の失敗を区別し証拠を保持、再送しない',async t=>{
+ for(const mode of ['receive','send']){
+  const f=await callFixture(t,mode==='send'?'normal':'new'),{x,settings}=f,k=await f.make();
+  assert.equal((await k.begin('次',settings)).status,'checked');
+  x.service.loseAt=mode==='send'?3:1;
+  const run=target=>mode==='send'?target.send('DEV-721',office,'試験','応答喪失'):target.receive(f.summaries);
+  const result=await run(k);
+  assert.equal(result.status,'reconcile');assert.equal(result.retry,false);
+  assert.equal(result.pending,undefined);assert.match(result.operation,/^[a-f0-9]{64}$/);
+  const detail=k.read('failure');assert.equal(detail.step,mode);assert.match(detail.recovery,/再送禁止/);
+  const before=x.writes.slice();assert.equal(before.length,x.service.loseAt);
+  assert.equal((await run(f.reopen())).status,'stopped');assert.deepEqual(x.writes,before);
+ }
+});
+test('便47 受領確認後に再読が失敗しても成功や0件を表示しない',async()=>{
+ const {default:entry}=await import('./turn-call.cjs');
+ let state;
+ const receipt={status:'verified',ownerVersion:2,operation:'a'.repeat(64)};
+ const session={version:'v',view:{status:'checked',command:'next',pending:1,letters:[{key:'DEV-701/3',original:'本文'}],jobs:[]},
+  proof:()=>({owner:true,cursor:'c',closed:false}),receive:async()=>receipt,after:async()=>{throw Error('private transfer')}};
+ const k=entry({revision:'x',open:async()=>({begin:async()=>session}),store:(key,s)=>state=s,load:()=>state});
+ assert.equal((await k.begin('次',{})).pending,1);
+ const r=await k.receive({'DEV-701/3':'確認'});
+ assert.equal(r.status,'partial');assert.equal(r.committed,true);assert.equal(r.pending,undefined);
+ assert.equal(k.read(1).receipt.operation,receipt.operation);
+ assert.equal(k.read('view').status,'unconfirmed');assert(!JSON.stringify(k.read('failure')).includes('private transfer'));
+ assert.equal((await k.receive({})).status,'stopped');
+});

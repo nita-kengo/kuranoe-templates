@@ -89,7 +89,7 @@ function compile(source){
   priority:['引用・送り状','番号回答','単独合図','通常文'],start:'毎回',end:'明確な質問以外',repeat:'新着あり',
   permissions:{overview:'read',next:'owner',other:'notify',selection:'notify'},stop:'正本参照',resume:'検証済み同版一式'};
  const cards=Object.fromEntries([...new Set(scopes)].filter(s=>s!=='常時').map(s=>[s,rulesFor(s)]));
- const runtime=Object.fromEntries(['project-policy.cjs','turn.cjs','turn-view.mjs','thread-inbox.mjs','ledger-host.cjs']
+ const runtime=Object.fromEntries(['project-policy.cjs','turn-call.cjs','turn.cjs','turn-view.mjs','thread-inbox.mjs','ledger-host.cjs']
   .map(file=>[file,sha(fs.readFileSync(path.join(__dirname,file)))]));
  const hashes={source:sha(source),runtime,prompt:sha(prompt),
   program:sha(JSON.stringify(program)),cards:sha(JSON.stringify(cards)),trace:sha(JSON.stringify(trace))};

@@ -256,5 +256,21 @@ module.exports.session=function session({first,started,next,plan,review,now=Date
   return result;
  }
  ensure();
- return {version:plan.version,detail:plan.detail,view:view(),receive,after,end};
+ async function record(records){
+  ensure();
+  if(!canReceive||current.pending&&!processed||!Array.isArray(records)||!records.length||
+     new Set(records.map(r=>r.job)).size!==records.length)throw Error('記録対象を再確認');
+  for(const r of records){
+   const row=current.jobs.find(x=>x.job===r.job);
+   if(row&&plan.protected.includes(row.state))throw Error('保護中の案件');
+  }
+  busy=true;
+  try{
+   const result=await review(current).commit({records});
+   if(result.status!=='verified')closed=true;
+   return result;
+  }catch(e){closed=true;throw e}finally{busy=false}
+ }
+ return {version:plan.version,detail:plan.detail,view:view(),receive,record,after,end,
+  proof:()=>({cursor:current.cursor,owner:canReceive,processed,closed})};
 };

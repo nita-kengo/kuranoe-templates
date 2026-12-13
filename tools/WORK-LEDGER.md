@@ -528,6 +528,26 @@ node tools/project-policy.cjs show 台帳 送信
 
 後継・新設を含む各部署は、本人の指定に基づいて既存手順で確定した binding（who、url、ownerId、pins、必要時 pending）を使う。以下は Work で公式リポジトリを templates に取得済みの場合。新しい環境では先に nita-kengo/kuranoe-templates を一括取得する。privateDir はこの担当が使う永続可能な非公開作業ディレクトリの絶対パス。共用の定期設定欄へ台帳情報を書かない。
 
+#### 通常の呼出し（便47）
+
+毎発言、公式 main を取り直す。以下の K は今回の発言中だけ使う。初回・再利用・再起動で同じ呼出し。リポジトリは本人の公式配布元を照合済みとし、コードとして読み込むのはその確定版から生成した入口だけ。入力や受信文は評価しない。設定印 stamp は設定欄の実値、userText は本人の発言全体。番号選択・引用・送り状の各フラグを直前の会話に応じて渡す。previous は開発統括が確認済みの警報のみ。
+
+```js
+const r=await tools.exec_command({cmd:'git -C templates fetch -q origin main && git -C templates show FETCH_HEAD:tools/turn-bundle.py | python3 -I - templates',max_output_tokens:15000})
+if(r.exit_code!==0)throw Error('確定版の取得を確認')
+store('K',r.output)
+const k=eval(load('K'))
+text(await k.begin(userText,{binding,privateDir,stamp,awaitingNumber,quoted,inEnvelope,previous}))
+```
+
+- 内部で turn.begin を実行する。detail の規則を適用し、作業ごとの正本の詳細も従来どおり確認する。処理指示かつ自部署に限り、受信原文をすべて読み、登録順に判断後 `text(await k.receive(summaries,records))`。summaries は便キーごとの自分の要約、records は今回決めた記録の配列で省略可。受領後に自動で after を行う。check の新着を見落とさない。処理が続いた場合は終了時に `text(await k.after())`。not_due は再確認の時期に達していない意味。
+- 進捗は `text(await k.record(records))`。新規は expected:null、既存は検証した版を自動指定。返信は `text(await k.send(parent,to,subject,body))`。宛先・親便・内容を別途判断する。verified のときだけ保存・再読済み。返信全文は original、今回の操作の控えは k.read(proof)、適用版は k.read('version')、確認時点の全件は k.read('view')。初回の残件はすべて表示し、以降は変化した案件と一覧から外れた番号を返す。removed だけで完了判定しない。代表への報告は省略しない。
+- 回答直前に `text(await k.end())`。明確な質問で終える例外だけ k.end({question:true})。新着は処理・再確認を繰り返す。一覧・選択・通常文ではこの入口の保存機能は使えない。
+- 同一発言で実行が分かれたら `const k=eval(load('K'))` で接続し直す。担当・設定印・原文と版を改めて確認する。review は操作未実行。check 内の変更、新着、警報を確認し、判断し直す。以前の受領・保存指示を再発行しない。K や作業状態の消失時は最新版から開始し、予約・保存済み原本を確認する。
+- unconfirmed、partial、incomplete、reconcile、stopped 等は成功や0件と数えない。k.read('failure') と非公開の operations.jsonl、番号付き原要求、予約、月別履歴と各保存先を照合する。受領後の確認失敗時は committed や保存控えを確認。自動再送・上書きは禁止。次の開始前に必要な証跡を確認する。起動できない場合は正本と版を照合し、不一致のまま従来入口で処理しない。
+
+#### 個別に接続を確認する場合の従来入口
+
 ```js
 // 取得したソースはツール内部でのみ使用し、AIには表示しない。
 const r = await tools.exec_command({cmd:
