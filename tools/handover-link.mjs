@@ -55,6 +55,7 @@ function checkInput(index,tree,input){
 export function prepareLink(index,tree,input){
  checkInput(index,tree,input);
  const {mode,owner,from,previous,successor,number,declaration}=input;
+ if(mode==='start')assert(input.confirmedTitle===successor && successor,'manual title confirmation required');
  let result=identify(input,index,tree);
  if(mode==='start'){
   assert(!declaration,'reuse existing declaration');

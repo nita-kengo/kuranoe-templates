@@ -552,7 +552,7 @@ function ui(t,owner=app){
  const from=source.ix.departments.find(r=>r.name===owner).url;
  const rows=[{name:'試験10',href:pageUrl(3)},{name:successor,href:pageUrl(8)}];
  const opened={name:successor,href:pageUrl(8,'-new-name'),userMatched:true};
- const input={mode:'start',who:owner,owner,ownerId:owner,project,previous,successor,from,number:20,prior:[],
+ const input={mode:'start',confirmedTitle:successor,who:owner,owner,ownerId:owner,project,previous,successor,from,number:20,prior:[],
   observation:{project,complete:true,rows,opened,prior:[]}};
  const prepare=x=>prepareLink(source.ix,source.original,x??input);
  return {...source,input,prepare,rows,opened};
@@ -638,4 +638,15 @@ test('一括交代の公開時に交代届または補足と異なる直通先�
   assert.throws(()=>bad.run(board,bad.h),/successor URL mismatch/);
   assert.deepEqual(bad.writes,[]);
  }
+});
+test('手動設定の完了待ちと改名後の古い回答は検索前に停止',async t=>{
+ const {input,ix,original,prepare}=ui(t);
+ let reads=0;
+ for(const confirmedTitle of [undefined,false,'いいえ',input.previous]){
+  const pending={...input,confirmedTitle};
+  assert.throws(()=>prepare(pending),/manual title/);
+  await assert.rejects(lookup(ix,original,pending,{list(){reads++}}),/manual title/);
+ }
+ assert.equal(reads,0);
+ assert.equal(prepare(input).status,'matched');
 });

@@ -53,12 +53,12 @@ function refreshOne(r,latest){
  return hits.length!==1||hits[0].invalid||hits[0].library_file_id!==r.id||r.backing&&hits[0].file_id!==r.backing||!['number','string'].includes(typeof hits[0].version_id)||hits[0].name!==basename(r.path)||!/^(0|[1-9][0-9]*)$/.test(String(hits[0].version_id))||Number(hits[0].version_id)!==r.version;
 }
 function linkPreview(s,cx,ix,tree){
- const {mode,project,number,previous,successor,observation,key,paired,legacyChecked}=s.link;
+ const {mode,project,number,previous,successor,confirmedTitle,observation,key,paired,legacyChecked}=s.link;
  const review=mode==='review',owner=review?s.link.owner:s.who;
  const dest=owner==='取締役会'?'開発統括':'取締役会';
  const d=ix.departments.find(r=>r.name===owner);
  assert(d&&s.who===(review?dest:owner)&&(!s.link.owner||s.link.owner===owner),'handover owner');
- const details={mode,project,number,previous,successor,observation,who:s.who,owner,ownerId:d.library_file_id,from:d.url};
+ const details={mode,project,number,previous,successor,confirmedTitle,observation,who:s.who,owner,ownerId:d.library_file_id,from:d.url};
  if(mode==='start'){
   assert(!key,'existing declaration');
   const existing=cx.prepare("select key from sent where job='DEV-033' and sender=? and recipient=? and (subject=? or instr(original,?)>0 or instr(original,?)>0) order by seq desc limit 1")
