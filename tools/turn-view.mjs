@@ -154,6 +154,18 @@ export async function view(s){
   persist(d,cursor+'.json',content);
   remember(s,stamp);
   const result={status:'checked',pending:letters.length,cursor,letters:letters.filter(l=>prior?.letters[l.key]!==l.digest)};
+  if(s.local?.titleHint===true && s.purpose==='check' && s.who!=='ThreadDeck'){
+   const ix=get(base.path),owner=ix.departments.find(d=>d.name===s.who);
+   const dest=s.who==='取締役会'?'開発統括':'取締役会';
+   const row=cx.prepare("select key,subject,original,digest from sent where job='DEV-033' and sender=? and recipient=? and subject like '件名　通常交代届　%' order by seq desc limit 1").get(s.who,dest);
+   if(row && owner && !owner.handoverPending && !ix.operation && hash(row.original)===row.digest){
+    const previous=row.subject.slice('件名　通常交代届　'.length);
+    const m=/^(.+?)([1-9][0-9]*)$/u.exec(previous);
+    if(m && !/[0-9]$/.test(m[1]) && Number.isSafeInteger(Number(m[2])+1) &&
+       row.original.split('\n').includes('後継スレ　'+previous))
+     result.titleHint={key:row.key,previous,successor:m[1]+(Number(m[2])+1)};
+   }
+  }
   if(token)result.token=token;
   if(board)result.board=board;
   if(s.purpose==='resume'){

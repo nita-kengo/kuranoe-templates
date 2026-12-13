@@ -1442,3 +1442,19 @@ test('着任の直通先照合は本人の登録と照合した読取専用の�
  await assert.rejects(host.inspectTurn({...a.input,purpose:'overview',link}));
  assert.deepEqual(before,[idx,org,filename(who),filename(board)].map(f=>hash(readFileSync(a.file(f)))));
 });
+test('後継名候補は受信確認に同梱し通常時には返さない',async t=>{
+ const a=store(t),owner=bind(who,a.file(filename(who)));
+ const previous='■【試験】開発12';
+ const key=owner.send({caseId:'DEV-033',number:1,subject:'通常交代届　'+previous,to:[board],body:'後継スレ　'+previous+'\n確認'});
+ owner.deliver(key,board,a.file(filename(board)));
+ const ix=JSON.parse(readFileSync(a.file(idx)));
+ for(const d of ix.departments)d.sha256=hash(readFileSync(a.file(d.file)));
+ writeFileSync(a.file(idx),JSON.stringify(audit(ix,join(a.file(idx),'..'))));
+ const {host}=measuredHost(a);
+ const read=async titleHint=>JSON.parse(readFileSync((await host.inspectTurn({...a.input,purpose:'check',local:{titleHint}})).path));
+ const normal=await read(false),hint=await read(true);
+ assert.equal(normal.titleHint,undefined);
+ assert.deepEqual(hint.titleHint,{key,previous,successor:'■【試験】開発13'});
+ assert.equal(normal.cursor,hint.cursor);
+ assert.deepEqual(normal.letters,hint.letters);
+});

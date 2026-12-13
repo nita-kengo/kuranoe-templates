@@ -40,6 +40,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
  const [bridge,connect,writer,alert]=modules;
  const host=bridge({tools,connect,writer,batchReads:true,codeDir:pkg.codeDir,auditPath:privateDir+'/operations.jsonl',transferHelper});
  const input=JSON.parse(JSON.stringify(binding));
+ const titleHint=input.titleHint===true; delete input.titleHint;
  async function inspect(purpose='check',cursor,previous=[],message,memo,link){
   if(!['next','check','overview','resume','board'].includes(purpose))throw Error('invalid purpose');
   const observe=async()=>{
@@ -48,7 +49,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
    const age=old?Date.now()-old.at:-1;
    const reuse=old&&age>=0&&age<60000?old.token:undefined;
    const result=await host.inspectTurn({...input,purpose,cursor,message,link,policy:pkg.guides?.policy,inline:true,
-    ...(memo?{local:{revision,stamp:memo.stamp,reuse}}:{})});
+    ...(memo?{local:{revision,stamp:memo.stamp,reuse,...(titleHint&&message?{titleHint:true}:{})}}:{})});
    const raw=result.inline??JSON.parse(await readText(result.path));
    if(raw.same&&(!reuse||raw.token!==reuse))throw Error('unconfirmed repeat');
    const value=raw.same?old.value:raw;
