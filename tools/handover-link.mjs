@@ -1,0 +1,131 @@
+// DEV-033. Pure, read-only preparation. The UI host observes the project
+// and confirms the user's words there. No cookies or chat text enter the ledger.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+import {resolve} from 'node:path';
+import {hash,handoverRequest,handoverClaim} from './work-ledger.mjs';
+import {verifyRoster} from './ledger-overview.mjs';
+
+const pid=/^g-p-[0-9a-f]{32}$/;
+const scoped=/^https:\/\/chatgpt\.com\/g\/(g-p-[0-9a-f]{32})(?:-[a-z0-9-]+)?\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
+const direct='https://chatgpt.com/c/';
+const pending=reason=>({status:'pending',reason,url:null});
+const title=s=>typeof s==='string'&&s.length>0&&s===s.trim()&&!/[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(s);
+const reviewer=owner=>owner==='取締役会'?'開発統括':'取締役会';
+
+// Only accept links actually present in this project's list. A matching
+// slug is immaterial. Recents and a direct /c/ URL cannot establish membership.
+export function identify({project,successor,from,observation:o},index,tree){
+ if(!o||o.available===false)return pending('unavailable');
+ if(!pid.test(project)||!title(successor)||o.project!==project)return pending('project');
+ if(o.complete!==true||!Array.isArray(o.rows)||!o.rows.every(r=>title(r?.name)))return pending('incomplete');
+ const hits=o.rows.filter(r=>r.name===successor);
+ if(hits.length!==1)return pending(hits.length?'duplicate':'missing');
+ const row=hits[0],link=typeof row.href==='string'&&row.href.match(scoped);
+ if(!link||link[1]!==project)return pending('link');
+ const id=link[2],url=direct+id;
+ if(o.rows.some(r=>r!==row&&typeof r.href==='string'&&r.href.includes('/c/'+id)))return pending('duplicate');
+ if(!Array.isArray(o.prior)||o.prior.some(x=>typeof x!=='string'||!/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x)))
+  return pending('history');
+ if(url===from||o.prior.includes(url)||tree.includes(id)||index.departments.some(d=>d.url===url)||
+    (index.urlIdPairs||[]).some(r=>[r.url,r.registered].includes(url)))return pending('reused');
+ const opened=o.opened;
+ if(!opened||opened.name!==successor||typeof opened.href!=='string'||opened.userMatched!==true)
+  return pending('identity');
+ const actual=opened.href.match(scoped);
+ if(opened.href!==url&&(!actual||actual[1]!==project||actual[2]!==id))return pending('redirect');
+ return {status:'matched',url};
+}
+
+// Bind the identity and old address to the calling department, never to UI
+// text or a supplied envelope. Caller must use a freshly checked snapshot.
+function checkInput(index,tree,input){
+ const {mode,who,owner,ownerId,from,previous,successor,project}=input;
+ assert(index.mode==='direct'&&index.cutover?.at&&!index.operation&&index.org_sha256===hash(tree),'verify directory first');
+ verifyRoster(index,tree);
+ const d=index.departments.find(x=>x.name===owner);
+ assert(d&&owner!=='ThreadDeck'&&d.library_file_id===ownerId&&ownerId&&d.url===from,'owner mismatch');
+ assert(['start','review','supplement'].includes(mode)&&who===(mode==='review'?reviewer(owner):owner),'invalid role');
+ assert(title(previous)&&title(successor)&&previous!==successor,'titles required');
+ const refs=[...tree.matchAll(/^\s*-\s+\[[^\]\n]+\]\(https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9-]+)?\/c\//gm)];
+ assert(typeof project==='string'&&pid.test(project)&&refs.every(r=>r[1]===project),'project mismatch');
+}
+
+export function prepareLink(index,tree,input){
+ checkInput(index,tree,input);
+ const {mode,owner,from,previous,successor,number,declaration}=input;
+ let result=identify(input,index,tree);
+ if(mode==='start'){
+  assert(!declaration,'reuse existing declaration');
+  return {...result,reviewer:reviewer(owner),request:handoverRequest({owner,number,from,previous,successor,link:result})};
+ }
+ // Existing paired originals, already checked by the ledger host. Allow
+ // legacy prose for review only, after separate historical verification.
+ const m=declaration;
+ assert(m&&/^DEV-033\/[1-9]\d*$/.test(m.key)&&m.sender===owner&&m.recipient===reviewer(owner)&&
+  hash(m.original)===m.digest&&m.original===m.paired,'unconfirmed declaration');
+ const lines=m.original.split('\n'),body=lines.slice(4).join('\n');
+ const expected=handoverRequest({owner,number:Number(m.key.slice(8)),from,previous,successor}).data;
+ const seq=m.key.slice(8);
+ assert(lines[0]==='案件 DEV-033 ／ 便 '+seq.padStart(2,'0')+' ／ 未処理'&&lines[1]==='送信元　'+owner&&
+  lines[2]?.startsWith('宛先　')&&lines[2].slice(3).split('、').includes(reviewer(owner)),'declaration identity');
+ const extra=body.slice(expected.body.length);
+ const standard=lines[2]==='宛先　'+reviewer(owner)&&lines[3]==='件名　'+expected.subject&&body.startsWith(expected.body)&&
+  (!extra||extra==='\n後継URL確認中　届出先で会話一覧を照合してください。'||
+   (handoverClaim(body)&&extra==='\n後継直通URL　'+handoverClaim(body)));
+ assert(standard||(mode==='review'&&m.legacyChecked===true&&body.includes(from)&&
+  body.includes('「'+previous+'」から「'+successor+'」へ')),'declaration mismatch');
+ const declared=handoverClaim(body);
+ assert(!declared||declared!==from,'old URL');
+ if(declared&&declared!==result.url)result=pending(result.url?'conflict':result.reason);
+ if(mode==='review')return {...result,key:m.key}; // Never publish or acknowledge here.
+ if(declared||!result.url)return {status:declared===result.url&&declared?'already_reported':result.status,request:null};
+ return {...result,request:handoverRequest({owner,number,from,previous,successor,link:result,parent:m.key})};
+}
+
+
+// Adapter for an authorized browser host. list() returns the visible rows of
+// the specified project only. more() waits for those rows to expand.
+// open() verifies a user-authored turn locally and returns no message text.
+// No login, writes, new scheduled tasks, or polling on an unavailable host.
+export async function lookup(index,tree,input,browser){
+ // Check role and declaration before asking even for a read-only UI action.
+ prepareLink(index,tree,{...input,observation:null});
+ const {project,successor,prior}=input;
+ let observation;
+ if(browser)try{
+  let rows=[];
+  for(;;){
+   const page=await browser.list(project);
+   if(page?.project!==project||!Array.isArray(page.rows)||page.rows.length<=rows.length||
+     rows.some((r,i)=>r.name!==page.rows[i]?.name||r.href!==page.rows[i]?.href))break;
+   rows=page.rows.map(({name,href})=>({name,href}));
+   if(page.complete===true){
+    observation={project,rows,prior,complete:true};
+    // Refuse ambiguous, foreign or historical links before navigating.
+    const candidate=identify({...input,observation},index,tree);
+    if(candidate.reason==='identity'){
+     const row=rows.find(x=>x.name===successor);
+     const {name,href,userMatched}=await browser.open(row.href,successor);
+     observation.opened={name,href,userMatched};
+    }
+    break;
+   }
+   if(page.complete!==false||page.more!==true||rows.length>=10000)break;
+   await browser.more(project);
+  }
+ }catch{observation=undefined}
+ return prepareLink(index,tree,{...input,observation});
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
+ try{
+  const read=p=>readFileSync(p,'utf8');
+  const result=prepareLink(JSON.parse(read(process.argv[2])),read(process.argv[3]),JSON.parse(read(0)));
+  process.stdout.write(JSON.stringify(result)+'\n');
+ }catch{
+  process.stderr.write('交代届の本人指定・登録・照合資料を再確認してください。\n');
+  process.exitCode=2;
+ }
+}

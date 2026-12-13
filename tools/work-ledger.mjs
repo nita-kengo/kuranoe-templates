@@ -130,14 +130,33 @@ function acceptMany(db,owner,items,now){
  return items.map(x=>x.key);
 }
 // Human-confirmed titles identify one succession even while its new URL is unknown.
-export function handoverRequest({owner,number,from,previous,successor}){
+const linkField='後継直通URL　',supplement='後継URL補足　';
+const directLink=/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+export function handoverClaim(body){
+ const lines=body.split('\n').filter(l=>l.startsWith(linkField));
+ if(!lines.length)return null; // Historical and unresolved declarations.
+ const url=lines[0].slice(linkField.length);
+ assert(lines.length===1&&directLink.test(url),'invalid successor link');
+ return url;
+}
+export function handoverRequest({owner,number,from,previous,successor,link,parent}){
  assert(Object.hasOwn(aliases,owner)&&owner!=='ThreadDeck'&&Number.isSafeInteger(number)&&number>0);
  assert(/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(from));
  for(const title of [previous,successor])assert(typeof title==='string'&&title.trim()===title&&title&&!/[\r\n]/.test(title));
  assert(previous!==successor);
  const to=[owner==='取締役会'?'開発統括':'取締役会'];
- return {action:'send',data:{caseId:'DEV-033',number,to,subject:'通常交代届　'+successor,
-  body:['旧スレ　'+previous,'登録済み旧URL　'+from,'後継スレ　'+successor,'本人指定に基づき、同じ担当・責任範囲・宛名・既存台帳を継承します。'].join('\n')}};
+ const parts=['旧スレ　'+previous,'登録済み旧URL　'+from,'後継スレ　'+successor,'本人指定に基づき、同じ担当・責任範囲・宛名・既存台帳を継承します。'];
+ if(link){
+  assert(link.status==='matched'&&typeof link.url==='string'&&directLink.test(link.url)&&link.url!==from||
+    link.status==='pending'&&link.url===null,'invalid link status');
+  parts.push(link.url?linkField+link.url:'後継URL確認中　届出先で会話一覧を照合してください。');
+ }
+ if(parent!==undefined){
+  assert(/^DEV-033\/[1-9]\d*$/.test(parent)&&Number(parent.slice(8))<number&&link?.url,'invalid supplement');
+  return {action:'send',data:{caseId:'DEV-033',number,to,parents:[parent],subject:supplement+parent,
+   body:['元の交代届　'+parent,'後継スレ　'+successor,linkField+link.url].join('\n')}};
+ }
+ return {action:'send',data:{caseId:'DEV-033',number,to,subject:'通常交代届　'+successor,body:parts.join('\n')}};
 }
 export function bind(owner,path) {
  const me=(f,ro=false)=>{const db=open(path,owner,false,ro);try{return ro?f(db):tx(db,()=>f(db))}finally{db.close()}};
@@ -172,7 +191,21 @@ export function bind(owner,path) {
    const lines=['案件 '+caseId+' ／ 便 '+String(number).padStart(2,'0')+' ／ 未処理','送信元　'+owner,'宛先　'+dest.join('、'),'件名　'+subject,...body.split('\n')];
    assert(parents.every(p=>p.startsWith(caseId+'/')&&Number(p.split('/')[1])<number&&Number(p.split('/')[1])>0));
    return me(db=>{
+    if(subject.startsWith(supplement)){
+     const parent=subject.slice(supplement.length);
+     assert(caseId==='DEV-033'&&/^DEV-033\/[1-9]\d*$/.test(parent));
+     assert.deepEqual(to,[owner==='取締役会'?'開発統括':'取締役会']);
+     assert.deepEqual(parents,[parent]);
+     const prior=one(db,"select * from sent where job='DEV-033' and sender=? and recipient=? and subject like '件名　通常交代届　%' order by seq desc limit 1",owner,to[0]);
+     assert(prior?.key===parent&&hash(prior.original)===prior.digest&&!handoverClaim(prior.original),'wrong or reported declaration');
+     const title=prior.subject.slice('件名　通常交代届　'.length),url=handoverClaim(body);
+     assert(url&&!prior.original.includes(url)&&body===['元の交代届　'+parent,'後継スレ　'+title,linkField+url].join('\n'),'wrong supplement');
+     const old=one(db,"select key from sent where job='DEV-033' and sender=? and subject=?",owner,'件名　'+subject);
+     assert(!old||old.key===key,'supplement already sent');
+    }
     if(subject.startsWith('通常交代届　')){
+     const url=handoverClaim(body);
+     if(url)assert(!body.includes('登録済み旧URL　'+url)&&!body.includes('後継URL確認中　'),'conflicting successor');
      assert(caseId==='DEV-033'&&subject.slice('通常交代届　'.length).trim(),'successor title required');
      assert.deepEqual(to,[owner==='取締役会'?'開発統括':'取締役会'],'single handover destination');
      const successor=subject.slice('通常交代届　'.length);

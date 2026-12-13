@@ -336,6 +336,10 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   if(!['check','next','overview','resume','board'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
   const cfg={who,url,ownerId,pins,purpose,cursor,privateDir,policy:input.policy,inline:input.inline===true,local:input.local};
+  if(input.link!==undefined){
+   if(purpose!=='resume'||input.message!==undefined||cursor)throw Error('separate resume inspection required');
+   cfg.link=input.link;
+  }
   // Route once, on the existing cache lookup. Neither the text nor the
   // transient number-selection state belongs in an audit or cached cursor.
   const route=input.message===undefined?null:await invoke('route',{...cfg,message:input.message});

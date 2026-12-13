@@ -6,6 +6,7 @@ import {readFileSync,writeFileSync,mkdirSync,renameSync,mkdtempSync,existsSync,r
 import {join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {hash,filename,jobVersion} from './work-ledger.mjs';
+import {prepareLink} from './handover-link.mjs';
 import policyCompiler from './project-policy.cjs';
 import {classifyCommand} from './thread-inbox.mjs';
 import {resumeStep} from './save-check.mjs';
@@ -51,6 +52,31 @@ function refreshOne(r,latest){
  const hits=latest.filter(x=>x.library_file_id===r.id||x.name===basename(r.path));
  return hits.length!==1||hits[0].invalid||hits[0].library_file_id!==r.id||r.backing&&hits[0].file_id!==r.backing||!['number','string'].includes(typeof hits[0].version_id)||hits[0].name!==basename(r.path)||!/^(0|[1-9][0-9]*)$/.test(String(hits[0].version_id))||Number(hits[0].version_id)!==r.version;
 }
+function linkPreview(s,cx,ix,tree){
+ const {mode,project,number,previous,successor,observation,key,paired,legacyChecked}=s.link;
+ const review=mode==='review',owner=review?s.link.owner:s.who;
+ const dest=owner==='取締役会'?'開発統括':'取締役会';
+ const d=ix.departments.find(r=>r.name===owner);
+ assert(d&&s.who===(review?dest:owner)&&(!s.link.owner||s.link.owner===owner),'handover owner');
+ const details={mode,project,number,previous,successor,observation,who:s.who,owner,ownerId:d.library_file_id,from:d.url};
+ if(mode==='start'){
+  assert(!key,'existing declaration');
+  const existing=cx.prepare("select key from sent where job='DEV-033' and sender=? and recipient=? and (subject=? or instr(original,?)>0 or instr(original,?)>0) order by seq desc limit 1")
+   .get(owner,dest,'件名　通常交代届　'+successor,'「'+successor+'」へ交代','\n後継スレ　'+successor+'\n');
+  if(existing)return {status:'existing',key:existing.key,request:null};
+ }else{
+  const m=cx.prepare("select m.*,r.recipient from mail m join route r using(key) where m.key=? and m.job='DEV-033' and m.sender=? and r.recipient=? and r.direction=? and m.source='direct'")
+   .get(key,owner,dest,review?'in':'out');
+  assert(m,'missing local declaration');
+  details.declaration={...m,paired,legacyChecked};
+  if(mode==='supplement'){
+   const prior=cx.prepare("select key from sent where job='DEV-033' and sender=? and recipient=? and subject=?")
+    .get(owner,dest,'件名　後継URL補足　'+key);
+   if(prior)return {status:'existing',key:prior.key,request:null};
+  }
+ }
+ return prepareLink(ix,tree,details);
+}
 function boardReview(s,cx,prior,history){
  assert.equal(s.who,'取締役会');
  const ix=get(s.projection??s.base.path),tree=readFileSync(s.tree.path,'utf8');
@@ -82,7 +108,11 @@ function boardReview(s,cx,prior,history){
  const old=hex(s.policy)&&prior?.purpose==='board'&&prior.board||null;
  const changed=Object.keys(rows).filter(k=>rows[k]!==old?.[k]).map(k=>[k,sources.get(k)]);
  const removed=Object.keys(old??{}).filter(k=>!Object.hasOwn(rows,k));
- return {full:!old,changed,removed,unresolved,noChange:!!old&&!changed.length&&!removed.length};
+ // Directory cursors do not cover browser changes. Keep lookup work visible
+ // even when no ledger rows have changed. No page contents are persisted.
+ const linkChecks=ix.departments.filter(r=>r.handoverPending&&r.name!=='ThreadDeck')
+  .map(r=>({owner:r.name,key:r.handoverPending.key,reviewer:r.name==='取締役会'?'開発統括':'取締役会'}));
+ return {full:!old,changed,removed,unresolved,...(linkChecks.length?{linkChecks}:{}),noChange:!!old&&!changed.length&&!removed.length};
 }
 export async function view(s){
  assert(['next','check','overview','resume','board'].includes(s.purpose));
@@ -131,6 +161,8 @@ export async function view(s){
    const dest=s.who==='取締役会'?'開発統括':'取締役会';
    const notice=cx.prepare("select key,subject,recipient from sent where job='DEV-033' and sender=? and recipient=? and (subject like '件名　通常交代届　%' or (instr(subject,?)>0 and (subject like '%交代届' or subject like '%着任%'))) order by seq desc limit 1").get(s.who,dest,s.who);
    result.resume={who:s.who,versions:stamp.map(r=>r.version),url:owner.handoverPending?'pending':'registered',
+    ...(s.who==='ThreadDeck'?{}:{linkCheck:{tool:'handover-link.mjs',reviewer:dest,prior:owner.handoverPending?.key??null}}),
+    ...(s.link?{preview:linkPreview(s,cx,ix,readFileSync(tree.path,'utf8'))}:{}),
     notice:notice??null,frozen:s.who==='ThreadDeck',frozenJobs:jobs.filter(x=>x.state==='凍結').map(x=>x.job),busy:ix.operation?.owner};
   }
   if(['next','resume'].includes(s.purpose)){

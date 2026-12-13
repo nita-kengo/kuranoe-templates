@@ -428,7 +428,7 @@ test('組織図の一括読取と照合。変更なし、照合欄のみ、交�
 });
 
 import {batchPlan,verifyRoster} from './ledger-overview.mjs';
-function multi(t,{badNotice=false,extra=false,latest=url(8)}={}){
+function multi(t,{badNotice=false,extra=false,latest=url(8),reported,supplement}={}){
  const folder=mkdtempSync(join(tmpdir(),'grouped-'));
  t.after(()=>rmSync(folder,{recursive:true,force:true}));
  const file=n=>join(folder,filename(n));
@@ -451,7 +451,10 @@ function multi(t,{badNotice=false,extra=false,latest=url(8)}={}){
  for(const g of groups)for(const s of g.steps){
   const number=+s.key.slice(8);
   if(number===5)send(lead,{number,caseId:'DEV-033',subject:'試験の第2スレ着任と連絡先の引き継ぎ',body:'「第1」から「第2」へ交代。旧URL '+from,to:[board]});
-  else send(g.name,handoverRequest({owner:g.name,number,from:g.from,...s}).data);
+  else send(g.name,handoverRequest({owner:g.name,number,from:g.from,...s,
+   link:number===8&&reported?{status:'matched',url:reported}:undefined}).data);
+  if(number===8&&supplement)send(g.name,handoverRequest({owner:g.name,number:12,from:g.from,...s,
+   link:{status:'matched',url:supplement},parent:s.key}).data);
  }
  if(extra)send(lead,handoverRequest({owner:lead,number:12,from,previous:'第4',successor:'第5'}).data);
  const preview=batchPlan(waiting.index,waiting.tree,groups);
@@ -537,5 +540,102 @@ test('交代の欠落・逆順・循環・重複・誤通知・陳腐化を予�
   const b=multi(t,opts);
   assert.throws(()=>b.run(board,b.h),opts.extra?/superseded/:/notice mismatch/);
   assert.equal(b.writes.length,0);
+ }
+});
+
+import {lookup,prepareLink} from './handover-link.mjs';
+import {handoverClaim} from './work-ledger.mjs';
+const project='g-p-'+'a'.repeat(32);
+const pageUrl=(id,slug='')=>'https://chatgpt.com/g/'+project+slug+'/c/'+url(id).split('/').at(-1);
+function ui(t,owner=app){
+ const source=setup(t,owner,url(4),true),previous='★試験10',successor='★試験11';
+ const from=source.ix.departments.find(r=>r.name===owner).url;
+ const rows=[{name:'試験10',href:pageUrl(3)},{name:successor,href:pageUrl(8)}];
+ const opened={name:successor,href:pageUrl(8,'-new-name'),userMatched:true};
+ const input={mode:'start',who:owner,owner,ownerId:owner,project,previous,successor,from,number:20,prior:[],
+  observation:{project,complete:true,rows,opened,prior:[]}};
+ const prepare=x=>prepareLink(source.ix,source.original,x??input);
+ return {...source,input,prepare,rows,opened};
+}
+test('新スレが同じプロジェクトの一覧から取得。ページ追加、表示名付き直通先、本人発言を確認し最小限の情報だけ届ける',async t=>{
+ const {input,ix,original,rows,opened}=ui(t);
+ let clicks=0,opens=0;
+ const result=await lookup(ix,original,input,{
+  list:()=>({project,rows:clicks?rows:rows.slice(0,1),complete:!!clicks,more:true}),
+  more:()=>clicks++,open:(href,name)=>{opens++;assert.equal(href,pageUrl(8));assert.equal(name,input.successor);return opened}
+ });
+ assert.equal(clicks,1);assert.equal(opens,1);
+ assert.equal(result.url,url(8));assert.equal(handoverClaim(result.request.data.body),url(8));
+ assert.deepEqual(result.request.data.to,[board]);assert(!JSON.stringify(result).includes(project));
+});
+test('同名・省略・別所属・未展開・別会話・本人確認不能・履歴は確認中。持出しも旧URL採用もしない',t=>{
+ const {input,prepare}=ui(t);
+ for(const change of [
+  o=>o.rows.push(o.rows[1]),o=>o.rows.push({...o.rows[1],name:'別名'}),
+  o=>o.rows[1].name='試験11',o=>o.rows[1].name='★試験110',o=>o.rows[1].href='…',
+  o=>o.project+='1',o=>o.complete=false,o=>o.rows[1].href=url(8),o=>o.rows[1].href=pageUrl(8).replace(project,'g-p-'+'b'.repeat(32)),
+  o=>o.opened.href=pageUrl(9),o=>o.opened.name='試験11',o=>o.opened.userMatched=false,
+  o=>o.opened.href=pageUrl(8).replace('chatgpt.com','chatgpt.com.example'),o=>o.rows[1].href=pageUrl(8)+'?from=share',
+  o=>o.rows[1].href=pageUrl(8).replace('/c/','/share/'),o=>o.prior.push(url(8)),
+  o=>o.rows[1].href=o.opened.href=pageUrl(2),o=>o.rows[1].href=o.opened.href=pageUrl(3),
+  o=>delete o.prior,o=>delete o.opened]){
+  const x=structuredClone(input);change(x.observation);
+  const r=prepare(x);assert.equal(r.status,'pending');assert.equal(r.url,null);
+  assert.match(r.request.data.body,/後継URL確認中/);assert.equal(handoverClaim(r.request.data.body),null);
+ }
+ assert.throws(()=>handoverClaim('後継直通URL　'+url(2)+'\n後継直通URL　'+url(3)));
+});
+test('利用不能、一覧の途中変更と停滞、遷移失敗で再試行ループに入らず交代届を維持',async t=>{
+ const {input,ix,original,rows}=ui(t);
+ let opens=0;
+ for(const host of [undefined,{list(){throw Error()}},{list:()=>({project,rows,complete:false,more:true}),more(){}},
+  {list:()=>({project,rows:[rows[1],rows[1]],complete:true}),open(){opens++}},
+  {list:()=>({project,rows,complete:true}),open(){throw Error()}}]){
+  const r=await lookup(ix,original,input,host);assert.equal(r.status,'pending');assert.deepEqual(r.request.data.to,[board]);
+ }
+ assert.equal(opens,0);
+});
+test('取締役会の交代は統括だけが確認。別部署・版ずれ・自己確認・既報の再送は拒否',t=>{
+ const {prepare,input,path,ix,original}=ui(t,board),r=prepare();
+ assert.deepEqual(r.request.data.to,[lead]);
+ const actor=bind(board,path(filename(board))),key=actor.send(r.request.data);
+ actor.deliver(key,lead,path(filename(lead)));
+ const declaration={...actor.read(key),recipient:lead,paired:bind(lead,path(filename(lead))).read(key).original};
+ const review={...input,mode:'review',who:lead,declaration};
+ assert.equal(prepare(review).url,url(8));assert.equal(prepare(review).request,undefined);
+ assert.throws(()=>prepare({...review,who:board}));
+ assert.throws(()=>prepare({...review,ownerId:app}));
+ assert.throws(()=>prepare({...review,declaration:{...declaration,paired:'改変'}}));
+ assert.throws(()=>prepare({...review,declaration:{...declaration,key:'DEV-033/1'}}));
+ assert.throws(()=>prepareLink(ix,original+' ',input));
+ assert.throws(()=>prepare({...input,declaration}));
+ assert.equal(prepare({...input,mode:'supplement',declaration}).request,null);
+ const diff=structuredClone(review);diff.observation.rows[1].href=diff.observation.opened.href=pageUrl(9);
+ assert.equal(prepare(diff).reason,'conflict');
+});
+test('未確認届の後日補足は同じ案件・親便・宛先に一度だけ。別名や再送を拒否',t=>{
+ const {input,prepare,path}=ui(t),actor=bind(app,path(filename(app)));
+ const key=actor.send(prepare({...input,observation:null}).request.data);
+ actor.deliver(key,board,path(filename(board)));
+ const declaration={...actor.read(key),recipient:board,paired:bind(board,path(filename(board))).read(key).original};
+ const plus={...input,mode:'supplement',number:21,declaration};
+ const {data}=prepare(plus).request;
+ assert.deepEqual(data.parents,[key]);assert.deepEqual(data.to,[board]);
+ assert.equal(prepare({...plus,mode:'review',who:board}).url,url(8));
+ assert.equal(prepare({...plus,observation:null}).request,null);
+ assert.throws(()=>actor.send({...data,body:data.body.replace('試験11','試験12')}));
+ const k=actor.send(data);actor.deliver(k,board,path(filename(board)));
+ assert.equal(actor.read(k).digest,bind(board,path(filename(board))).read(k).digest);
+ assert.throws(()=>actor.send({...data,number:22}),/already sent/);
+ assert.throws(()=>actor.send({...data,number:22,to:[lead]}));
+});
+test('一括交代の公開時に交代届または補足と異なる直通先を予約前に拒否',t=>{
+ for(const kind of ['reported','supplement']){
+  const ok=multi(t,{[kind]:url(8)});
+  assert.equal(ok.run(board,ok.h),'reserve');
+  assert.equal(ok.run(board),'publishDirectory');assert.equal(ok.run(lead),'confirmDirectory');
+  const bad=multi(t,{[kind]:url(13)});
+  assert.throws(()=>bad.run(board,bad.h),/successor URL mismatch/);
+  assert.deepEqual(bad.writes,[]);
  }
 });

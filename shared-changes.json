@@ -293,5 +293,11 @@
     "title": "変更のない処理を依存入力ごとに照合",
     "details": "共通手順と開発基盤に適用。tools/REUSE.md を参照し、新着・期限・権限・現物・再検査を維持して変更なし、変更あり、確認不能を分けて検証。アプリ別の採用は担当が管理する。",
     "repositories": ["kuranoe-templates"]
+  },
+  {
+    "id": "dev033-project-chat-link-20261213",
+    "title": "着任時に新スレの本人用直通URLを照合",
+    "details": "同一部署の交代時に共通入口の previewHandover で直通先を確認する。未確認時は届出先が調べ、旧URL・別部署・同名・重複補足の拒否を handover.test.mjs で検証。アプリ側の改修は不要。",
+    "repositories": ["kuranoe-templates"]
   }
 ]

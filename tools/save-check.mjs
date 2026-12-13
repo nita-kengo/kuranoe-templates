@@ -6,7 +6,7 @@ import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,mkdirSync,
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {hydrate,observe} from './ledger-lanes.mjs';
-import {hash,filename,inspect,bind} from './work-ledger.mjs';
+import {hash,filename,inspect,bind,handoverClaim} from './work-ledger.mjs';
 import {reconcile,summary,stage,directoryReservation} from './direct-ledger.mjs';
 import {sameDirectory,render,split} from './workspace.mjs';
 import {syncAppendix,handoverPlan,directoryProposal} from './ledger-overview.mjs';
@@ -140,6 +140,8 @@ function verifyLetters(owner,h,proposal){
  const letter=(k,s,r)=>confirmedLetter(h.evidence.path,owner,k,s,r);
  const declaration=letter(key,name,self?lead:owner===board||name===owner?board:owner);
  need(declaration.includes(from),'handover declaration');
+ const claim=handoverClaim(declaration);
+ need(!claim||h.change.to===null||claim===h.change.to,'successor URL mismatch');
  const approval=letter(h.notice,self?lead:board,self?board:lead);
  verifyNotice(h,proposal,approval);
 }
@@ -151,6 +153,26 @@ function currentDeclarations(name,key,proofs){
  try{
   return cx.prepare("SELECT key FROM sent WHERE job='DEV-033' AND sender=? AND recipient=? AND seq>=? AND (subject LIKE '件名　通常交代届　%' OR subject LIKE '%交代届' OR subject LIKE '%スレ着任と連絡先の引き継ぎ') ORDER BY seq")
    .all(name,dest,Number(key.slice(8))).map(x=>x.key);
+ }finally{cx.close()}
+}
+// An independently paired correction can fill a missing link, never override
+// another claim or move a newer declaration back to an older conversation.
+function checkSuccessor(name,key,body,to,paired,proofs){
+ const dest=name==='取締役会'?'開発統括':'取締役会';
+ const claim=handoverClaim(body);
+ const cx=new DatabaseSync(proofs.get(name).path,{readOnly:true});
+ try{
+  const rows=cx.prepare("select key from sent where job='DEV-033' and sender=? and recipient=? and subject=?")
+   .all(name,dest,'件名　後継URL補足　'+key);
+  need(rows.length<=1&&!(claim&&rows.length),'duplicate successor evidence');
+  let reported=claim;
+  if(rows.length){
+   const addition=paired(rows[0].key,name,dest);
+   const title=body.split('\n').filter(l=>l.startsWith('後継スレ　'));
+   reported=handoverClaim(addition);
+   need(title.length===1&&reported&&addition===['元の交代届　'+key,title[0],'後継直通URL　'+reported].join('\n'),'wrong supplement');
+  }
+  need(!reported||to===null||reported===to,'successor URL mismatch');
  }finally{cx.close()}
 }
 function checkChain(g,paired,proofs){
@@ -168,6 +190,8 @@ function checkChain(g,paired,proofs){
   const same=structured?exact('旧スレ',s.previous)&&exact('後継スレ',s.successor)&&exact('登録済み旧URL',g.from):
    old.length===1&&old[0][1]===s.previous&&old[0][2]===s.successor&&body.includes(g.from);
   need(same,'declaration chain mismatch');
+  if(s===g.steps.at(-1))checkSuccessor(g.name,s.key,body,g.to,paired,proofs);
+  else need(!g.to||handoverClaim(body)!==g.to,'intermediate URL');
  }
 }
 function verifyDirectoryProofs(h,proposal,proofs){
@@ -196,7 +220,10 @@ function verifyDirectoryProofs(h,proposal,proofs){
    for(const table of ['mail','route','receipts','journal','jobs','edges','checkpoints'])
     need(!cx.prepare('select 1 from '+table+' limit 1').get(),'nonempty new ledger');
   }finally{cx.close()}
- }else need(declaration.includes(from),'handover declaration');
+ }else{
+  need(declaration.includes(from),'handover declaration');
+  checkSuccessor(name,key,declaration,h.change.to,paired,proofs);
+ }
  const independent=reg||name===board;
  verifyNotice(h,proposal,paired(h.notice,independent?lead:board,independent?board:lead));
 }

@@ -40,14 +40,14 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
  const [bridge,connect,writer,alert]=modules;
  const host=bridge({tools,connect,writer,batchReads:true,codeDir:pkg.codeDir,auditPath:privateDir+'/operations.jsonl',transferHelper});
  const input=JSON.parse(JSON.stringify(binding));
- async function inspect(purpose='check',cursor,previous=[],message,memo){
+ async function inspect(purpose='check',cursor,previous=[],message,memo,link){
   if(!['next','check','overview','resume','board'].includes(purpose))throw Error('invalid purpose');
   const observe=async()=>{
    const old=memo?.prior;
    if(memo)delete memo.prior;
    const age=old?Date.now()-old.at:-1;
    const reuse=old&&age>=0&&age<60000?old.token:undefined;
-   const result=await host.inspectTurn({...input,purpose,cursor,message,policy:pkg.guides?.policy,inline:true,
+   const result=await host.inspectTurn({...input,purpose,cursor,message,link,policy:pkg.guides?.policy,inline:true,
     ...(memo?{local:{revision,stamp:memo.stamp,reuse}}:{})});
    const raw=result.inline??JSON.parse(await readText(result.path));
    if(raw.same&&(!reuse||raw.token!==reuse))throw Error('unconfirmed repeat');
@@ -178,6 +178,15 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
    const g=pkg.guides;
    if(!g)return {status:'manual_required',revision};
    return {revision,source:g.source,hash:g.digest,policy:g.policy,sections:[g.common,...(purpose==='common'?[]:[g[purpose]])]};
+  },
+  // A preview is read-only. The sender explicitly reviews and submits
+  // its request via apply, subject to the usual lease and delivery checks.
+  async previewHandover(link,previous=[]){
+   if(!link||typeof link!=='object'||Array.isArray(link))throw Error('handover details required');
+   const r=await inspect('resume',undefined,previous,undefined,undefined,JSON.parse(JSON.stringify(link)));
+   if(r.status!=='checked'||!r.resume?.preview||r.alerts&&r.alerts.status!=='checked')
+    return {status:'unconfirmed',request:null,alerts:r.alerts};
+   return {...r.resume.preview,alerts:r.alerts,pending:r.pending};
   },
   snapshot:()=>host.laneSnapshot(input),
   sequence:caseId=>host.sequence({...input,caseId}),

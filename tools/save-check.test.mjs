@@ -1421,3 +1421,23 @@ test('受信入口で短縮入力と次が同じ残件・原文を返す。番�
  assert.equal(overview.command,'overview');assert(overview.overview);
  assert.deepEqual(a.writes,[]);
 });
+
+test('着任の直通先照合は本人の登録と照合した読取専用の下見。通常照会へは混入させない',async t=>{
+ const a=store(t),{host}=measuredHost(a),project='g-p-'+'b'.repeat(32);
+ const successor='★開発11',target='00000000-0000-0000-0000-000000000011';
+ const href='https://chatgpt.com/g/'+project+'/c/'+target;
+ const link={mode:'start',project,previous:'★開発10',successor,number:17,observation:{project,prior:[],
+  complete:true,rows:[{name:successor,href}],opened:{name:successor,href,userMatched:true}}};
+ const before=[idx,org,filename(who),filename(board)].map(f=>hash(readFileSync(a.file(f))));
+ const read=async detail=>JSON.parse(readFileSync((await host.inspectTurn({...a.input,purpose:'resume',link:detail})).path));
+ const normal=await read();
+ assert.equal(normal.resume.linkCheck.reviewer,board);
+ assert.equal(normal.resume.preview,undefined);
+ const r=(await read(link)).resume.preview;
+ assert.equal(r.status,'matched');assert.equal(r.url,'https://chatgpt.com/c/'+target);
+ assert.deepEqual(r.request.data.to,[board]);assert(!JSON.stringify(r).includes(project));
+ assert.equal((await read({...link,observation:null})).resume.preview.status,'pending');
+ await assert.rejects(read({...link,owner:board}));
+ await assert.rejects(host.inspectTurn({...a.input,purpose:'overview',link}));
+ assert.deepEqual(before,[idx,org,filename(who),filename(board)].map(f=>hash(readFileSync(a.file(f)))));
+});
