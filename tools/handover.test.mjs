@@ -550,7 +550,7 @@ const pageUrl=(id,slug='')=>'https://chatgpt.com/g/'+project+slug+'/c/'+url(id).
 function ui(t,owner=app){
  const source=setup(t,owner,url(4),true),previous='★試験10',successor='★試験11';
  const from=source.ix.departments.find(r=>r.name===owner).url;
- const rows=[{name:'試験10',href:pageUrl(3)},{name:successor,href:pageUrl(8)}];
+ const rows=[{name:previous,href:pageUrl(3)},{name:successor,href:pageUrl(8)}];
  const opened={name:successor,href:pageUrl(8,'-new-name'),userMatched:true};
  const input={mode:'start',confirmedTitle:successor,who:owner,owner,ownerId:owner,project,previous,successor,from,number:20,prior:[],
   observation:{project,complete:true,rows,opened,prior:[]}};
@@ -581,6 +581,7 @@ test('同名・省略・別所属・未展開・別会話・本人確認不能�
   o=>delete o.prior,o=>delete o.opened]){
   const x=structuredClone(input);change(x.observation);
   const r=prepare(x);assert.equal(r.status,'pending');assert.equal(r.url,null);
+  if(x.observation.rows.filter(row=>row.href===pageUrl(3)).length>1){assert.equal(r.reason,'ambiguous-previous');assert.equal(r.request,null);continue}
   assert.match(r.request.data.body,/後継URL確認中/);assert.equal(handoverClaim(r.request.data.body),null);
  }
  assert.throws(()=>handoverClaim('後継直通URL　'+url(2)+'\n後継直通URL　'+url(3)));
@@ -649,4 +650,29 @@ test('手動設定の完了待ちと改名後の古い回答は検索前に停�
  }
  assert.equal(reads,0);
  assert.equal(prepare(input).status,'matched');
+});
+
+import {scope,notice,check as checkTitle} from './rename.mjs';
+test('本人の改名通知は同一登録に限定し、重複と改ざんを区別する',t=>{
+ const {ix,original,input}=ui(t);
+ const key=scope(original,ix,app,input.from),first=notice(key,'●新名10');
+ assert.deepEqual(checkTitle(key,first),{previous:'●新名10',successor:'●新名11'});
+ assert.equal(notice(key,'●新名10',first),first);
+ const changed=notice(key,'変更後',first);
+ assert.equal(changed.parent,first.digest);
+ assert.equal(checkTitle(key,changed).successor,'変更後2');
+ assert.throws(()=>scope(original,ix,lead,input.from));
+ assert.throws(()=>checkTitle('f'.repeat(64),first));
+ assert.throws(()=>checkTitle(key,{...first,successor:'別名'}));
+ assert.throws(()=>notice(key,'不明01'));
+});
+test('既存一覧で旧名変更を検出し交代届を止める',t=>{
+ const {input,prepare,rows}=ui(t);
+ rows[0].name='●改名10';
+ const r=prepare();
+ assert.equal(r.reason,'previous-title-changed');assert.equal(r.request,null);
+ assert.equal(r.candidate,'●改名11');
+ assert.equal(prepare({...input,previous:rows[0].name}).status,'matched');
+ rows.push(rows[0]);assert.equal(prepare().reason,'ambiguous-previous');
+ rows.pop();rows[0].href=pageUrl(7);assert.equal(prepare().status,'matched');
 });

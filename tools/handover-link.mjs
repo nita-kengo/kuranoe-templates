@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 import {hash,handoverRequest,handoverClaim} from './work-ledger.mjs';
+import {nextName} from './role.mjs';
 import {verifyRoster} from './ledger-overview.mjs';
 
 const pid=/^g-p-[0-9a-f]{32}$/;
@@ -59,6 +60,20 @@ export function prepareLink(index,tree,input){
  let result=identify(input,index,tree);
  if(mode==='start'){
   assert(!declaration,'reuse existing declaration');
+  // Use only the already supplied project rows and the verified predecessor ID.
+  const o=input.observation;
+  if(o?.complete===true&&o.project===input.project&&Array.isArray(o.rows)){
+   const old=o.rows.filter(r=>{
+    const m=typeof r?.href==='string'&&r.href.match(scoped);
+    return m&&m[1]===input.project&&direct+m[2]===from;
+   });
+   if(old.length>1)return {...pending('ambiguous-previous'),request:null};
+   if(old.length===1&&old[0].name!==previous){
+    const seen=old[0].name;
+    const candidate=title(seen)&&!/(?:…|\.\.\.)$/.test(seen)?nextName(seen):null;
+    return {...pending('previous-title-changed'),observed:candidate?seen:null,candidate,request:null};
+   }
+  }
   return {...result,reviewer:reviewer(owner),request:handoverRequest({owner,number,from,previous,successor,link:result})};
  }
  // Existing paired originals, already checked by the ledger host. Allow
