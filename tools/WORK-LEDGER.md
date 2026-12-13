@@ -507,6 +507,23 @@ await runWatch({tools,save,input,checkpoint,routeId,folderId,codeDir,privateDir,
 4. 取締役会が save.syncDirectory の通常の担当・固定IDに publish: true と handover: {kind: 'registration', change, notice} を加える。ここの notice は統括の返信便キー。処理は両台帳で依頼・返信の原文を照合し、新設台帳を再取得して検査する。取締役会が上位部署の子に一行だけ追加し、索引に同じ台帳を追加する。旧登録、便番号、総件数を保持する。正本が先に改版されたときは新しい予定版とハッシュで事前通知を取り直す。
 5. 最新の正本・索引で所属、現行URL、所有部署・ID・版・ハッシュを読み返してから新設担当が通常の初回連携に進む。未登録時の原稿は受領履歴に数えない。
 
+## 共通指示を生成して確認する
+
+[PROJECT-RULES.md](./PROJECT-RULES.md) が全スレ共通指示の唯一の編集元。常時の規則を設定欄に、該当する用途の規則を実行時に渡す。公開の正本では環境固有の値を記号にする。実値と控えは非公開の作業先に置く。下の ORG_ID と INDEX_ID は確認済みの組織図と索引の固定IDを環境変数で渡す。公開リポジトリに設定欄を保存しない。
+
+```sh
+node tools/project-policy.cjs bundle > "$privateDir/policy.json"
+node tools/project-policy.cjs verify < "$privateDir/policy.json"
+node tools/project-policy.cjs settings > "$privateDir/project.txt"
+node tools/project-policy.cjs check-settings < "$privateDir/reopened.txt"
+node tools/project-policy.cjs trace
+node tools/project-policy.cjs show 台帳 送信
+```
+
+正本の各節は番号・適用先・名称・本文で構成する。trace で行番号、用途、処理、保護規則、各ハッシュを確認できる。本人の停止・範囲指定と権限を優先。引用と送り状は通常文、次に番号回答、次に単独合図の順。用途は着任、設定、実機、一覧、台帳、送信、次、方針。表記は正本に従う。追加の別名は例えば「## X01 常時 処理別名」の下に空行を置き「単独の「続きを処理」も「次」と同じ扱いとする。」の一文で指定する。照会別名の対象は「一覧」。登録時は固有の番号を使う。削除はその節を外す。正本の外で合図を登録しない。制御文の新しい意味、未知の用途、必須規則の欠落は停止する。制御文の文法が変わる場合は判定器と試験も見直し、ハッシュだけを差し替えない。自由記述から権限を作らない。
+
+正本の変更は既存の検証ブランチと全環境の検査を経て promote で公開。常時指示、用途別の文、機械判定表、対応表を同じ版から自動生成する。生成物は個別に配布せず確定コミットから毎回組み立てる。設定欄の値が変わるときは保存後全文を再取得し、上の check-settings と新規スレを確認する。別の内容が残る場合は上書きせず正本を参照し差異を知らせる。前版のキャッシュや旧受信箱への書戻しは禁止。
+
 ## 「次」の短い共通入口（DEV-048）
 
 後継・新設を含む各部署は、本人の指定に基づいて既存手順で確定した binding（who、url、ownerId、pins、必要時 pending）を使う。以下は Work で公式リポジトリを templates に取得済みの場合。新しい環境では先に nita-kengo/kuranoe-templates を一括取得する。privateDir はこの担当が使う永続可能な非公開作業ディレクトリの絶対パス。共用の定期設定欄へ台帳情報を書かない。
@@ -522,8 +539,13 @@ const m = {exports: {}}
 Function('module', source.join('\n'))(m)
 const turn = await m.exports({tools, repo: 'templates', revision, privateDir, binding})
 // userText は本人の発言全体。番号回答を求めた直後、引用、送り状はそれぞれ該当するフラグを立てる。
-const inbox = await turn.forMessage(userText, {awaitingNumber, quoted, inEnvelope}, cursor, previous)
+// stamp はこの会話に実際に設定された末尾の設定印。検査先からの自動補充は禁止。
+const session = await turn.begin(userText, {stamp, awaitingNumber, quoted, inEnvelope}, undefined, previous)
+const inbox = session.view
+// AIには session.detail と、確認に必要な inbox の項目だけ渡す。
 ```
+
+処理指示の場合は原文を確認し、各便の要約をキー別に作成する。全件を確認した回は await session.receive({summaries,records}) を使う。verified のときだけ保存済み。本人指定の一部だけの受領や直接指示の記録は従来の照合済み手順を使う。全件の処理直後に await session.after() を呼ぶ。新着があれば同じ session で受領・処理・再確認する。担当作業の後は await session.end() で回答直前の最新状態を確認。処理回の新着があれば同じ手順で処理してもう一度 end を呼ぶ。明確な質問で終わる場合だけ end({question:true})。一覧は常に読み取り専用で最終照会も行う。応答不明時は再実行せず、未確定の保存を照合する。従来の低水準の手順でも正本の例外・停止条件を守る。
 
 初回は確定コミットの全実行ファイルを一括展開する。同じ版は各ファイルの Git オブジェクトと照合して再利用し、新版・欠損・破損は別の作業先に展開する。版確定と入口読み取りの間で違うコミットを混ぜない。開始時の取得は一括。以後の受信照会では最新メタデータと手元の SHA-256・所有部署を照合し、改版・欠損分を再取得する。メタデータが不明なら固定IDから取り直す。
 

@@ -1,3 +1,4 @@
+import policy from './project-policy.cjs';
 export function buildIndex(doc, groups=aliases) {
   if (new Set(doc.paragraphs?.map(p=>p.tabId)).size>1) throw Error('現用タブだけを指定してください');
   if (!doc.revisionId || !Array.isArray(doc.paragraphs) || !doc.paragraphs.length) throw Error('原文の版・本文を確認してください');
@@ -175,14 +176,8 @@ export function inboxReader() {
 }
 
 /** Match the complete user turn, without compatibility folding numbers or quotes. */
-export function classifyCommand(input, {awaitingNumber=false, quoted=false, inEnvelope=false}={}) {
-  if (quoted || inEnvelope || typeof input!=='string') return 'other';
-  const s=input.trim();
-  if (s==='一覧') return 'overview';
-  if (['次','次に進みましょう','次の1件','次の一件','次の送り状'].includes(s)) return 'next';
-  if (['一','１','1'].includes(s)) return awaitingNumber ? 'selection' : 'overview';
-  if (['2','２','二'].includes(s)) return awaitingNumber ? 'selection' : 'next';
-  return 'other';
+export function classifyCommand(input,options) {
+  return policy.classify(policy.current(),input,options);
 }
 export function isOverviewQuery(input, options) {
   return classifyCommand(input, options)==='overview';

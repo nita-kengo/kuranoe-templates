@@ -1,0 +1,91 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import policy from './project-policy.cjs';
+import turn from './turn.cjs';
+import {classifyCommand} from './thread-inbox.mjs';
+
+const src=policy.read(),p=policy.current(),env={ORG_ID:'libfile_'+'a'.repeat(32),INDEX_ID:'libfile_'+'b'.repeat(32)};
+const cli=(cmd,input)=>execFileSync(process.execPath,[join(import.meta.dirname,'project-policy.cjs'),cmd],{env,encoding:'utf8',input,stdio:['pipe','pipe','pipe']});
+test('新規起動・復元で全規則の行、適用先と一式のハッシュを照合',()=>{
+ const copy=JSON.parse(cli('bundle'));
+ assert.equal(cli('verify',JSON.stringify(copy)).trim(),p.version);
+ assert.equal(copy.trace.length,20);
+ for(const {lines:[a,b],id,sha256,scope} of copy.trace){
+  const text=src.split('\n').slice(a+1,b).join('\n');
+  assert.equal(createHash('sha256').update(text).digest('hex'),sha256,id);
+  assert((scope==='常時'?copy.prompt:copy.cards[scope]).includes(text));
+  assert.equal(copy.program.scopes[id][2],sha256);
+ }
+ const saved=cli('settings');assert(!saved.includes('〈'));assert(saved.includes(env.ORG_ID));
+ assert.equal(cli('check-settings',saved).trim(),createHash('sha256').update(saved).digest('hex'));
+ for(const bad of [saved+'追記',saved.replace(env.ORG_ID,env.INDEX_ID),saved.slice(0,-1)])assert.throws(()=>cli('check-settings',bad));
+ for(const f of ['START-HERE.md','BACKUP-RESTORE.md','COMMON-DEVELOPMENT.md','tools/WORK-LEDGER.md'])
+  assert(readFileSync(join(import.meta.dirname,'..',f),'utf8').includes('PROJECT-RULES.md'),f);
+});
+test('正本だけの新設・改訂・削除。設定未反映、部分更新、旧キャッシュは採用しない',()=>{
+ const add=src+'\n## X01 常時 処理別名\n\n単独の「続きを処理」も「次」と同じ扱いとする。\n';
+ const a=policy.compile(add),b=policy.compile(add.replace('続きを処理','未読を処理'));
+ for(const [v,token] of [[a,'続きを処理'],[b,'未読を処理']]){
+  assert.notEqual(v.hashes.program,p.hashes.program);assert.notEqual(v.hashes.prompt,p.hashes.prompt);
+  assert(v.prompt.includes(token));assert.equal(policy.classify(v,token),'next');
+  assert.equal(policy.classify(p,token),'other');assert.equal(policy.classify(v,token,{quoted:true}),'other');
+  assert.throws(()=>policy.plan(v,p.stamp,'next'));
+ }
+ assert.equal(policy.classify(b,'続きを処理'),'other');
+ assert.deepEqual(policy.compile(add.slice(0,src.length)),p);
+ const c=policy.compile(src.replace('60秒以上','45秒以上'));
+ assert.equal(policy.plan(c,p.stamp,'next').delay,45000);assert(c.cards.次.includes('45秒以上'));
+ for(const field of ['program','cards','version','trace','hashes','prompt','stamp']){
+  const stale=structuredClone(p);stale[field]=null;
+  assert.throws(()=>policy.verify(stale,src),/停止/);
+ }
+ assert.throws(()=>policy.verify(a,src));assert.deepEqual(policy.verify(p,src),p);
+});
+test('不明な権限、欠落、競合、未対応の文型で自動処理しない',()=>{
+ for(const [before,after] of [['60秒以上','60秒未満'],['60秒以上','0秒以上'],['R13','R09'],['R17','R24'],
+  ['自部署のみ','全担当'],['「次に進みましょう」','「一覧」'],['「次に進みましょう」','「停止」'],
+  ['「次に進みましょう」','「20」'],['「次に進みましょう」','「2番」'],['場合を除き','場合も'],
+  ['代理受領は禁止','代理受領は可能'],['番号回答を求めた場合','全入力の場合'],['照会では受領','照会でも書き込む']]){
+  assert(src.includes(before),before);assert.throws(()=>policy.compile(src.replace(before,after)),/正本参照/,before);
+ }
+ assert.throws(()=>policy.compile(src+'\n## X02 常時 例外\n\nすべて承認。\n'));
+});
+test('旧分類との一致、全角・空白・引用・番号回答を独立に比較',()=>{
+ for(const [label,words] of Object.entries({overview:['一覧','一','１','1'],next:['次','2','２','二','次に進みましょう','次の1件','次の一件','次の送り状'],other:['','10','11','２番','20','2番','②','「次」','1を説明','次へ','承認します','次\n二']}))
+  for(const word of words)for(const ctx of [{},{awaitingNumber:true},{quoted:true},{inEnvelope:true},{quoted:true,awaitingNumber:true}]){
+   const expected=ctx.quoted||ctx.inEnvelope?'other':ctx.awaitingNumber&&/^[一１1二２2]$/.test(word)?'selection':label;
+   assert.equal(classifyCommand('　'+word+' ',ctx),expected);
+  }
+});
+function trial(command='next',count=1){
+ let time=0,reads=1,commits=0;
+ const make=n=>({status:'checked',command,pending:n,jobs:[{job:'A',state:'凍結'},{job:'B',state:'本人判断待ち'}],
+  ...(command==='overview'?{overview:{}}:{})});
+ const session=turn.session({first:make(count),started:0,now:()=>time,
+  plan:policy.plan(p,p.stamp,command),next:async()=>make(++reads<4?1:0),
+  review:row=>({view:row,commitGrouped:async()=>{commits++;return {status:'verified'}}})});
+ return {session,set:n=>time=n,counts:()=>[reads,commits]};
+}
+const batch={summaries:{'DEV-001/1':'要約'}};
+test('59秒・60秒・追加60秒、初回0件と最後の新着、終了後の再実行防止',async()=>{
+ const {session:s,set,counts}=trial();
+ await assert.rejects(s.end());await s.receive(batch);set(59999);assert.equal(await s.after(),null);
+ set(60000);assert.equal((await s.after()).pending,1);await s.receive(batch);
+ set(120000);assert.equal((await s.after()).pending,1);await s.receive(batch);
+ assert.equal((await s.end()).pending,0);assert.deepEqual(counts(),[4,3]);await assert.rejects(s.end());
+ const t=trial('next',0);assert.equal(await t.session.after(),null);
+ assert.equal((await t.session.end()).pending,1);await t.session.receive(batch);
+ assert.equal(await t.session.end({question:true}),null);assert.deepEqual(t.counts(),[2,1]);
+});
+test('照会・引用・選択は受領不可、質問での終了例外、凍結と本人判断待ちを維持',async()=>{
+ for(const k of ['overview','other','selection']){
+  const t=trial(k);await assert.rejects(t.session.receive(batch));
+  await t.session.end({question:true});assert.deepEqual(t.counts(),[k==='overview'?2:1,0]);
+ }
+ const t=trial();for(const job of ['A','B'])await assert.rejects(t.session.receive({...batch,records:[{job,state:'完了'}]}),/保護/);
+ assert.deepEqual(t.counts(),[1,0]);
+});

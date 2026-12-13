@@ -1078,10 +1078,11 @@ import openTurn from './turn.cjs';
 test('短い入口で初回一括取得、再利用、破損修復、改版と空受信欄の無書込みを確認',async t=>{
  const a=store(t),repo=a.file('source'),dir=join(repo,'tools');
  mkdirSync(dir,{recursive:true});
- for(const n of readdirSync(import.meta.dirname).filter(n=>/\.(py|mjs|cjs)$/.test(n)&&!n.endsWith('.test.mjs')))
+ for(const n of readdirSync(import.meta.dirname).filter(n=>n==='PROJECT-RULES.md'||/\.(py|mjs|cjs)$/.test(n)&&!n.endsWith('.test.mjs')))
   copyFileSync(join(import.meta.dirname,n),join(dir,n));
  const git=(...args)=>execFileSync('git',['-C',repo,...args],{encoding:'utf8'}).trim();
- git('init','-q');git('add','tools');
+ for(const n of ['tools/WORK-LEDGER.md','COMMON-DEVELOPMENT.md'])copyFileSync(join(import.meta.dirname,'..',n),join(repo,n));
+ git('init','-q');git('add','tools','COMMON-DEVELOPMENT.md');
  const commit=()=>{git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture');return git('rev-parse','HEAD')};
  let revision=commit();const calls=[];
  const api={...a.api,mcp__codex_apps__library_prepare_materialize:async({items,destination})=>{
@@ -1117,6 +1118,15 @@ test('短い入口で初回一括取得、再利用、破損修復、改版と�
  assert.equal((await warm.forMessage('二',{awaitingNumber:true})).command,'selection');
  assert.equal((await warm.forMessage('2',{inEnvelope:true})).command,'other');
  assert.deepEqual(a.writes,[]);
+ const stamp=execFileSync(process.execPath,[join(dir,'project-policy.cjs'),'stamp'],{encoding:'utf8'}).trim();
+ const session=await warm.begin('２',{stamp});
+ assert.equal(session.view.command,'next');assert.equal(session.view.pending,3);
+ assert(session.detail.includes('登録順'));assert(!session.detail.includes('実機試験'));
+ await assert.rejects(session.receive({summaries:{foreign:'要約'}}));
+ await assert.rejects(warm.begin('２',{stamp:'a'.repeat(64)}),/正本参照/);
+ const choice=await warm.begin('２',{stamp,awaitingNumber:true});
+ assert.equal(choice.view.command,'selection');await assert.rejects(choice.receive({summaries:{}}));
+ assert.equal((await choice.end()).pending,3);assert.deepEqual(a.writes,[]);
  const out=await warm.commit({items:input.request.data.items,records:[{job:'DEV-600',event:'checked',expected:null,state:'進行中',text:'結果',kind:'進捗'}]});
  assert.equal(out.status,'verified');assert.deepEqual(a.writes,['index',to,'index']);
  assert.equal((await warm.finish(check.cursor)).pending,0);
@@ -1276,7 +1286,7 @@ test('着任では自部署の交代届だけを表示し、個別凍結と未�
 test('一括起動と短い受領入力。確定版の再利用、原文改変、古い版、別所有者を検査',async t=>{
  const a=store(t),input=simulatedInbox(a,3),repo=a.file('repo'),dir=join(repo,'tools');
  mkdirSync(dir,{recursive:true});
- for(const n of readdirSync(import.meta.dirname).filter(n=>/\.(py|mjs|cjs)$/.test(n)&&!n.endsWith('.test.mjs')))
+ for(const n of readdirSync(import.meta.dirname).filter(n=>n==='PROJECT-RULES.md'||/\.(py|mjs|cjs)$/.test(n)&&!n.endsWith('.test.mjs')))
   copyFileSync(join(import.meta.dirname,n),join(dir,n));
  const git=(...args)=>execFileSync('git',['-C',repo,...args],{encoding:'utf8'}).trim();
  git('init','-q');git('add','tools');git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','fixture');

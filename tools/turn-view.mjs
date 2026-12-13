@@ -6,6 +6,7 @@ import {readFileSync,writeFileSync,mkdirSync,renameSync,mkdtempSync,existsSync,r
 import {join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {hash,filename,jobVersion} from './work-ledger.mjs';
+import policyCompiler from './project-policy.cjs';
 import {classifyCommand} from './thread-inbox.mjs';
 import {resumeStep} from './save-check.mjs';
 import {overview,formatOverview,verifyRoster} from './ledger-overview.mjs';
@@ -141,7 +142,14 @@ export async function view(s){
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const s=get(0);
  if(process.argv[2]==='route'){
-  console.log(JSON.stringify({command:classifyCommand(s.message.text,s.message.options),prior:cached(s)}));
+  const command=classifyCommand(s.message.text,s.message.options);
+  let plan;
+  if(s.message.stamp!==undefined){
+   const p=policyCompiler.current();
+   // Reject an old settings field before opening an inbox or authorizing work.
+   plan=p.stamp===s.message.stamp?policyCompiler.plan(p,s.message.stamp,command):{blocked:true};
+  }
+  console.log(JSON.stringify({command,plan,prior:cached(s)}));
  }else if(process.argv[2]==='cache')console.log(JSON.stringify(cached(s)));
  else{
   const run=async()=>{

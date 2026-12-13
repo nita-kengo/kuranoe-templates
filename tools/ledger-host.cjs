@@ -325,7 +325,8 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   // Route once, on the existing cache lookup. Neither the text nor the
   // transient number-selection state belongs in an audit or cached cursor.
   const route=input.message===undefined?null:await invoke('route',{...cfg,message:input.message});
-  const label=route?{command:route.command}:{};
+  if(route?.plan?.blocked)throw Error('正本参照・設定印不一致');
+  const label=route?{command:route.command,...(route.plan?{plan:route.plan}:{})}:{};
   if(route)cfg.purpose=['next','overview'].includes(route.command)?route.command:'check';
   const wrap=(r,fetched)=>{
    if(typeof r==='string')return {...label,path:r,fetched};

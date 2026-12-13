@@ -1,0 +1,152 @@
+// Compile data, never evaluate Markdown as code. The same compiler is used in
+// CI, the immutable turn installation and the standalone classifier.
+'use strict';
+const fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
+const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
+const sourceName='PROJECT-RULES.md';
+const read=()=>fs.readFileSync(path.join(__dirname,sourceName),'utf8');
+const check=(ok,where)=>{if(!ok)throw Error('正本参照・自動処理停止 '+where)};
+const scopes='常時 着任 常時 着任 設定 実機 一覧 台帳 常時 一覧 送信 常時 常時 次 次 送信 着任 方針 常時 常時'.split(' ');
+const required=['自スレ名 本人の最新指定 推測で名乗らない','作業フォルダのハッシュ 他の識別値は収集しない 重複値だけ',
+ '着手前 停止・範囲指定','追加の「次」は不要','設定先ごと 非公開 新規スレ','受付状況 自動デバッガ 返送漏れ',
+ '現行URL リンク未確認','版・ハッシュ 代理受領 旧Google文書 未確定','単独 選択','全担当分 読み取り専用 0件扱いしない',
+ '3案件 必須返信','回答前 未確認 月別受領履歴','単独 送り状本文','登録順 返信全文 保留','受領履歴 追加分',
+ '予約 再読 未送信 下書き','初回 専用スレ 重複登録','未反映 正本','代理受領 本人判断待ち 凍結解除',
+ 'turn.begin 正本 〈組織図ID〉 〈索引ID〉'];
+const byId=n=>'R'+String(n).padStart(2,'0');
+const stages={R09:'overview',R13:'next',R12:'start/end',R15:'after',R19:'protect',R14:'receive',R16:'send',R10:'read-only',R08:'bind'};
+function compile(source){
+ check(typeof source==='string'&&!/[\r\u0000\u202a-\u202e\u2066-\u2069]/u.test(source)&&source.endsWith('\n'),'文字形式');
+ const [title,...chunks]=source.trimEnd().split('\n\n## ');
+ check(title==='# 全スレ共通指示の日本語正本','見出し');
+ const rules={},trace=[],routes=Object.create(null);
+ let line=3;
+ for(const block of chunks){
+  const m=/^([RX]\d\d) (\S+) ([^\s#]+)\n\n([^#]+)$/u.exec(block);
+  check(m,'構文 L'+line);
+  const [,id,scope,name,body]=m;
+  check(!rules[id]&&body===body.trim()&&!body.includes('\n\n')&&body.endsWith('。'),id+' 重複または空行');
+  let action=stages[id]||'show';
+  if(id.startsWith('R')){
+   const n=Number(id.slice(1))-1;
+   check(scopes[n]===scope&&required[n].split(' ').every(s=>body.includes(s)),id+' 適用先・必須条件');
+  }else{
+   // An optional entry can add an exact, unambiguous, non-numeric spelling.
+   // It cannot define a new operation or assign authority.
+   check(scope==='常時'&&['照会別名','処理別名'].includes(name),id+' 未対応の追加');
+   action=name==='照会別名'?'overview':'next';
+  }
+  check(!/禁止を解除|(?:代理受領|凍結解除|承認代行|他部署の案件編集)(?:を許可|してよい|する)|回答前の確認は不要|照会でも書き込む|自動的に承認|^命令[：:]/mu.test(body),id+' 権限変更');
+  rules[id]=body;
+  const end=line+block.split('\n').length-1;
+  trace.push({id,scope,name,lines:[line,end],action,sha256:sha(body),
+   priority:scope==='常時'?0:1,guards:['R03','R08','R12','R19','R20']});
+  line=end+2;
+ }
+ for(let i=1;i<=scopes.length;i++)check(rules[byId(i)],byId(i)+' 欠落');
+ function add(token,command,selection,id){
+  check(!routes[token]&&/^[一-龯ぁ-んァ-ヶー1１2２]{1,12}$/u.test(token)&&
+   (!/[1１2２]/.test(token)||['1','１','2','２','次の1件'].includes(token)),id+' 曖昧な合図 '+token);
+  check(!/^(?:はい|いいえ|承認|承認します|凍結|停止|中止|保留|解除|送信|実行|取消|いち|に|[〇零一二三四五六七八九十百]+番?)$/u.test(token)||selection,id+' 非対応の合図');
+  check(selection||!/[一二1１2２]/u.test(token)||['一覧','次の一件','次の1件'].includes(token),id+' 番号衝突');
+  routes[token]={command,selection,id};
+ }
+ function parse(id,kind,suffix){
+  const body=rules[id],p='前後空白を除く単独の';
+  const pattern=/^((?:「[^「」]+」)+)は(一覧照会|処理指示)。直前に番号回答を求めた場合は((?:「[^「」]+」)+)を選択として優先する。$/u;
+  const m=pattern.exec(body.split(p)[1]?.split(suffix)[0]||'');
+  check(m&&body.split(p).length===2&&m[2]===(kind==='overview'?'一覧照会':'処理指示'),id+' 合図');
+  const words=s=>Array.from(s.matchAll(/「([^」]+)」/g),v=>v[1]);
+  const tokens=words(m[1]),choices=words(m[3]);
+  check(choices.join('')===(kind==='overview'?'一１1':'2２二')&&choices.every(x=>tokens.includes(x)),id+' 番号優先');
+  for(const t of tokens)add(t,kind,choices.includes(t),id);
+ }
+ parse('R09','overview','\n');parse('R13','next','引用、');
+ for(const r of trace.filter(r=>r.id.startsWith('X'))){
+  const m=/^単独の「([一-龯ぁ-んァ-ヶー]{2,12})」も「(一覧|次)」と同じ扱いとする。$/u.exec(rules[r.id]);
+  check(m&&m[2]===(r.action==='overview'?'一覧':'次')&&!/[一二番]/u.test(m[1]),r.id+' 別名');
+  add(m[1],r.action,false,r.id);
+ }
+ const seconds=Number(rules.R15.match(/。([1-9]\d{0,2})秒以上なら、/u)?.[1]);
+ check(seconds>=1&&seconds<=600,'R15 秒数');
+ // The grammar signature pins only non-variable Japanese control clauses.
+ // Unsupported semantics require a parser and tests, never a fuzzy match.
+ for(const [id,h] of Object.entries(GRAMMAR)){
+  let s=rules[id];
+  if(['R09','R13'].includes(id))s=s.replace(/単独の(?:「[^」]+」)+は/u,'単独の<>は');
+  if(id==='R15')s=s.replace(/\d+秒以上/u,'<>秒以上');
+  check(sha(s)===h,id+' 未対応の条件変更');
+ }
+ for(const s of ['一覧','次'])check(routes[s]?.command===(s==='一覧'?'overview':'next'),s+' 欠落');
+ const rulesFor=scope=>{
+  check(scopes.includes(scope),'用途 '+scope);
+  return trace.filter(t=>t.scope===scope).map(t=>rules[t.id]).join('\n');
+ };
+ const header=rulesFor('常時'),stamp=sha(header);
+ const prompt=header+'\n設定印 '+stamp;
+ const program={routes,seconds,protected:rules.R19.match(/本人判断待ち|凍結/g),
+  scopes:Object.fromEntries(trace.map(t=>[t.id,[t.scope,t.action,t.sha256]])),
+  priority:['引用・送り状','番号回答','単独合図','通常文'],start:'毎回',end:'明確な質問以外',repeat:'新着あり',
+  permissions:{overview:'read',next:'owner',other:'notify',selection:'notify'},stop:'正本参照',resume:'検証済み同版一式'};
+ const cards=Object.fromEntries([...new Set(scopes)].filter(s=>s!=='常時').map(s=>[s,rulesFor(s)]));
+ const runtime=Object.fromEntries(['project-policy.cjs','turn.cjs','turn-view.mjs','thread-inbox.mjs','ledger-host.cjs']
+  .map(file=>[file,sha(fs.readFileSync(path.join(__dirname,file)))]));
+ const hashes={source:sha(source),runtime,prompt:sha(prompt),
+  program:sha(JSON.stringify(program)),cards:sha(JSON.stringify(cards)),trace:sha(JSON.stringify(trace))};
+ return {version:sha(JSON.stringify(hashes)),hashes,stamp,prompt,cards,program,trace};
+}
+const GRAMMAR={
+ "R08": "4c948096f58e7e8cb9d318904ea62a32ed0da80c8d8c65f64f39769f17764db0",
+ "R09": "15d5606cbcebada254852c65174b16d866c913b27bd1a734d087727f12d1f595",
+ "R10": "db49eff1a0d0f36f607fd4bc77163e42807c0cd5deac3553eee4baccf983d330",
+ "R12": "8ca8410dfd232e11a3d433329bf6efd2b5881b1a96ecd8722e9eef04762d06bb",
+ "R13": "06d7fde92447bc4dafe6cffc3b0dabc366c760c0631cdb2c38dc89922be81d9c",
+ "R14": "d14235c96ebba798b19a4907f6900d8809907c2c07ddb30c6c426ab47ae4919e",
+ "R15": "e12dc460730adbcd64af614f51f8bb5f6da4cf9a71a092bd6885207ce8b2ab2c",
+ "R16": "36473fb1066ebf408cdcd9cacd1a6c5dc6ab262a766e0a469ec59aafe08b5515",
+ "R19": "d6785e7effb0036b8447ef2fc860d216d4bd5f336a4509dd94ef19541db88edc"
+};
+function verify(bundle,source){
+ const correct=compile(source);
+ for(const k of Object.keys(correct))check(JSON.stringify(correct[k])===JSON.stringify(bundle?.[k]),'一式不一致 '+k);
+ return correct;
+}
+function classify(policy,input,{awaitingNumber=false,quoted=false,inEnvelope=false}={}){
+ if(quoted||inEnvelope||typeof input!=='string')return 'other';
+ const token=input.trim(),routes=policy.program.routes;
+ const r=Object.hasOwn(routes,token)&&routes[token];
+ return !r?'other':awaitingNumber&&r.selection?'selection':r.command;
+}
+function render(p,pins){
+ check(/^libfile_[a-z0-9]{32}$/.test(pins.org)&&/^libfile_[a-z0-9]{32}$/.test(pins.idx)&&pins.org!==pins.idx,'固定ID');
+ return p.prompt.replaceAll('〈組織図ID〉',pins.org).replaceAll('〈索引ID〉',pins.idx);
+}
+function plan(p,stamp,command){
+ check(stamp===p.stamp,'設定印 '+p.stamp);
+ check(Object.hasOwn(p.program.permissions,command),'分類');
+ const c=command==='next'?'次':command==='overview'?'一覧':null;
+ return {version:p.version,access:p.program.permissions[command],delay:p.program.seconds*1000,
+  protected:p.program.protected,detail:c?p.cards[c]:''};
+}
+let cached;
+function current(){return cached??=compile(read())}
+module.exports={compile,verify,current,render,plan,classify,read};
+if(require.main===module){
+ try{
+  const p=current(),[mode,...args]=process.argv.slice(2);
+  const stdin=()=>fs.readFileSync(0,'utf8');
+  if(mode==='show'){
+   check(args.length&&args.every(k=>Object.hasOwn(p.cards,k)),'用途 '+Object.keys(p.cards).join(' '));
+   console.log([...new Set(args)].map(k=>p.cards[k]).join('\n'));
+  }else if(mode==='settings'||mode==='check-settings'){
+   const text=render(p,{org:process.env.ORG_ID,idx:process.env.INDEX_ID});
+   if(mode==='settings')process.stdout.write(text);
+   else {check(stdin()===text,'設定欄の全文');console.log(sha(text))}
+  }else if(mode==='bundle')console.log(JSON.stringify(p));
+  else if(mode==='verify')console.log(verify(JSON.parse(stdin()),read()).version);
+  else if(mode==='plan')console.log(JSON.stringify(plan(p,...args)));
+  else if(mode==='trace')console.log(JSON.stringify({version:p.version,hashes:p.hashes,rules:p.trace},null,2));
+  else if(mode==='stamp')console.log(p.stamp);
+  else throw Error('show / settings / check-settings / bundle / verify / trace / stamp / plan');
+ }catch(e){console.error(e.message);process.exitCode=1}
+}

@@ -46,7 +46,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
    const result=await host.inspectTurn({...input,purpose,cursor,message,policy:pkg.guides?.policy,inline:true});
    const value=result.inline??JSON.parse(await readText(result.path));
    if(message&&!['next','overview','selection','other'].includes(result.command))throw Error('command route unavailable');
-   return message?{...value,command:result.command}:value;
+   return message?{...value,command:result.command,...(result.plan?{plan:result.plan}:{})}:value;
   };
   if(input.who!=='開発統括')return observe();
   const {alerts,inbox}=await alert.atBoundary({tools,previous,inspectInbox:observe});
@@ -134,12 +134,27 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
  }
  // Only the full current user turn can be a command. Long messages
  // cannot match. Do not transfer their contents to the local classifier.
- function forMessage(input,{awaitingNumber=false,quoted=false,inEnvelope=false}={},cursor,previous=[]){
+ function forMessage(input,{awaitingNumber=false,quoted=false,inEnvelope=false}={},cursor,previous=[],stamp){
   const text=typeof input==='string'?input.trim():'';
-  return inspect('check',cursor,previous,{text:text.length<=12?text:'',
+  return inspect('check',cursor,previous,{stamp,text:text.length<=12?text:'',
    options:{awaitingNumber:!!awaitingNumber,quoted:!!quoted,inEnvelope:!!inEnvelope}});
  }
- return {revision:pkg.revision,installed:pkg.installed,inspect,forMessage,review,commit,apply:request=>execute(request),
+ async function begin(message,{stamp,...context}={},cursor,previous=[]){
+  if(!pkg.guides||!/^[a-f0-9]{64}$/.test(stamp))throw Error('正本参照・設定印または手順を確認');
+  const started=Date.now();
+  // A fresh full view is required to accept a contiguous inbox, including
+  // previously seen letters. No additional subprocess or routing lookup.
+  const {plan,...first}=await forMessage(message,context,undefined,previous,stamp);
+  if(!plan?.version)throw Error('正本参照・自動処理停止。規則と確定版を照合してください');
+  const active=first.command==='overview'?'overview':first.command==='next'?'next':'check';
+  let seen=[...previous];
+  const next=async last=>{
+   seen=seen.concat(last.alerts?.fresh||[]);
+   return inspect(active,undefined,seen);
+  };
+  return module.exports.session({first,started,next,plan,review});
+ }
+ return {revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
   ...module.exports.outbox(host,input),
   async resumeOwn(expected,request){
    if(typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected)||!request?.action)throw Error('original operation required');
@@ -182,4 +197,64 @@ module.exports.outbox=function outbox(host,input){
   return {status:r.status,key:d.key};
  }
  return {send,sent:key=>receipts.get(key)};
+};
+
+// One session per actual user message. No message body grants permission.
+// The private snapshot is never replaced by a displayed, abbreviated copy.
+module.exports.session=function session({first,started,next,plan,review,now=Date.now}){
+ const canReceive=first.command==='next'&&plan.access==='owner';
+ let at=started,current=first,closed=false,busy=false,processed=false;
+ function ensure(){
+  if(closed||busy||current.status!=='checked')throw Error('再照合が必要');
+ }
+ function view(){
+  if(!canReceive)return JSON.parse(JSON.stringify(current));
+  return review(current).view;
+ }
+ async function refresh(){
+  busy=true;at=now();
+  try{
+   current=await next(current);
+   if(current.status!=='checked'||(first.command==='overview'&&!current.overview))throw Error('未確認');
+   processed=false;
+   return view();
+  }catch(e){closed=true;throw e}finally{busy=false}
+ }
+ async function receive({summaries,records=[]}){
+  ensure();
+  if(!canReceive||processed||!current.pending||Object.keys(summaries||{}).length!==current.pending)
+   throw Error('自部署の処理指示と未受領全件の要約が必要');
+  for(const record of records){
+   const job=current.jobs.find(j=>j.job===record.job);
+   if(job&&plan.protected.includes(job.state))throw Error('保護中の案件');
+  }
+  busy=true;
+  try{
+   const r=await review(current).commitGrouped({summaries,records});
+   processed=r.status==='verified';
+   if(!processed)closed=true;
+   return r;
+  }catch(e){closed=true;throw e}finally{busy=false}
+ }
+ async function after(){
+  ensure();
+  if(!canReceive||!current.pending)return null;
+  if(!processed)throw Error('受領未確認');
+  const ms=now()-at;
+  return ms>=0&&ms<plan.delay?null:refresh();
+ }
+ async function end({question=false}={}){
+  ensure();
+  if(canReceive&&current.pending&&!processed)throw Error('未処理便あり');
+  if(question===true&&first.command!=='overview'){
+   const more=await after();
+   if(more?.pending)return more;
+   closed=true;return null;
+  }
+  const result=await refresh();
+  if(!(canReceive&&result.pending))closed=true;
+  return result;
+ }
+ ensure();
+ return {version:plan.version,detail:plan.detail,view:view(),receive,after,end};
 };
