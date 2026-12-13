@@ -6,6 +6,7 @@ import {readFileSync,writeFileSync,mkdirSync,renameSync,mkdtempSync,existsSync,r
 import {join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {hash,filename,jobVersion} from './work-ledger.mjs';
+import {nextName} from './role.mjs';
 import {prepareLink} from './handover-link.mjs';
 import policyCompiler from './project-policy.cjs';
 import {classifyCommand} from './thread-inbox.mjs';
@@ -129,7 +130,7 @@ export async function view(s){
     hex(s.policy)&&hex(s.local.stamp)&&/^[0-9a-f]{40}$/.test(s.local.revision)&&
     stamp.every(r=>r.backing&&Number.isSafeInteger(r.version)&&r.version>=0)&&!get(base.path).operation){
   token=hash(JSON.stringify([process.version,process.versions.sqlite,process.platform,process.arch,
-   s.local.revision,s.local.stamp,s.policy,s.who,s.ownerId,s.url,s.pins,s.purpose,
+   s.local.revision,s.local.stamp,s.policy,s.who,s.ownerId,s.url,s.pins,s.purpose,s.local.titleHint===true,
    stamp.map(r=>[r.id,r.version,r.backing,r.sha256])]));
   if(s.local.reuse===token)return {status:'checked',same:true,token};
  }
@@ -160,10 +161,9 @@ export async function view(s){
    const row=cx.prepare("select key,subject,original,digest from sent where job='DEV-033' and sender=? and recipient=? and subject like '件名　通常交代届　%' order by seq desc limit 1").get(s.who,dest);
    if(row && owner && !owner.handoverPending && !ix.operation && hash(row.original)===row.digest){
     const previous=row.subject.slice('件名　通常交代届　'.length);
-    const m=/^(.+?)([1-9][0-9]*)$/u.exec(previous);
-    if(m && !/[0-9]$/.test(m[1]) && Number.isSafeInteger(Number(m[2])+1) &&
-       row.original.split('\n').includes('後継スレ　'+previous))
-     result.titleHint={key:row.key,previous,successor:m[1]+(Number(m[2])+1)};
+    const successor=nextName(previous);
+    if(successor && row.original.split('\n').includes('後継スレ　'+previous))
+     result.titleHint={key:row.key,previous,successor};
    }
   }
   if(token)result.token=token;

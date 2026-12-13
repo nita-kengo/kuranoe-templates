@@ -675,3 +675,11 @@ const result = await turn.previewHandover({mode:'start', confirmedTitle, project
 - 届出先では `mode:'review'` で owner に発信部署の内部名、key に元の便キー、paired に発信側の再読原文を渡す。本人指定、旧名・後継名・独立の観測結果で照合する。旧書式の個別照合済みの場合に限り legacyChecked を指定する。発信部署の控えと手元の受信原文が一致しなければ停止する。補足があればその原文も照合し、連続交代は最後の後継だけを採用する。`review` は送信要求を返さない。
 - 照合できたURLを同じ交代届の候補に使い、通常の事前通知と両台帳の検査を通してから取締役会が公開する。確認中を経ていない交代は1回の更新でよい。未確定は to を null として従来の確認中表示にし、後日同じ届出を照合する。現行一覧には公開されたリンクだけを表示する。
 - 単体検査は `node --experimental-sqlite tools/handover-link.mjs 索引パス 組織図パス` 。標準入力に上記の下見項目と who、owner、ownerId、from をJSONで渡す。既存届は照合済みの declaration に key、sender、recipient、original、digest、paired を含める。ブラウザに接続できる実行環境向けの lookup は同じ担当の読取専用アダプター list、more、open を受ける。list は当該プロジェクトの表示済み行と complete、more を返す。more は追加表示の完了後に戻り、open は対象のリンクを開いて上記 opened のみを返す。対応しない環境からの画面操作は行わない。
+
+## 担当記録と復元
+
+着任 R02 に従い作業ルートで実行。ORG と INDEX は再取得した組織図と索引。本人発言の引用・送り状・候補表示から記録を作らない。
+
+1. node templates/tools/role.mjs name の完全一致名を非公開保存先で検索。作業ルートの同名控えも確認。既存の原本は別ディレクトリへ取得し、一致を確認。重複、検索失敗、食い違い、旧登録、保留は自動採用・上書き禁止。明示担当の名乗りは続ける。
+2. 本人の初回指定で原本なしなら node templates/tools/role.mjs declare "$ORG" "$INDEX" "$WHO" を実行。本人が正式名も指定したときだけ末尾に "$TITLE" を追加。出力ファイルを非公開で一度だけ新規保存し、返却IDから再取得・照合。次名も事前計算される。登録URLは照合用の当時値のみ。台帳・組織図・交代届は変更しない。後継初回の読取専用はこの本人指定控えを除く。
+3. 履歴が欠けたら node templates/tools/role.mjs restore "$ORG" "$INDEX" "$ORIGINAL" で検証。role-only の担当を名乗りに使用。保存済み next は旧スレでの引継ぎ案内に使い、新スレでは本人指定・titleHint と照合。check や作業フォルダ変更では R02 の組織図照合へ。別の作業フォルダの控えを流用しない。
