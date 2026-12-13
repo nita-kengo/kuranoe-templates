@@ -589,7 +589,7 @@ test('保存部品なしで本物の読取検査を行い、全ての書込入�
   const h=bridge(opts),out=await h.checkAccess(a.input);
   assert.equal(out.status,'checked_read_only');
   assert.deepEqual(out.missing,['writer','replaceVersioned']);
-  for(const f of [h,h.runWhenFree,h.syncDirectory])await assert.rejects(f(a.input),/read only/);
+  for(const f of [h,h.dispatch,h.runWhenFree,h.syncDirectory])await assert.rejects(f(a.input),/read only/);
   assert.deepEqual(a.writes,[]);
  }
 });

@@ -140,6 +140,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
    options:{awaitingNumber:!!awaitingNumber,quoted:!!quoted,inEnvelope:!!inEnvelope}});
  }
  return {revision:pkg.revision,installed:pkg.installed,inspect,forMessage,review,commit,apply:request=>execute(request),
+  ...module.exports.outbox(host,input),
   async resumeOwn(expected,request){
    if(typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected)||!request?.action)throw Error('original operation required');
    return execute(request,expected);
@@ -158,4 +159,27 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
    return {status:r.status,attempt:r.attempt,version:r.tree?.version??r.version,operation:r.operation};
   },
   finish:(cursor,previous)=>inspect('check',cursor,previous)};
+};
+
+// Keep the entire verified receipt for private follow-up, and emit just
+// the key on the normal path. Explicit recipients are always required.
+module.exports.outbox=function outbox(host,input){
+ const receipts=new Map();
+ async function send(ref,to,subject,body){
+  if(typeof ref!=='string'||!/^([A-Z][A-Z0-9-]*-\d+)(?:\/[1-9]\d*)?$/.test(ref)||
+     !(typeof to==='string'||Array.isArray(to))||typeof subject!=='string'||typeof body!=='string')
+   throw Error('invalid send arguments');
+  const caseId=ref.split('/')[0];
+  const draft={caseId,to:Array.isArray(to)?[...to]:[to],subject,body,...(ref===caseId?{}:{parents:[ref]})};
+  const r=await host.dispatch({...input,draft});
+  if(r.status!=='verified')return {status:r.status,key:r.key,operation:r.operation,owner:r.owner,diagnostic:r.diagnostic,retry:false};
+  const d=r.delivery;
+  if(!d?.rechecked||d.state!=='delivered'||!d.key.startsWith(caseId+'/')||
+     d.original.split('\n').slice(2).join('\n')!==['宛先　'+draft.to.join('、'),'件名　'+subject,body].join('\n')||
+     d.stamps.length!==draft.to.length+1)
+   return {status:'reconcile',operation:r.operation,retry:false};
+  receipts.set(d.key,{...d,operation:r.operation,stats:r.stats});
+  return {status:r.status,key:d.key};
+ }
+ return {send,sent:key=>receipts.get(key)};
 };

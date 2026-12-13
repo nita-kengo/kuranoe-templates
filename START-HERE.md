@@ -177,7 +177,7 @@ files__materialize を使う環境では、[2.3.0 の取得票照合・受領手
 
 ### DEV-048　部署別索引への切替後
 
-同じ固定IDの共通索引に lanes があれば、最新 main の tools 一式を使う。ledger-lanes.mjs も必要。turn.inspect('resume') で自部署を照合し、発便前は turn.sequence(caseId)、一覧は turn.inspect('overview') を使う。版の競合・応答喪失時は元の操作IDと原文を保持し、tools/WORK-LEDGER.md 冒頭で復旧条件を照合する。
+同じ固定IDの共通索引に lanes があれば、最新 main の tools 一式を使う。ledger-lanes.mjs も必要。turn.inspect('resume') で自部署を照合し、通常の送付・返信は turn.send(案件番号または親便キー,宛先,件名,本文)、交代届などで番号を明示する場合は turn.sequence(caseId)、一覧は turn.inspect('overview') を使う。版の競合・応答喪失時は元の操作IDと原文を保持し、tools/WORK-LEDGER.md 冒頭で復旧条件を照合する。
 
 ### DEV-048　複数の変更をまとめる
 

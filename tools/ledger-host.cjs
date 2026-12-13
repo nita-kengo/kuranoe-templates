@@ -161,26 +161,38 @@ finally:
   for(let i=0;i<ids.length;i+=16)pages.push(group(ids.slice(i,i+16)));
   return (await Promise.all(pages)).flat();
  };
- const current=async required=>{
+ // Metrics belong to one invocation. Count the files in each acquisition
+ // and the calls to other phases. Timings of concurrent calls overlap.
+ const timed=async (stats,key,fn,n=1)=>{
+  if(!stats)return fn();
+  const begin=Date.now();
+  try{return await fn()}finally{
+   stats[key].count+=n;stats[key].ms+=Date.now()-begin;
+  }
+ };
+ const current=async (required,stats)=>{
   // New files can have a null version in search. Resolve each gap by a
   // fresh fixed-ID read. A missing version is never interpreted as zero.
-  const live=await metadata(required,true);
+  const live=await timed(stats,'versions',()=>metadata(required,true));
   const missing=required.filter((r,i)=>live?.[i]?.id!==r.id);
-  const fetched=await many(missing.map(r=>r.id));
+  const fetched=missing.length?await timed(stats,'fetch',()=>many(missing.map(r=>r.id)),missing.length):[];
   const rows=required.map((r,i)=>live?.[i]?.id===r.id?live[i]:fetched.find(x=>x.id===r.id));
   if(required.some((r,i)=>rows[i]?.id!==r.id||rows[i].version!==r.version||rows[i].sha256&&rows[i].sha256!==r.sha256))
    throw Error('inputs changed, read again');
   return {rows:rows.map((r,i)=>({...r,file:required[i].path.split('/').pop()})),required};
  };
- const replaceLane=(plan,remote,guards,id)=>writer({tools,read,log,mark,
-  latest:()=>current([remote,...guards]),
-  verify:()=>lane('validate',{plan,remote})},
+ const replaceLane=(plan,remote,guards,id,stats)=>writer({
+  tools:stats?{trace:tools.trace,mcp__codex_apps__library_replace_library_file:req=>
+   timed(stats,'save',()=>tools.mcp__codex_apps__library_replace_library_file(req))}:tools,
+  read:key=>timed(stats,'readback',()=>read(key)),log,mark,
+  latest:()=>current([remote,...guards],stats),
+  verify:()=>timed(stats,'verify',()=>lane('validate',{plan,remote}))},
   {phase:'lane',remote,intent:{id,action:plan.action}});
- async function runLanes(s,route,expected){
+ async function runLanes(s,route,expected,prepared,stats){
   const {base,tree,request}=s,{ids,numberId,id,names}=route;
-  const rows=await many(numberId?[...ids,numberId]:ids);
+  const rows=prepared??await many(numberId?[...ids,numberId]:ids);
   const counter=numberId?rows.pop():undefined;
-  const getPlan=(step,r,expected)=>lane('build',{...s,rows,counter:r,step,expected});
+  const getPlan=(step,r,expected)=>timed(stats,'verify',()=>lane('build',{...s,rows,counter:r,step,expected}));
   const build=await getPlan('start',counter,expected);
   if(build.status==='pending')return {status:'reconcile',operation:build.operation,key:build.key,owner:build.owner};
   const result=delivery=>({status:'verified',operation:id,attempt:expected?2:1,done:base,
@@ -189,14 +201,20 @@ finally:
   if(build.status==='confirmed')return result();
   if(build.status==='complete')return delivered(build);
   if(build.status!=='staged'||build.id!==id)throw Error('invalid stage');
+  // Persist the exact numbered request privately before the first write.
+  if(prepared)await python(`p,req=json.load(sys.stdin)
+import tempfile
+with tempfile.NamedTemporaryFile(mode="w",dir=os.path.dirname(p),delete=False) as f:
+ json.dump(req,f,ensure_ascii=False)
+os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   await log({status:'staged',operation:id,phase:'lane',action:request.action});
   const guards=[base,tree];
   try{
    if(numberId){
-    const lock=build.claim?await replaceLane(build.claim,counter,guards,id):counter;
+    const lock=build.claim?await replaceLane(build.claim,counter,guards,id,stats):counter;
     guards.push(lock);
    }
-   if(build.plans[0])rows[0]=await replaceLane(build.plans[0],rows[0],guards,id);
+   if(build.plans[0])rows[0]=await replaceLane(build.plans[0],rows[0],guards,id,stats);
    if(!numberId)return result();
    // Nothing can reach an inbox before a verified readback of the outbox.
    // Drain every in-flight request, even if another recipient fails.
@@ -205,21 +223,49 @@ finally:
    for(let offset=1;offset<rows.length;offset+=5){
     const done=await Promise.allSettled(rows.slice(offset,offset+5).map(async (r,j)=>{
      const i=offset+j,p=build.plans[i];
-     if(p)rows[i]=await replaceLane(p,r,required,id);
+     if(p)rows[i]=await replaceLane(p,r,required,id,stats);
     }));
     if(done.some(x=>x.status==='rejected'))interrupted=true;
    }
    if(interrupted)return {status:'reconcile',operation:id,retry:false};
-   const latest=await read(numberId);
+   // The reservation was already read back. Reuse those verified bytes
+   // only with a fresh immutable version match. The writer checks again
+   // immediately before CAS, including all the recipient versions.
+   const lock=guards.at(-1);
+   const fresh=prepared?await timed(stats,'versions',()=>metadata([lock])):null;
+   const latest=fresh?.[0]?.version===lock.version?lock:await timed(stats,'fetch',()=>read(numberId));
    const checked=await getPlan('finish',latest,id);
    if(checked.status!=='finish'||checked.id!==id)throw Error('incomplete send');
-   await replaceLane(checked.advance,latest,[base,tree,...rows],id);
+   await replaceLane(checked.advance,latest,[base,tree,...rows],id,stats);
    return delivered(checked);
   }catch(e){
    await log({status:'reconcile',operation:id,phase:'lane',unconfirmed:!!e.unconfirmed});
    return {status:'reconcile',operation:id,retry:false};
   }
  }
+ // Normal lane sends combine sequence lookup and preflight. Nothing from
+ // an envelope can substitute a file, a reservation or a recovery ticket.
+ save.dispatch=async input=>{
+  const {who,url,ownerId,pins,draft,pending,confirmedUrl}=JSON.parse(JSON.stringify(input));
+  if(!who||!url||!ownerId||!pins?.idx||!pins.org||!draft||pending&&confirmedUrl)throw Error('invalid send');
+  const started=Date.now();
+  const stats=Object.fromEntries(['fetch','versions','verify','save','readback','wait'].map(k=>[k,{ms:0,count:0}]));
+  await timed(stats,'verify',()=>shell(node+quote(codeDir+'/ledger-runtime.mjs')));
+  const [base,tree]=await timed(stats,'fetch',()=>group([pins.idx,pins.org]),2);
+  const s={who,url,ownerId,pins,base,tree,pending,confirmedUrl};
+  const target=await timed(stats,'verify',()=>lane('targets',{...s,draft}));
+  const ids=[...target.ids,target.numberId];
+  const files=await timed(stats,'fetch',()=>many(ids),ids.length);
+  const plan=await timed(stats,'verify',()=>lane('assign',{...s,draft,rows:files.slice(0,-1),counter:files.at(-1)}));
+  if(plan.status)return {...plan,retry:false};
+  const request={action:'send',data:{...draft,number:plan.number}};
+  const result=await runLanes({...s,request},plan.route,undefined,files,stats);
+  stats.elapsedMs=Date.now()-started;
+  // A reporting error must not change a committed result.
+  try{await log({phase:'dispatch',operation:result.operation,status:result.status,stats})}
+  catch{stats.logFailed=true}
+  return {...result,stats};
+ };
  const collectLanes=async s=>{
   const route=await lane('routes',s);
   if(!route)return null;

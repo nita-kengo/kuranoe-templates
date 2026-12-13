@@ -223,6 +223,37 @@ export function routes(s){
  if(!ix.lanes)return null;
  return route(registry(s),s);
 }
+// Select only the registered files. No provisional number or operation ID.
+export function targets(s){
+ const ix=registry(s),{who,draft}=s;
+ assert(ix.lanes&&draft&&job(draft.caseId)&&Array.isArray(draft.to)&&draft.to.length);
+ assert(Object.keys(draft).every(k=>['caseId','to','subject','body','parents'].includes(k)));
+ const names=[who,...draft.to];
+ assert(!names.includes('ThreadDeck')&&names.length===new Set(names).size);
+ const ids=names.map(n=>find(ix,n).library_file_id);
+ return {ids,numberId:ix.lanes.counters[slot(ix.lanes,draft.caseId)].id};
+}
+export function assign(s){
+ const {draft,rows,who}=s,ix=registry(s),target=targets(s);
+ assert.deepEqual(rows.map(r=>r.id),target.ids);
+ const seq=sequence({...s,caseId:draft.caseId});
+ if(seq.status)return seq;
+ hydrate(ix,find(ix,who),rows[0]);
+ const existing=readDb(rows[0].path,db=>{
+  for(const key of draft.parents??[]){
+   assert(key.startsWith(draft.caseId+'/')&&db.prepare('SELECT 1 FROM mail WHERE key=? AND job=?').get(key,draft.caseId),'unknown parent');
+  }
+  const prior=db.prepare('SELECT DISTINCT key,original FROM sent WHERE job=? AND sender=? AND subject=?')
+   .all(draft.caseId,who,'件名　'+draft.subject);
+  return prior.find(r=>r.original.split('\n').slice(4).join('\n')===draft.body&&
+   JSON.stringify(r.original.split('\n')[2].slice(3).split('、').sort())===JSON.stringify([...draft.to].sort()));
+ });
+ // A lost final response must never be treated as permission to renumber.
+ if(existing)return {status:'already_sent',key:existing.key};
+ const request={action:'send',data:{...draft,number:seq.number}};
+ const next=route(ix,{...s,request});
+ return {number:seq.number,route:next};
+}
 function proof(r,n,who,k,original,to){
  const msg=bind(n,r.path).read(k);
  if(!msg)return false;
@@ -329,7 +360,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const ix=registry(s);assert(s.who==='開発統括');
   return {ids:ix.departments.map(d=>d.library_file_id),counters:ix.lanes?.counters.map(r=>r.id)??[]};
  };
- const s=parse(0),fn={routes,collect,build,migrate,validate,inventory,sequence}[process.argv[2]];
+ const s=parse(0),fn={routes,targets,assign,collect,build,migrate,validate,inventory,sequence}[process.argv[2]];
  const result=fn(s);
  const body=json(result);
  if(body.length<2800)console.log(body);
