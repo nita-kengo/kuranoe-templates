@@ -175,6 +175,10 @@ files__materialize を使う環境では、[2.3.0 の取得票照合・受領手
 
 通常の受領・進捗処理は [原文と判断だけを扱う短い表示](tools/WORK-LEDGER.md#dev-048原文と判断だけを扱う短い表示) を使う。確認結果を非公開の実行側で保持し、turn.review(checked).view で原文と残件を確認する。表示にない便の処理や一覧からの更新は不可。短い表示を利用できない場合は従来の照合済み原文を使う。
 
+### DEV-048　部署別索引への切替後
+
+同じ固定IDの共通索引に lanes があれば、最新 main の tools 一式を使う。ledger-lanes.mjs も必要。turn.inspect('resume') で自部署を照合し、発便前は turn.sequence(caseId)、一覧は turn.inspect('overview') を使う。版の競合・応答喪失時は元の操作IDと原文を保持し、tools/WORK-LEDGER.md 冒頭で復旧条件を照合する。
+
 ### DEV-048　複数の変更をまとめる
 
 全件の原文を確認し、同じ送信元と案件の便は review.groups で照合する。commitGrouped は便別要約を登録順に戻し、確定した案件ごとの判断を一度で保存する。取締役会は[複数部署・連続交代の手順](tools/WORK-LEDGER.md)で、独立して確認できた変更を一つの版にまとめる。途中の交代記録は残す。部署別索引は検証用の複製に限る。

@@ -55,9 +55,10 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
  async function execute(request,expected){
   request=JSON.parse(JSON.stringify(request));
   const r=expected===undefined?await host.runWhenFree({...input,request}):await host.resumeOwn({...input,expected,request});
-  if(r.status!=='verified')return {status:r.status,attempt:r.attempt,diagnostic:r.diagnostic};
+  if(r.status!=='verified')return {status:r.status,attempt:r.attempt,diagnostic:r.diagnostic,operation:r.operation,owner:r.owner,key:r.key};
   let delivery;
-  if(request.action==='send'){
+  if(request.action==='send'&&r.lane)delivery=r.delivery;
+  else if(request.action==='send'){
    try{
     const file=await shell('node --disable-warning=ExperimentalWarning --experimental-sqlite '+quote(pkg.codeDir+'/save-check.mjs')+
      " --delivery <<'JSON'\n"+JSON.stringify({...input,request,result:r})+"\nJSON");
@@ -149,6 +150,8 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
    if(!g)return {status:'manual_required',revision};
    return {revision,source:g.source,hash:g.digest,policy:g.policy,sections:[g.common,...(purpose==='common'?[]:[g[purpose]])]};
   },
+  snapshot:()=>host.laneSnapshot(input),
+  sequence:caseId=>host.sequence({...input,caseId}),
   async syncDirectory({publish=false,handover}={}){
    if(typeof publish!=='boolean'||Array.isArray(handover)||handover&&!publish)throw Error('verified handover object required');
    const r=await host.syncDirectory({...input,publish,handover});

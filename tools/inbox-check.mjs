@@ -92,6 +92,12 @@ export async function check(dir,owner,url,receipts,{latest,next=false,originals}
  need(sameDirectory(index,tree)&&stamp.org.version>=Number(index.org_version)&&
    (stamp.org.version!==Number(index.org_version)||stamp.org.sha256===index.org_sha256),'directory');
  for(const k of ['url','name','file','library_file_id'])need(ds.filter(x=>x[k]===d[k]).length===1,'ambiguous '+k);
+ if(index.lanes){
+  const {hydrate}=await import('./ledger-lanes.mjs');
+  const path=originals?.[owner].path??join(dir,d.file);
+  Object.assign(d,hydrate(index,d,{...pinned[owner],path,sha256:pinned[owner].sha256??sha(readFileSync(path))}).row);
+  for(const x of ds)if(x.anchor&&x!==d)x.version=x.anchor.version;
+ }
  const changes=index.operation?.changes;
  if(index.operation)need(Array.isArray(changes)&&changes.length&&changes.every(c=>c?.name!==owner&&
    ds.some(x=>x.name===c?.name&&x.library_file_id===c.id&&x.file===c.file)),'update pending');

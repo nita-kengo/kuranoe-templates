@@ -14,7 +14,7 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,con
  const restrict=host=>{
   if(!missing.length)return host;
   const blocked=async()=>{throw Error('read only: missing '+missing.join(','))};
-  return Object.assign(blocked,{runWhenFree:blocked,resumeOwn:blocked,syncDirectory:blocked,completeReservation:blocked,reportIncident:blocked,observeReservation:input=>host.observeReservation(input),inspectTurn:input=>host.inspectTurn(input),
+  return Object.assign(blocked,{sequence:input=>host.sequence(input),laneAdmin:blocked,laneSnapshot:input=>host.laneSnapshot(input),runWhenFree:blocked,resumeOwn:blocked,syncDirectory:blocked,completeReservation:blocked,reportIncident:blocked,observeReservation:input=>host.observeReservation(input),inspectTurn:input=>host.inspectTurn(input),
    checkAccess:async input=>{
     const result=await host.checkAccess(input);
     return {...result,status:'checked_read_only',missing:[...missing]};
@@ -113,7 +113,7 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,con
      }
     },
     write(phase,state){
-     d.write_phase=({publishDirectory:'tree',confirmDirectory:'finish',confirmReservation:'finish',cancel:'finish'})[phase]||
+     d.write_phase=({lane:'ledger',publishDirectory:'tree',confirmDirectory:'finish',confirmReservation:'finish',cancel:'finish'})[phase]||
       (['tree','reserve','ledger','finish'].includes(phase)?phase:'unknown');
      d.write=state;
      if(state==='requested_unknown')this.next(d.write_phase==='tree'?'unknown':d.write_phase,'write_unknown');
@@ -142,7 +142,7 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,con
     throw error;
    }
   };
-  return Object.assign(run('save'),{checkAccess:run('checkAccess'),inspectTurn:run('inspectTurn'),runWhenFree:run('runWhenFree'),resumeOwn:run('resumeOwn'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
+  return Object.assign(run('save'),{sequence:run('sequence'),laneAdmin:run('laneAdmin'),laneSnapshot:run('laneSnapshot'),checkAccess:run('checkAccess'),inspectTurn:run('inspectTurn'),runWhenFree:run('runWhenFree'),resumeOwn:run('resumeOwn'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
  }
  // Select private storage before fetching any originals. Only the disposable
  // probe carries a test attribute. Never write identity attributes here.
@@ -257,7 +257,7 @@ else: sys.exit(1)`)+" "+quote(auditPath)+" "+quote(codeDir));
    metadata(t,id);
    // Resolve the mode for every transfer, including post-write readback.
    // Only the official helper handles the opaque transfer descriptor.
-   need(/^Kuranoe-(?:Organization-Tree\.md|Work-(?:Index\.json|[a-f0-9]{16}\.sqlite))$/.test(t.file_name),'unexpected filename');
+   need(/^Kuranoe-(?:Organization-Tree\.md|Work-(?:Index\.json|Seq-[a-f0-9]{12}-(?:[0-9]|1[0-5])\.json|[a-f0-9]{16}\.sqlite))$/.test(t.file_name),'unexpected filename');
    const p=base+'/'+t.file_name,local=t.workspace_path!=null;
    need(local?t.workspace_path===p:typeof t.download_url==='string'&&t.download_url.length>0,'unexpected download path');
    trace?.start(id,local?'direct':'materialize');

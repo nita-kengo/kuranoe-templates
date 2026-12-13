@@ -17,7 +17,7 @@ const groups=[
  {roles:['backup'],files:['ledger-backup.py'],tests:['save-check','ledger-runtime']},
  {roles:['directory','publisher','risk','service','lab','signal','poll'],files:['ledger-alert.py','ledger-alert-host.cjs'],tests:['ledger-alert','save-check','inbox-check']},
  {roles:['signal','poll','directory','publisher','risk','service','lab'],files:['inbox-check.mjs','overview-check.mjs','ledger-files.cjs','ledger-files-session.mjs'],tests:['inbox-check','handover','ledger-overview','thread-inbox-overview','save-check']},
- {roles:gate.required.map(r=>r.role),files:['ledger-runtime.mjs','work-ledger.mjs','direct-ledger.mjs','ledger-parallel.mjs','ledger-delta.mjs','thread-inbox.mjs','workspace.mjs','ledger-release.cjs','compat-check.mjs'],all:true}
+ {roles:gate.required.map(r=>r.role),files:['ledger-runtime.mjs','work-ledger.mjs','direct-ledger.mjs','ledger-lanes.mjs','ledger-parallel.mjs','ledger-delta.mjs','thread-inbox.mjs','workspace.mjs','ledger-release.cjs','compat-check.mjs'],all:true}
 ];
 export function plan(paths){
  const tests=new Set(['compat-check.test.mjs','ledger-runtime.test.mjs']),roles=new Set();

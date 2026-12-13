@@ -155,6 +155,10 @@ export function registrationPlan(ix,old,c){
  lines.splice(at+1,0,lines[at].match(/^ */)[0]+'  - ['+name+']('+url+')');
  const tree=lines.join('\n');
  const row={name,url,file,library_file_id:id,version,sha256,incoming:0,received:0,pending:0,pendingKeys:[],cases:0,sent:0,unchecked:0,progress:[]};
+ if(ix.lanes){
+  assert(!ix.lanes.counters.some(c=>c.id===id));
+  row.anchor={version,sha256};delete row.version;delete row.sha256;
+ }
  const departments=[...ds,row],target=Number(ix.org_version)+1;
  assert(Number.isSafeInteger(target)&&target>0);
  const index={...ix,departments,org_version:String(target),org_sha256:hash(tree),org_directory_sha256:directoryDigest(tree,departments)};

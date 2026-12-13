@@ -16,7 +16,7 @@ const same=(a,b)=>a?.key===b.key&&a?.progress===b.progress&&a?.phase===b.phase;
 function confirmed(e,v){
  if(v.phase!=='clear')return false;
  if(e.action==='syncDirectory')return e.treeHash===v.treeHash&&e.treeTarget===v.treeTarget;
- return !!e.operation&&e.operation===v.lastOperation;
+ return !!e.operation&&(e.operation===v.lastOperation||v.completed?.includes(e.operation));
 }
 async function tick({save,input,load,commit,signal,report,now=Date.now}){
  let {state,version}=await load();

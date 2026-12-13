@@ -52,7 +52,7 @@ function refreshOne(r,latest){
 }
 function boardReview(s,cx,prior,history){
  assert.equal(s.who,'取締役会');
- const ix=get(s.base.path),tree=readFileSync(s.tree.path,'utf8');
+ const ix=get(s.projection??s.base.path),tree=readFileSync(s.tree.path,'utf8');
  assert(!ix.operation&&Number(ix.org_version)===s.tree.version&&ix.org_sha256===s.tree.sha256,'sync or reconcile first');
  verifyRoster(ix,tree);
  const unresolved=[],rows=Object.create(null),sources=new Map();
@@ -91,6 +91,7 @@ export async function view(s){
   if(recovery)return recovery.required?recovery:{status:'reconcile',recovery,owner:s.who,versions:stamp.map(r=>r.version)};
  }
  await checkOriginals(s);
+ if(['overview','board'].includes(s.purpose)&&get(base.path).lanes&&!s.projection)return {lanes:true};
  // Read only verified local bytes; use the same file for all rows in this view.
  const cx=new DatabaseSync(ledger.path,{readOnly:true});
  try{
@@ -129,7 +130,8 @@ export async function view(s){
    result.closed=Object.keys(prior?.jobs??{}).filter(k=>!Object.hasOwn(history.jobs,k));
   }
   if(s.purpose==='overview'){
-   const current=overview(get(base.path),readFileSync(tree.path,'utf8'),{stamp:{idx:base,org:tree}});
+   if(s.incomplete?.length)result.incomplete=s.incomplete;
+   const current=overview(get(s.projection??base.path),readFileSync(tree.path,'utf8'),{stamp:{idx:base,org:tree}});
    result.overview=formatOverview(current,{owner:s.who,pending:letters.length,letters});
    result.letters=[];
   }
@@ -169,7 +171,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     [s.base,s.tree,s.ledger]=rows;
    }
    const value=await view(s);
-   if(value.required)return value;
+   if(value.required||value.lanes)return value;
    const data=JSON.stringify(value);
    if(s.inline&&Buffer.byteLength(data)<1400)return {inline:value};
    const out=join(mkdtempSync(join(directory(s),'result-')),'response.json');

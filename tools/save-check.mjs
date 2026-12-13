@@ -5,6 +5,7 @@ import {basename,join,resolve,dirname} from 'node:path';
 import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,mkdirSync,rmSync,existsSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
+import {hydrate,observe} from './ledger-lanes.mjs';
 import {hash,filename,inspect,bind} from './work-ledger.mjs';
 import {reconcile,summary,stage,directoryReservation} from './direct-ledger.mjs';
 import {sameDirectory,render,split} from './workspace.mjs';
@@ -232,6 +233,21 @@ export function directoryStep(s,write=false){
  const h=op?op.handover:s.handover??null;
  if(!op&&h)need(publish&&before,'synchronize baseline first');
  if(!op&&before&&!publish)return {status:'current',version:v};
+ // Fold newly observed workspace hashes only into an authorized directory
+ // publication. Keep them in the reservation so a restart reproduces it.
+ const fold=ix.lanes&&!op&&!h&&publish&&before;
+ if(fold){
+  const required=ix.departments.map(d=>d.library_file_id);
+  if(!s.proofs)return {status:'evidence',required};
+  need(s.proofs.length===required.length,'missing workspace evidence');
+  const seen=new Set((ix.urlIdPairs??[]).map(x=>x.event));
+  for(const [i,d] of ix.departments.entries()){
+   const {pairs}=hydrate(ix,d,s.proofs[i]);
+   for(const item of pairs)if(!seen.has(item.event)){
+    (ix.urlIdPairs??=[]).push(item);seen.add(item.event);
+   }
+  }
+ }
  const target=op?op.target:before?v+1:tree.version;
  let next,expected,proposal;
  if(h){
@@ -250,14 +266,15 @@ export function directoryStep(s,write=false){
  if(op)assert.deepEqual(op,reservation,'foreign or modified reservation');
  if(op&&before&&who!==board)return {status:'awaiting-board'};
  const offices=h?.kind==='batch'?proposal.groups.map(g=>g.name):[h?.change.name];
- const actors=h?[...new Set([board,lead,...offices])]:[...new Set([who,reservation.owner])];
+ const actors=fold?ix.departments.map(d=>d.name):h?[...new Set([board,lead,...offices])]:[...new Set([who,reservation.owner])];
  const proofRow=name=>row(name)??proposal.index.departments.find(d=>d.name===name);
  const required=actors.map(name=>proofRow(name).library_file_id);
  if(!s.proofs)return {status:'evidence',required};
  need(s.proofs.length===actors.length,'missing proof');
  const confirmed=new Map();
  for(const [i,name] of actors.entries()){
-  const d=proofRow(name),r=s.proofs[i];
+  let d=proofRow(name);const r=s.proofs[i];
+  if(ix.lanes&&d.anchor)d=hydrate(ix,d,r).row;
   live(r,d.library_file_id,d.version,d.file,d.sha256);
   db(r.path,name,d.sha256);
   confirmed.set(name,r);
@@ -288,7 +305,7 @@ export function queueState({who,url,ownerId,pins,base}){
  const ix=json(base.path),d=ix.departments.find(x=>x.name===who);
  need(ix.mode==='direct'&&ix.cutover?.at&&d?.url===url&&d.library_file_id===ownerId,'owner binding');
  const op=ix.operation;
- if(!op)return {status:'free'};
+ if(!op)return {status:ix.lanes?'lanes':'free'};
  if(op.action==='syncDirectory')return {status:'busy'};
  operation(ix,op,op.owner,op.url,{action:op.action,id:op.id});
  need(ix.departments.some(d=>d.name===op.owner&&d.url===op.url),'unknown reservation');
@@ -381,6 +398,7 @@ export function preflight(s){
   need(ix.departments.some(d=>d.name===op.owner&&d.url===op.url),'unknown reservation');
   return {status:op.owner===who?'reconcile':'busy'};
  }
+ if(ix.lanes)return {status:'lanes'};
  const {action,data}=request;
  need(['send','receive','receiveMany','record'].includes(action),'unsupported operation');
  if(action==='send')need(data.number===(ix.nextNumbers[data.caseId]??1),'recheck number and outbox');
@@ -435,6 +453,15 @@ export function watchStep(s,write=false){
   need(ix.departments.some(d=>d.name===op.owner&&d.url===op.url)&&!op.changes.some(c=>c.name==='ThreadDeck'),'unconfirmed owner or frozen target');
   operation(ix,op,op.owner,op.url,{action:op.action,id:op.id});
  }
+ if(ix.lanes){
+  need(!op&&!write,'lane read only');
+  if(!s.proofs)return {status:'evidence',required:[...ix.departments.map(r=>r.library_file_id),...ix.lanes.counters.map(r=>r.id)]};
+  const {pending,completed}=observe(ix,s.proofs);
+  const oldest=pending[0];
+  return {status:'observation',key:oldest?.id??null,progress:hash(JSON.stringify(oldest??[])),
+   phase:oldest?'reserved':'clear',owner:oldest?.who??who,operation:oldest?.id,action:oldest?'send':undefined,
+   completed,treeTarget:tree.version,treeHash:tree.sha256};
+ }
  const changes=op?.changes??ix.departments.map(d=>({id:d.library_file_id,file:d.file,before:d.sha256,version:d.version,name:d.name}));
  if(!s.proofs)return {status:'evidence',required:changes.map(c=>c.id)};
  need(s.proofs.length===changes.length,'missing proofs');
@@ -485,6 +512,7 @@ export function watchReport(s){
  registry(ix,who,url,pins,readFileSync(tree.path,'utf8'));
  const d=ix.departments.find(d=>d.name===who);
  need(who==='開発統括'&&d.library_file_id===ownerId,'report owner');
+ if(ix.lanes)Object.assign(d,hydrate(ix,d,ledger).row);
  live(ledger,ownerId,d.version,d.file,d.sha256);db(ledger.path,who,d.sha256);
  need(Number.isSafeInteger(event.detectedAt)&&['verified','access_restored'].includes(event.closed),'invalid resolution');
  const token=hash(JSON.stringify([event.key,event.detectedAt])).slice(0,24);
@@ -501,7 +529,7 @@ export function watchReport(s){
    return {status:'verified'};
   }
  }finally{cx.close()}
- return {status:'ready',request:{action:'send',data:{caseId:'DEV-048',number:ix.nextNumbers['DEV-048']??1,to,subject,body}}};
+ return {status:'ready',request:{action:'send',data:{caseId:'DEV-048',number:ix.lanes?s.number:ix.nextNumbers['DEV-048']??1,to,subject,body}}};
 }
 
 // Only the authenticated host's verified readbacks are passed here, never

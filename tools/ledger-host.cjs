@@ -2,8 +2,8 @@
 // codeDir must contain the verified save-check.mjs and its dependencies.
 // The connector, read helper and private log are trusted host configuration.
 module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
- const shell=async cmd=>{
-  const r=await tools.exec_command({cmd,max_output_tokens:2048});
+ const shell=async (cmd,max_output_tokens=2048)=>{
+  const r=await tools.exec_command({cmd,max_output_tokens});
   if(r.exit_code!==0)throw Error((r.output||'local check unavailable').slice(0,160));
   return r.output;
  };
@@ -28,6 +28,7 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
  };
  const read=async id=>confirmed(id,await readFile(id));
  const group=async ids=>{
+  if(ids.length>20)return many(ids);
   if(!ids.length)return [];
   if(!readFile.many){
    const rows=[];
@@ -140,6 +141,120 @@ finally:
  // metadata query, local byte checks or monthly history at the next boundary.
  const privateDir=auditPath.slice(0,auditPath.lastIndexOf('/'));
  const invoke=(mode,s)=>shell(node+quote(codeDir+'/turn-view.mjs')+' '+mode+" <<'VIEW'\n"+JSON.stringify(s)+"\nVIEW").then(JSON.parse);
+ // The planner and all paths are private to this connection. A request never
+ // supplies a file name, a prepared write plan or a storage callback.
+ const lane=async (mode,s)=>{
+  const raw=await shell(node+quote(codeDir+'/ledger-lanes.mjs')+' '+mode+" <<'LANE'\n"+JSON.stringify(s)+"\nLANE",6000);
+  const value=JSON.parse(raw);
+  if(!value?.file)return value;
+  const r=await shell('cat -- '+quote(value.file),60000);
+  return JSON.parse(r);
+ };
+ const many=async ids=>{
+  const pages=[];
+  for(let i=0;i<ids.length;i+=16)pages.push(group(ids.slice(i,i+16)));
+  return (await Promise.all(pages)).flat();
+ };
+ const current=async required=>{
+  const rows=await metadata(required)??await many(required.map(r=>r.id));
+  if(required.some((r,i)=>rows[i]?.id!==r.id||rows[i].version!==r.version||rows[i].sha256&&rows[i].sha256!==r.sha256))
+   throw Error('inputs changed, read again');
+  return {rows:rows.map((r,i)=>({...r,file:required[i].path.split('/').pop()})),required};
+ };
+ const replaceLane=(plan,remote,guards,id)=>writer({tools,read,log,mark,
+  latest:()=>current([remote,...guards]),
+  verify:()=>lane('validate',{plan,remote})},
+  {phase:'lane',remote,intent:{id,action:plan.action}});
+ async function runLanes(s,route,expected){
+  const {base,tree,request}=s,{ids,numberId,id,names}=route;
+  const rows=await many(numberId?[...ids,numberId]:ids);
+  const counter=numberId?rows.pop():undefined;
+  const getPlan=(step,r,expected)=>lane('build',{...s,rows,counter:r,step,expected});
+  const build=await getPlan('start',counter,expected);
+  if(build.status==='pending')return {status:'reconcile',operation:build.operation,key:build.key,owner:build.owner};
+  const result=delivery=>({status:'verified',operation:id,attempt:expected?2:1,done:base,
+   versions:Object.fromEntries(names.map((n,i)=>[n,rows[i]])),lane:true,...(delivery?{delivery}:{} )});
+  const delivered=({key,digest,original})=>result({key,digest,original,state:'delivered',rechecked:true,stamps:names.map((n,i)=>[n,rows[i].version])});
+  if(build.status==='confirmed')return result();
+  if(build.status==='complete')return delivered(build);
+  if(build.status!=='staged'||build.id!==id)throw Error('invalid stage');
+  await log({status:'staged',operation:id,phase:'lane',action:request.action});
+  const guards=[base,tree];
+  try{
+   if(numberId){
+    const lock=build.claim?await replaceLane(build.claim,counter,guards,id):counter;
+    guards.push(lock);
+   }
+   if(build.plans[0])rows[0]=await replaceLane(build.plans[0],rows[0],guards,id);
+   if(!numberId)return result();
+   // Nothing can reach an inbox before a verified readback of the outbox.
+   // Drain every in-flight request, even if another recipient fails.
+   const required=[...guards,rows[0]];
+   let interrupted=false;
+   for(let offset=1;offset<rows.length;offset+=5){
+    const done=await Promise.allSettled(rows.slice(offset,offset+5).map(async (r,j)=>{
+     const i=offset+j,p=build.plans[i];
+     if(p)rows[i]=await replaceLane(p,r,required,id);
+    }));
+    if(done.some(x=>x.status==='rejected'))interrupted=true;
+   }
+   if(interrupted)return {status:'reconcile',operation:id,retry:false};
+   const latest=await read(numberId);
+   const checked=await getPlan('finish',latest,id);
+   if(checked.status!=='finish'||checked.id!==id)throw Error('incomplete send');
+   await replaceLane(checked.advance,latest,[base,tree,...rows],id);
+   return delivered(checked);
+  }catch(e){
+   await log({status:'reconcile',operation:id,phase:'lane',unconfirmed:!!e.unconfirmed});
+   return {status:'reconcile',operation:id,retry:false};
+  }
+ }
+ const collectLanes=async s=>{
+  const route=await lane('routes',s);
+  if(!route)return null;
+  const ids=[...route.ids,...route.counters];
+  const file=privateDir+'/lane-cache-'+s.base.sha256+'.json';
+  let prior=[];
+  try{
+   const cached=JSON.parse(await shell('cat -- '+quote(file),30000));
+   if(cached.length===ids.length&&cached.every((r,i)=>r.id===ids[i]&&r.backing)){
+    const live=await metadata(cached);
+    if(live)prior=cached.map((r,i)=>live[i].version===r.version?r:null);
+   }
+  }catch{}
+  const missing=ids.filter((id,i)=>!prior[i]),readbacks=await many(missing);
+  const all=ids.map((id,i)=>prior[i]??readbacks.find(r=>r.id===id));
+  const parts={rows:all.slice(0,route.ids.length),counters:all.slice(route.ids.length)};
+  const joined=await lane('collect',{...s,...parts});
+  await current([s.base,s.tree,...all]);
+  await python("import tempfile\np,rs=json.load(sys.stdin)\nwith tempfile.NamedTemporaryFile(mode='w',dir=os.path.dirname(p),delete=False) as f:json.dump(rs,f)\nos.replace(f.name,p)",[file,all]);
+  return {...joined,...parts,fetched:missing.length};
+ };
+ save.sequence=async input=>{
+  const {pins,who,url,ownerId,caseId}=input;
+  const [base,tree]=await group([pins.idx,pins.org]);
+  const s={base,tree,pins,who,url,ownerId,caseId};
+  const v=await lane('sequence',s);
+  return v.id?lane('sequence',{...s,counter:await read(v.id)}):v;
+ };
+ save.laneSnapshot=async input=>{
+  const {pins,who,url,ownerId}=input;
+  const [base,tree]=await group([pins.idx,pins.org]);
+  const result=await collectLanes({base,tree,pins,who,url,ownerId});
+  return result?{...result,base,tree}:{base,tree,path:base.path};
+ };
+ save.laneAdmin=async input=>{
+  const {pins,who,url,ownerId,mode,expected,ids=[],count=8}=input;
+  if(who!=='開発統括'||!['seed','activate','rollback','export'].includes(mode))throw Error('invalid migration');
+  const [base,tree]=await group([pins.idx,pins.org]);
+  if(base.version!==expected)throw Error('stale index');
+  const s={base,tree,pins,who,url,ownerId,mode,expected,count};
+  const route=await lane('inventory',s);
+  const rows=await many(route.ids),counters=await many(mode==='activate'?ids:route.counters);
+  const plan=await lane('migrate',{...s,rows,counters});
+  if(['export','seed'].includes(mode)){await current([base,tree,...rows,...counters]);return plan}
+  return replaceLane(plan,base,[tree,...rows,...counters],base.sha256);
+ };
  const remember=async({who,url,ownerId,pins,tree},base,ledger)=>{
   if(!tools.compactTurn||!base.backing||!tree.backing||!ledger.backing)return;
   // A failed refresh cannot downgrade a completed write or trigger a retry.
@@ -162,7 +277,7 @@ finally:
   };
   const ids=[pins.idx,pins.org,ownerId],prior=route?route.prior:await invoke('cache',cfg);
   let cached=[];
-  if(prior&&tools.mcp__codex_apps__library_search){
+  if(prior&&!['overview','board'].includes(cfg.purpose)&&tools.mcp__codex_apps__library_search){
    try{
     const names=prior.map(r=>r.path.split('/').pop());
     const res=await tools.mcp__codex_apps__library_search({search_query:names.map(n=>({q:'"'+n+'"',search_title_only:true})),result_format:'metadata_only',top_k:20});
@@ -185,6 +300,10 @@ finally:
    const s={...cfg,base,tree,ledger};
    const res=await invoke('view',s);
    if(typeof res==='string'||res?.inline)return res;
+   if(res.lanes){
+    const joined=await collectLanes({who,url,ownerId,pins,base,tree});
+    return invoke('view',{...s,projection:joined.path,incomplete:joined.pending});
+   }
    if(purpose!=='resume'||!Array.isArray(res.required))throw Error('invalid proof request');
    const proofs=[ledger,...await group(res.required)];
    const current=await read(pins.idx);
@@ -227,6 +346,10 @@ finally:
    // free the normal full directory, ownership and CAS gates still apply.
    if(tools.compactTurn){
     const queue=JSON.parse(await shell(node+quote(codeDir+'/save-check.mjs')+" --queue <<'Q'\n"+JSON.stringify({who,url,ownerId,pins,base})+"\nQ"));
+    if(queue.status==='lanes'){
+     const tree=await read(pins.org),s={who,url,ownerId,pins,base,tree,request,pending,confirmedUrl};
+     return runLanes(s,await lane('routes',s));
+    }
     if(queue.status==='busy'){busy=base;await log({status:'busy',attempt});continue}
     if(queue.status==='reconcile')return {status:'reconcile',attempt};
    }
@@ -236,6 +359,7 @@ finally:
    const [tree,owner]=own?await group([pins.org,ownerId]):[await read(pins.org)];
    const s={who,url,ownerId,pins,request,pending,confirmedUrl,base,tree};
    const result=await check(s);
+   if(result.status==='lanes')return runLanes(s,await lane('routes',s));
    if(result.status==='busy'){await log({status:'busy',attempt});continue}
    if(result.status==='reconcile')return {status:'reconcile',attempt};
    if(result.status!=='ready')throw Error('preflight');
@@ -273,6 +397,8 @@ finally:
   if(!/^[0-9a-f]{64}$/.test(expected))throw Error('reservation required');
   const [base,tree]=await group([pins.idx,pins.org]);
   const s={who,url,ownerId,pins,expected,request,base,tree,auditPath};
+  const split=await check({...s,request:{action:'record',data:{}},detectLanes:true});
+  if(split.status==='lanes')return runLanes({...s,pending:input.pending,confirmedUrl:input.confirmedUrl},await lane('routes',s),expected);
   const inspect=()=>shell(node+quote(codeDir+'/save-check.mjs')+" --recover <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
   const {required}=await inspect();
   s.proofs=await group([ownerId,...required]);
@@ -295,9 +421,7 @@ finally:
   const assess=async()=>JSON.parse(await shell(node+quote(codeDir+'/save-check.mjs')+" --watch <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN"));
   let view=await assess();
   if(view.status==='evidence'){
-   s.proofs=[];
-   for(let i=0;i<view.required.length;i+=4)
-    s.proofs.push(...await Promise.all(view.required.slice(i,i+4).map(read)));
+   s.proofs=await many(view.required);
    view=await assess();
   }
   const latest=await read(pins.idx);
@@ -320,6 +444,9 @@ finally:
   const {who,url,ownerId,pins,event}=input;
   const [base,tree,ledger]=await group([pins.idx,pins.org,ownerId]);
   const s={who,url,ownerId,pins,event,base,tree,ledger};
+  const number=await save.sequence({...s,caseId:'DEV-048'});
+  if(!number.number)return {status:'reconcile'};
+  s.number=number.number;
   const out=JSON.parse(await shell(node+quote(codeDir+'/save-check.mjs')+" --watch-report <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN"));
   if(out.status!=='ready')return out;
   return save.runWhenFree({who,url,ownerId,pins,pending:input.pending,request:out.request});
@@ -352,6 +479,7 @@ finally:
     for(const r of await group(missing))evidence.set(r.id,r);
     s.proofs=result.required.map(id=>evidence.get(id));
     result=await assess(s);
+    if(result.status==='current')return {...result,attempt};
     if(result.status!=='ready'||operation&&operation!==result.id)throw Error('directory changed');
     const phase=result.phase,intent={action:'syncDirectory',id:result.id};
     const remote=phase==='publishDirectory'?tree:base;

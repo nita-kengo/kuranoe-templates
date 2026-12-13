@@ -81,7 +81,7 @@ def main():
     need(0 < len(rows) <= 20 and len(set(i for i, t in rows)) == len(rows))
     need(len(set(t['file_name'] for i, t in rows)) == len(rows))
     for _, t in rows:
-        need(re.fullmatch(r'Kuranoe-(?:Organization-Tree\.md|Work-(?:Index\.json|[a-f0-9]{16}\.sqlite))', t['file_name']))
+        need(re.fullmatch(r'Kuranoe-(?:Organization-Tree\.md|Work-(?:Index\.json|Seq-[a-f0-9]{12}-(?:[0-9]|1[0-5])\.json|[a-f0-9]{16}\.sqlite))', t['file_name']))
     with ThreadPoolExecutor(max_workers=min(4, len(rows))) as pool:
         results = list(pool.map(lambda row: inspect_one(row, helper, base), rows))
     print(json.dumps(results, separators=(',', ':')))

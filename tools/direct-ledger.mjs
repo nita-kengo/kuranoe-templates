@@ -314,7 +314,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
 // No DB targets. Bind an interrupted directory publication to both fixed
 // files, the original index, and the exact old and intended new tree.
 export function directoryReservation(index,pins,version,owner,old,target,next,handover=null){
- const find=registry(index),url=find(owner).url;
+ const find=registry(index.lanes?{departments:index.departments.map(d=>({...d,version:d.anchor.version}))}:index);
+ const url=find(owner).url;
  assert(!index.operation&&['取締役会','開発統括'].includes(owner));
  assert(Number.isSafeInteger(version)&&version>=0&&Number.isSafeInteger(target)&&target>Number(index.org_version));
  assert(hash(old)===index.org_sha256&&pins.idx&&pins.org&&pins.idx!==pins.org);
