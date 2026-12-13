@@ -1,7 +1,7 @@
 // Host integration only. No IDs, names, locations or methods from envelopes.
 // Trusted callbacks use the same storage contract as native versioned I/O.
 module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,connect,writer,codeDir,auditPath,transferHelper,
- exec=tools?.exec_command,readLatest,prepareTransfer=tools?.mcp__codex_apps__library_prepare_materialize,replaceVersioned=tools?.mcp__codex_apps__library_replace_library_file}){
+ exec=tools?.exec_command,readLatest,observations,prepareTransfer=tools?.mcp__codex_apps__library_prepare_materialize,replaceVersioned=tools?.mcp__codex_apps__library_replace_library_file}){
  const need=(v,m)=>{if(!v)throw Error(m)};
  const path=p=>typeof p==='string'&&p.startsWith('/')&&!/[\x00-\x1f]/.test(p);
  const quote=s=>"'"+s.replace(/'/g,"'\\''")+"'";
@@ -64,7 +64,8 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,con
  };
  // A separate trace per invocation. No shared mutable state between jobs.
  if(diagnostics){
-  const raw={diagnostics:false,batchReads,tools,connect,writer,codeDir,auditPath,transferHelper,exec,readLatest,prepareTransfer,replaceVersioned};
+  const observations=new Map();
+  const raw={diagnostics:false,batchReads,tools,connect,writer,codeDir,auditPath,transferHelper,exec,readLatest,prepareTransfer,replaceVersioned,observations};
   const run=method=>async input=>{
    const {pins={},ownerId}=input;
    const targets=new Map([[pins.idx,'index'],[pins.org,'tree'],[ownerId,'own_ledger']]);
@@ -357,7 +358,7 @@ print("checked")`)+" <<'METADATA'\n"+JSON.stringify([p,id,version])+"\nMETADATA"
   const rows=await readLatest.many(ids);
   return Promise.all(rows.map((r,i)=>confirmRead(ids[i],r)));
  };
- const adapter={trace,nativeDigest:r=>digests.get(r),exec_command:exec,ledgerVerifyById:true,compactTurn:batchReads&&!custom,
+ const adapter={trace,observations,nativeDigest:r=>digests.get(r),exec_command:exec,ledgerVerifyById:true,compactTurn:batchReads&&!custom,
   mcp__codex_apps__library_search:tools?.mcp__codex_apps__library_search,
   mcp__codex_apps__library_replace_library_file:async req=>{
    need(path(req.file)&&req.library_file_id&&Number.isSafeInteger(req.expected_current_version)&&

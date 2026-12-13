@@ -63,18 +63,27 @@ def install(repo, revision, cache):
         return {'codeDir': str(directory), 'installed': True, 'revision': revision}
 
 
-def guides(repo, revision):
-    def read(path):
-        obj = revision + ':' + path
-        raw = subprocess.check_output(['git', '-C', repo, 'show', obj], stderr=subprocess.DEVNULL)
-        oid = subprocess.check_output(['git', '-C', repo, 'rev-parse', obj]).decode().strip()
-        if hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest() != oid:
-            raise ValueError('manual mismatch')
-        return raw.decode(), hashlib.sha256(raw).hexdigest()
+def committed(repo, revision, paths):
+    requests = ''.join(revision + ':' + path + '\n' for path in paths)
+    source = io.BytesIO(subprocess.check_output(
+        ['git', '-C', repo, 'cat-file', '--batch'], input=requests.encode(), stderr=subprocess.DEVNULL))
+    values = []
+    for path in paths:
+        header = source.readline().split()
+        if len(header) != 3 or header[1] != b'blob':
+            raise ValueError('missing object ' + path)
+        raw = source.read(int(header[2]))
+        if source.read(1) != b'\n' or hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\0' + raw).hexdigest() != header[0].decode():
+            raise ValueError('object mismatch')
+        values.append((raw.decode(), hashlib.sha256(raw).hexdigest()))
+    if source.read():
+        raise ValueError('extra object')
+    return values
 
+
+def guides(repo, revision):
     name = 'tools/WORK-LEDGER.md'
-    src, digest = read(name)
-    manual, policy = read('COMMON-DEVELOPMENT.md')
+    (src, digest), (manual, policy) = committed(repo, revision, [name, 'COMMON-DEVELOPMENT.md'])
     if '## 全体部門の方針' not in manual or 'DEV-048' not in manual:
         raise ValueError('missing policy')
     out = dict(source=name, digest=digest, policy=policy)
@@ -103,20 +112,12 @@ def entry(repo):
     def git(*args):
         return subprocess.check_output(['git', '-C', repo, *args])
 
-    rev = git('rev-parse', 'FETCH_HEAD^{commit}').decode().strip()
-    if not re.fullmatch('[a-f0-9]{40}', rev) or git('rev-parse', 'refs/remotes/origin/main^{commit}').decode().strip() != rev:
+    rev, main = git('rev-parse', 'FETCH_HEAD^{commit}', 'refs/remotes/origin/main^{commit}').decode().split()
+    if not re.fullmatch('[a-f0-9]{40}', rev) or rev != main:
         raise ValueError('main commit required')
-
-    def verified(name):
-        obj = rev + ':tools/' + name
-        data = git('show', obj)
-        oid = git('rev-parse', obj).decode().strip()
-        if hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest() != oid:
-            raise ValueError('entry mismatch')
-        return data.decode()
-
-    print('((module)=>{const open=((module)=>{', verified('turn.cjs'), 'return module.exports})({});',
-          verified('turn-call.cjs'), 'return module.exports({tools,store,load,open,repo:',
+    (turn, _), (call, _) = committed(repo, rev, ['tools/turn.cjs', 'tools/turn-call.cjs'])
+    print('((module)=>{const open=((module)=>{', turn, 'return module.exports})({});',
+          call, 'return module.exports({tools,store,load,open,repo:',
           json.dumps(repo), ',revision:', json.dumps(rev), '})})({})', sep='\n')
 
 

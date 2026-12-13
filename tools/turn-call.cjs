@@ -40,6 +40,23 @@ module.exports=function shortEntry({tools,store,load,open,repo,revision}){
    }
   }
   if(rest.incomplete?.length)out.status='incomplete';
+  // This conversion is display-only. Never pass a table back as an
+  // inspection, a decision, a proof or an authorization.
+  if(state.compact&&out.status==='checked'){
+   if(out.jobs?.length>=4){
+    const columns=[...new Set(out.jobs.flatMap(row=>Object.keys(row)))];
+    const rows=out.jobs.map(row=>columns.map(c=>row[c]??null));
+    if(JSON.stringify([columns,rows]).length<JSON.stringify(out.jobs).length){
+     out.jobColumns=columns;out.jobRows=rows;delete out.jobs;
+    }
+   }
+   if(!first&&state.command==='overview'&&state.shownOverview&&typeof out.overview==='string'&&
+      state.shownOverview===out.overview&&!out.incomplete?.length&&!out.alerts){
+    delete out.overview;out.sameOverview=true;
+   }
+   // Only a full prior response explicitly shown in this turn qualifies.
+   if(first&&out.overview)state.shownOverview=out.overview;
+  }
   state.view=copy(view);
   state.cursor=session.proof().cursor;
   state.closed=session.proof().closed;
@@ -70,9 +87,9 @@ module.exports=function shortEntry({tools,store,load,open,repo,revision}){
   try{
    if(step==='begin'){
     turn=session=state=null;active=true;
-    const [input,{binding,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted,inEnvelope}]=data;
+    const [input,{binding,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted,inEnvelope,compact=false}]=data;
     const msg=typeof input==='string'?input.trim():'';
-    state=copy({revision,options:{binding,privateDir,transferHelper,message:msg.length<=12?msg:'',
+    state=copy({revision,compact:compact===true,options:{binding,privateDir,transferHelper,message:msg.length<=12?msg:'',
      context:{stamp,awaitingNumber,quoted,inEnvelope}},seen:previous,receipts:[]});
     await connect();
     return inspect(session.view,true);

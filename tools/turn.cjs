@@ -40,11 +40,22 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
  const [bridge,connect,writer,alert]=modules;
  const host=bridge({tools,connect,writer,batchReads:true,codeDir:pkg.codeDir,auditPath:privateDir+'/operations.jsonl',transferHelper});
  const input=JSON.parse(JSON.stringify(binding));
- async function inspect(purpose='check',cursor,previous=[],message){
+ async function inspect(purpose='check',cursor,previous=[],message,memo){
   if(!['next','check','overview','resume','board'].includes(purpose))throw Error('invalid purpose');
   const observe=async()=>{
-   const result=await host.inspectTurn({...input,purpose,cursor,message,policy:pkg.guides?.policy,inline:true});
-   const value=result.inline??JSON.parse(await readText(result.path));
+   const old=memo?.prior;
+   if(memo)delete memo.prior;
+   const age=old?Date.now()-old.at:-1;
+   const reuse=old&&age>=0&&age<60000?old.token:undefined;
+   const result=await host.inspectTurn({...input,purpose,cursor,message,policy:pkg.guides?.policy,inline:true,
+    ...(memo?{local:{revision,stamp:memo.stamp,reuse}}:{})});
+   const raw=result.inline??JSON.parse(await readText(result.path));
+   if(raw.same&&(!reuse||raw.token!==reuse))throw Error('unconfirmed repeat');
+   const value=raw.same?old.value:raw;
+   if(memo&&value.status==='checked'&&value.pending===0&&raw.token){
+    const token=raw.token;delete value.token;
+    memo.prior={token,value,at:raw.same?old.at:Date.now()};
+   }
    if(message&&!['next','overview','selection','other'].includes(result.command))throw Error('command route unavailable');
    return message?{...value,command:result.command,...(result.plan?{plan:result.plan}:{})}:value;
   };
@@ -134,23 +145,25 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
  }
  // Only the full current user turn can be a command. Long messages
  // cannot match. Do not transfer their contents to the local classifier.
- function forMessage(input,{awaitingNumber=false,quoted=false,inEnvelope=false}={},cursor,previous=[],stamp){
+ function forMessage(input,{awaitingNumber=false,quoted=false,inEnvelope=false}={},cursor,previous=[],stamp,memo){
   const text=typeof input==='string'?input.trim():'';
   return inspect('check',cursor,previous,{stamp,text:text.length<=12?text:'',
-   options:{awaitingNumber:!!awaitingNumber,quoted:!!quoted,inEnvelope:!!inEnvelope}});
+   options:{awaitingNumber:!!awaitingNumber,quoted:!!quoted,inEnvelope:!!inEnvelope}},memo);
  }
  async function begin(message,{stamp,...context}={},cursor,previous=[]){
   if(!pkg.guides||!/^[a-f0-9]{64}$/.test(stamp))throw Error('正本参照・設定印または手順を確認');
   const started=Date.now();
   // A fresh full view is required to accept a contiguous inbox, including
   // previously seen letters. No additional subprocess or routing lookup.
-  const {plan,...first}=await forMessage(message,context,undefined,previous,stamp);
+  const memo={stamp};
+  const {plan,...first}=await forMessage(message,context,undefined,previous,stamp,memo);
   if(!plan?.version)throw Error('正本参照・自動処理停止。規則と確定版を照合してください');
   const active=first.command==='overview'?'overview':first.command==='next'?'next':'check';
   let seen=[...previous];
   const next=async last=>{
    seen=seen.concat(last.alerts?.fresh||[]);
-   return inspect(active,undefined,seen);
+   if(last.alerts&&last.alerts.status!=='checked')delete memo.prior;
+   return inspect(active,undefined,seen,undefined,memo);
   };
   return module.exports.session({first,started,next,plan,review});
  }

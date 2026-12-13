@@ -91,7 +91,18 @@ export async function view(s){
   const recovery=resumeStep(s);
   if(recovery)return recovery.required?recovery:{status:'reconcile',recovery,owner:s.who,versions:stamp.map(r=>r.version)};
  }
- await checkOriginals(s);
+ const inspected=await checkOriginals(s);
+ // The owner, monthly receipts and current contents are always checked.
+ // Only the pure, already delivered empty-inbox projection can be reused.
+ let token;
+ if(s.local&&s.inline&&!s.cursor&&['check','next'].includes(s.purpose)&&inspected.pending===0&&
+    hex(s.policy)&&hex(s.local.stamp)&&/^[0-9a-f]{40}$/.test(s.local.revision)&&
+    stamp.every(r=>r.backing&&Number.isSafeInteger(r.version)&&r.version>=0)&&!get(base.path).operation){
+  token=hash(JSON.stringify([process.version,process.versions.sqlite,process.platform,process.arch,
+   s.local.revision,s.local.stamp,s.policy,s.who,s.ownerId,s.url,s.pins,s.purpose,
+   stamp.map(r=>[r.id,r.version,r.backing,r.sha256])]));
+  if(s.local.reuse===token)return {status:'checked',same:true,token};
+ }
  if(['overview','board'].includes(s.purpose)&&get(base.path).lanes&&!s.projection)return {lanes:true};
  // Read only verified local bytes; use the same file for all rows in this view.
  const cx=new DatabaseSync(ledger.path,{readOnly:true});
@@ -113,6 +124,7 @@ export async function view(s){
   persist(d,cursor+'.json',content);
   remember(s,stamp);
   const result={status:'checked',pending:letters.length,cursor,letters:letters.filter(l=>prior?.letters[l.key]!==l.digest)};
+  if(token)result.token=token;
   if(board)result.board=board;
   if(s.purpose==='resume'){
    const ix=get(base.path),owner=ix.departments.find(d=>d.name===s.who);

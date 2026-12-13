@@ -266,10 +266,23 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   catch{stats.logFailed=true}
   return {...result,stats};
  };
+ // A connection-local hint can only save a read of an immutable input.
+ // It never certifies a reservation, a transfer, an end result or a write.
+ const hints=tools.observations??new Map();
+ const take=(role,s)=>{
+  const key=JSON.stringify([role,codeDir,privateDir,s.who,s.url,s.ownerId,s.pins.idx,s.pins.org,
+   ...[s.base,s.tree].map(r=>[r.id,r.version,r.backing,r.sha256])]);
+  const now=Date.now(),old=hints.get(role);
+  hints.delete(role);
+  const hit=old?.key===key&&now>=old.at&&now-old.at<60000&&s.base.backing&&s.tree.backing;
+  return {prior:hit?old.value:null,keep:value=>{
+   if(tools.compactTurn)hints.set(role,{key,at:hit?old.at:now,value});
+  }};
+ };
  const collectLanes=async s=>{
   const route=await lane('routes',s);
   if(!route)return null;
-  const ids=[...route.ids,...route.counters];
+  const ids=[...route.ids,...route.counters],hint=take('overview',s);
   const file=privateDir+'/lane-cache-'+s.base.sha256+'.json';
   let prior=[];
   try{
@@ -282,9 +295,10 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const missing=ids.filter((id,i)=>!prior[i]),readbacks=await many(missing);
   const all=ids.map((id,i)=>prior[i]??readbacks.find(r=>r.id===id));
   const parts={rows:all.slice(0,route.ids.length),counters:all.slice(route.ids.length)};
-  const joined=await lane('collect',{...s,...parts});
+  const {memo,...joined}=await lane('collect',{...s,...parts,prior:hint.prior});
   await current([s.base,s.tree,...all]);
-  await python("import tempfile\np,rs=json.load(sys.stdin)\nwith tempfile.NamedTemporaryFile(mode='w',dir=os.path.dirname(p),delete=False) as f:json.dump(rs,f)\nos.replace(f.name,p)",[file,all]);
+  if(memo&&!joined.pending.length)hint.keep(memo);
+  if(missing.length)await python("import tempfile\np,rs=json.load(sys.stdin)\nwith tempfile.NamedTemporaryFile(mode='w',dir=os.path.dirname(p),delete=False) as f:json.dump(rs,f)\nos.replace(f.name,p)",[file,all]);
   return {...joined,...parts,fetched:missing.length};
  };
  save.sequence=async input=>{
@@ -321,7 +335,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const {who,url,ownerId,pins,purpose='check',cursor}=input;
   if(!['check','next','overview','resume','board'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
-  const cfg={who,url,ownerId,pins,purpose,cursor,privateDir,policy:input.policy,inline:input.inline===true};
+  const cfg={who,url,ownerId,pins,purpose,cursor,privateDir,policy:input.policy,inline:input.inline===true,local:input.local};
   // Route once, on the existing cache lookup. Neither the text nor the
   // transient number-selection state belongs in an audit or cached cursor.
   const route=input.message===undefined?null:await invoke('route',{...cfg,message:input.message});
@@ -341,9 +355,9 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
     const res=await tools.mcp__codex_apps__library_search({search_query:names.map(n=>({q:'"'+n+'"',search_title_only:true})),result_format:'metadata_only',top_k:20});
     if(res.isError)throw Error('metadata unavailable');
     const body=res.structuredContent?.structuredContent??res.structuredContent??JSON.parse(res.content[0].text);
-    if(body.next_cursor||body.has_more||body.error||body.truncated||body.success===false)throw Error('incomplete metadata');
-    const latest=body.results.map(({name,library_file_id,version_id,file_id,metadata,error})=>({
-     name,library_file_id,version_id,file_id,invalid:!!error||
+    if([res,res.structuredContent??body,body].some(x=>x.next_cursor||x.has_more||x.error||x.truncated||x.success===false||x.ok===false))throw Error('incomplete metadata');
+    const latest=body.results.map(({name,library_file_id,version_id,file_id,metadata,error,ok,success,isError})=>({
+     name,library_file_id,version_id,file_id,invalid:!!error||ok===false||success===false||isError===true||
       metadata?.version_id!=null&&String(metadata.version_id)!==String(version_id)||
       metadata?.file_id!=null&&metadata.file_id!==file_id}));
     const reuse=await invoke('reuse',{...cfg,latest});
@@ -355,7 +369,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const missing=ids.filter((id,i)=>!cached[i]);
   const fetched=await group(missing),parts=ids.map((id,i)=>cached[i]??fetched.find(r=>r.id===id));
   const render=async([base,tree,ledger])=>{
-   const s={...cfg,base,tree,ledger};
+   const s={...cfg,base,tree,ledger,local:cfg.local?{...cfg.local,reuse:undefined}:undefined};
    const res=await invoke('view',s);
    if(typeof res==='string'||res?.inline)return res;
    if(res.lanes){
@@ -472,21 +486,36 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
  };
  // Bind recovery to one observed reservation and one durable set of file hashes.
  // Reading an unstable snapshot never authorizes a later write.
- const inspectWatch=async input=>{
+ const inspectWatch=async (input,allowReuse=false)=>{
   const {who,url,ownerId,pins}=input;
   const base=await read(pins.idx),tree=await read(pins.org);
   const s={who,url,ownerId,pins,base,tree};
   const assess=async()=>JSON.parse(await shell(node+quote(codeDir+'/save-check.mjs')+" --watch <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN"));
-  let view=await assess();
+  const hint=take('watch',s);
+  let view=await assess(),clean=false;
   if(view.status==='evidence'){
-   s.proofs=await many(view.required);
-   view=await assess();
+   const ids=view.required,old=hint.prior;
+   clean=allowReuse&&view.lanes===true;
+   if(clean&&old?.length===ids.length&&old.every((r,i)=>r.id===ids[i])){
+    const live=await metadata(old,true);
+    const cached=old.map((r,i)=>live?.[i]?.version===r.version?r:null);
+    const changed=await many(ids.filter((id,i)=>!cached[i]));
+    s.proofs=ids.map((id,i)=>cached[i]??changed.find(r=>r.id===id));
+    // Always re-evaluate all lanes, journal checks, timers and reservations.
+    // Damaged local hints get one fresh read, never a positive verdict.
+    try{view=await assess()}catch{
+     s.proofs=await many(ids);view=await assess();
+    }
+   }else{
+    s.proofs=await many(ids);view=await assess();
+   }
   }
   const latest=await read(pins.idx);
   if(latest.version!==base.version||latest.sha256!==base.sha256)return {view:{status:'changed'}};
+  if(clean&&view.phase==='clear'&&!view.key&&s.proofs.every(r=>r.backing))hint.keep(s.proofs);
   return {s,view};
  };
- save.observeReservation=async input=>(await inspectWatch(input)).view;
+ save.observeReservation=async input=>(await inspectWatch(input,true)).view;
  save.completeReservation=async input=>{
   const {view,s}=await inspectWatch(input),e=input.expected;
   if(!e||view.status!=='observation'||view.key!==e.key||view.progress!==e.progress||

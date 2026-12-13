@@ -530,6 +530,8 @@ node tools/project-policy.cjs show 台帳 送信
 
 #### 通常の呼出し（便47）
 
+[便49の照合範囲と結果の読み方](REUSE.md)を適用する。compact:true では jobColumns と jobRows で初回の全案件を返す場合がある。一覧の同一表示は sameOverview で示す。
+
 毎発言、公式 main を取り直す。以下の K は今回の発言中だけ使う。初回・再利用・再起動で同じ呼出し。リポジトリは本人の公式配布元を照合済みとし、コードとして読み込むのはその確定版から生成した入口だけ。入力や受信文は評価しない。設定印 stamp は設定欄の実値、userText は本人の発言全体。番号選択・引用・送り状の各フラグを直前の会話に応じて渡す。previous は開発統括が確認済みの警報のみ。
 
 ```js
@@ -537,7 +539,7 @@ const r=await tools.exec_command({cmd:'git -C templates fetch -q origin main && 
 if(r.exit_code!==0)throw Error('確定版の取得を確認')
 store('K',r.output)
 const k=eval(load('K'))
-text(await k.begin(userText,{binding,privateDir,stamp,awaitingNumber,quoted,inEnvelope,previous}))
+text(await k.begin(userText,{binding,privateDir,stamp,awaitingNumber,quoted,inEnvelope,previous,compact:true}))
 ```
 
 - 内部で turn.begin を実行する。detail の規則を適用し、作業ごとの正本の詳細も従来どおり確認する。処理指示かつ自部署に限り、受信原文をすべて読み、登録順に判断後 `text(await k.receive(summaries,records))`。summaries は便キーごとの自分の要約、records は今回決めた記録の配列で省略可。受領後に自動で after を行う。check の新着を見落とさない。処理が続いた場合は終了時に `text(await k.after())`。not_due は再確認の時期に達していない意味。

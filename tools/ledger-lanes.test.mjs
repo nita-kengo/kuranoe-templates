@@ -419,3 +419,88 @@ test('便47 受領確認後に再読が失敗しても成功や0件を表示し�
  assert.equal(k.read('view').status,'unconfirmed');assert(!JSON.stringify(k.read('failure')).includes('private transfer'));
  assert.equal((await k.receive({})).status,'stopped');
 });
+
+test('便49 監視は毎回観測し確定した不変ファイルだけ取得を省く。欠落・競合・別担当・保存失敗を分離',async t=>{
+ const x=await setup(t),observe=()=>x.host.observeReservation(x.user(lead));
+ const first=await observe();assert.equal(first.phase,'clear');
+ assert.equal(x.reads.length,9);x.reads.length=0;
+ assert.deepEqual(await observe(),first);
+ assert.deepEqual(x.reads,['idx','org','idx']);
+ await x.apply(app,record('DEV-915'));x.reads.length=0;
+ assert.deepEqual(await observe(),first);assert.deepEqual(x.reads,['idx','org',app,'idx']);
+ x.service.noVersion=board;x.reads.length=0;
+ assert.deepEqual(await observe(),first);assert.deepEqual(x.reads,['idx','org',board,'idx']);
+ delete x.service.noVersion;
+ await assert.rejects(x.host.observeReservation(x.user(office)));
+ x.reads.length=0;assert.equal((await observe()).phase,'clear');
+ assert.equal(x.reads.length,9);
+ x.service.loseAt=x.writes.length+1;
+ const partial=await x.mail.send('DEV-700',board,'監視','原文');
+ assert.equal(partial.status,'reconcile');
+ assert.equal((await observe()).phase,'reserved');x.reads.length=0;
+ assert.equal((await observe()).phase,'reserved');assert.equal(x.reads.length,9);
+});
+test('便49 集計の再利用は登録・所有者・版・本文一致で、未受領列は常に再計算',async t=>{
+ const x=await setup(t),initial=await x.snapshot(),again=await x.snapshot();
+ assert.equal(initial.reused,0);assert(again.reused>0&&again.reused<=2);
+ assert.deepEqual({...read(again.path),recorded:0},{...read(initial.path),recorded:0});
+ await x.apply(app,record('DEV-916'));
+ const changed=await x.snapshot();assert.equal(changed.reused,again.reused-1);
+ assert.equal(read(changed.path).departments.find(d=>d.name===app).progress[0].job,'DEV-916');
+ const other=await x.host.laneSnapshot(x.user(office));assert.equal(other.reused,0);
+ const prev=await x.snapshot();assert.equal(prev.reused,0);
+ const frozen=Date.now;const now=frozen();
+ let elapsed;
+ try{
+  Date.now=()=>now+61000;
+  elapsed=await x.snapshot();
+ }finally{Date.now=frozen}
+ assert.equal(elapsed.reused,0);
+ const file=x.map.get(lead).path,before=readFileSync(file);
+ try{
+  writeFileSync(file,Buffer.from('broken'));await assert.rejects(x.snapshot());
+ }finally{writeFileSync(file,before)}
+ assert.equal((await x.snapshot()).reused,0);
+});
+test('便49 不変の空受信でも月別照合を実行。新着・取得不能・別の設定印で短絡しない',async t=>{
+ const f=await callFixture(t,'normal'),{settings,tools,x}=f,exec=tools.exec_command;
+ let queries=0,hits=0,broken=false;
+ tools.exec_command=async a=>{
+  const r=await exec(a);
+  if(a.cmd.includes('turn-view.mjs')&&a.cmd.includes(' reuse ')){
+   queries++;
+   if(broken)return {exit_code:1,output:''};
+   if(r.output.includes('"same":true'))hits++;
+  }
+  return r;
+ };
+ const k=await f.make();
+ const first=await k.begin('２',{...settings,compact:true});
+ assert.equal(first.jobRows.length,4);assert.equal(k.read('view').jobs.length,4);
+ const last=await k.end();assert.equal(last.pending,0);assert(queries>0);assert.equal(hits,1);
+ const fresh=await k.begin('２',settings);assert.equal(fresh.jobs.length,4);assert.equal(hits,1);
+ const sent=await x.mail.send('DEV-701',app,'途中','照合対象');
+ assert.equal((await k.end()).letters[0].key,sent.key);
+ assert.equal((await k.receive({[sent.key]:'確認'})).status,'verified');
+ assert.equal((await k.end()).pending,0);
+ assert.equal((await k.begin('次',{...settings,stamp:'0'.repeat(64)})).status,'unconfirmed');
+ const s=await k.begin('次',settings);assert.equal(s.pending,0);
+ broken=true;tools.mcp__codex_apps__library_prepare_materialize=async()=>{throw Error('offline')};
+ const stableHits=hits;
+ const failed=await f.reopen().end();
+ assert.equal(failed.status,'unconfirmed');assert.equal(failed.pending,undefined);
+ assert.equal(hits,stableHits);
+});
+test('便49 一覧の再表示だけを省略し、時刻や件数の変化・取得異常は隠さない',async t=>{
+ const f=await callFixture(t,'normal'),{settings,x}=f,k=await f.make();
+ const start=await k.begin('1',{...settings,compact:true});
+ assert.equal(start.status,'checked');assert.ok(start.overview.includes('全担当'));
+ const end=await k.end();
+ if(end.sameOverview)assert.equal(k.read('view').overview,start.overview);
+ else assert.notEqual(end.overview,start.overview); // minute changed
+ const next=await k.begin('1',{...settings,compact:true});assert.ok(next.overview);
+ const sent=await x.mail.send('DEV-701',app,'追加','一覧試験');
+ assert.equal(sent.status,'verified');
+ const last=await k.end();assert.equal(last.pending,1);assert(!last.sameOverview);
+ assert.match(last.overview,/追加/);assert.equal(x.writes.length,4);
+});

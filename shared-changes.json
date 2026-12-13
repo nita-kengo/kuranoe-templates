@@ -287,5 +287,11 @@
     "id": "dev048-compact-dispatch-2026-12-13",
     "title": "部署別台帳で発便の番号確認と準備を一括化",
     "details": "部署別索引で通常の送付・返信に turn.send を使用可能。番号指定は従来どおり。控え先行・全保存再読を維持し、ledger-lanes.test.mjs で未確定・重複・版競合を確認。"
+  },
+  {
+    "id": "dev048-verified-reuse-2026-12-13",
+    "title": "変更のない処理を依存入力ごとに照合",
+    "details": "共通手順と開発基盤に適用。tools/REUSE.md を参照し、新着・期限・権限・現物・再検査を維持して変更なし、変更あり、確認不能を分けて検証。アプリ別の採用は担当が管理する。",
+    "repositories": ["kuranoe-templates"]
   }
 ]

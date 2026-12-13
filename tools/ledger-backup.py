@@ -20,20 +20,30 @@ def digest(data):
 def rows(idx):
     return {r['name']:r for r in idx['departments']}
 
-def inspect(root):
-    idx=json.loads((root/INDEX).read_bytes())
+def inspect(root, verified=None):
+    raw=(root/INDEX).read_bytes()
+    idx=json.loads(raw)
     require(idx['mode']=='direct' and idx['cutover']['at'] and 'operation' not in idx,'uncommitted index')
     for d in rows(idx).values():
         require(d['file']=='Kuranoe-Work-'+digest(d['name'].encode())[:16]+'.sqlite','unexpected ledger path')
         require(digest((root/d['file']).read_bytes())==d['sha256'],'checksum '+d['name'])
+    # One save invocation, one toolchain. Re-read every file and its
+    # digest even on a hit. Restore and its independent audit have no memo.
+    key=(root.resolve(),digest(raw))
+    for d in rows(idx).values():
+        require(not any((root/(d['file']+s)).exists() for s in ('-wal','-journal','-shm')),'open snapshot')
+    if verified is not None and key in verified:
+        return idx
     check=json.loads(subprocess.check_output([*NODE,DIRECT,'audit',root/INDEX,root]))
     for k,v in check.items():
         if k!='recorded':
             require(idx.get(k)==v,'index mismatch '+k)
+    if verified is not None:
+        verified.add(key)
     return idx
 
-def guard(old,new):
-    before,after=inspect(old),inspect(new)
+def guard(old,new,verified=None):
+    before,after=inspect(old,verified),inspect(new,verified)
     require(before['project']==after['project'] and before['cutover']==after['cutover'],'different archive')
     for name,r in rows(before).items():
         s=rows(after).get(name)
@@ -95,12 +105,14 @@ def restore(archive,out,base=None):
 def save(kind,current,previous,base,version,target):
     require(kind in ('delta','full','monthly') and not target.exists(),'invalid target')
     require(previous.resolve()!=current.resolve(),'independent previous generation required')
-    idx=guard(previous,current)
+    verified=set()
+    idx=guard(previous,current,verified)
     require(version>=json.loads((previous/'manifest.json').read_bytes())['indexVersion'],'index version went backwards')
-    parents=rows(inspect(base)) if kind=='delta' else {}
+    parents=rows(inspect(base,verified)) if kind=='delta' else {}
     if parents:
         require(json.loads((base/'manifest.json').read_bytes()).get('kind','full') in ('full','monthly'),'need a full base')
-        guard(base,current)
+        if base.resolve()!=previous.resolve():
+            guard(base,current,verified)
     raw=(current/INDEX).read_bytes()
     meta=dict(kind=kind,created=datetime.now(timezone(timedelta(hours=9))).isoformat(),indexVersion=version,
               indexHash=digest(raw),previousHash=digest((previous/INDEX).read_bytes()),

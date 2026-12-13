@@ -235,14 +235,14 @@ export function directoryStep(s,write=false){
  if(!op&&before&&!publish)return {status:'current',version:v};
  // Fold newly observed workspace hashes only into an authorized directory
  // publication. Keep them in the reservation so a restart reproduces it.
- const fold=ix.lanes&&!op&&!h&&publish&&before;
+ const fold=ix.lanes&&!op&&!h&&publish&&before,folded=new Map();
  if(fold){
   const required=ix.departments.map(d=>d.library_file_id);
   if(!s.proofs)return {status:'evidence',required};
   need(s.proofs.length===required.length,'missing workspace evidence');
   const seen=new Set((ix.urlIdPairs??[]).map(x=>x.event));
   for(const [i,d] of ix.departments.entries()){
-   const {pairs}=hydrate(ix,d,s.proofs[i]);
+   const {pairs,row}=hydrate(ix,d,s.proofs[i]);folded.set(d.name,row);
    for(const item of pairs)if(!seen.has(item.event)){
     (ix.urlIdPairs??=[]).push(item);seen.add(item.event);
    }
@@ -274,7 +274,7 @@ export function directoryStep(s,write=false){
  const confirmed=new Map();
  for(const [i,name] of actors.entries()){
   let d=proofRow(name);const r=s.proofs[i];
-  if(ix.lanes&&d.anchor)d=hydrate(ix,d,r).row;
+  if(ix.lanes&&d.anchor)d=folded.get(name)??hydrate(ix,d,r).row;
   live(r,d.library_file_id,d.version,d.file,d.sha256);
   db(r.path,name,d.sha256);
   confirmed.set(name,r);
@@ -455,7 +455,7 @@ export function watchStep(s,write=false){
  }
  if(ix.lanes){
   need(!op&&!write,'lane read only');
-  if(!s.proofs)return {status:'evidence',required:[...ix.departments.map(r=>r.library_file_id),...ix.lanes.counters.map(r=>r.id)]};
+  if(!s.proofs)return {status:'evidence',lanes:true,required:[...ix.departments.map(r=>r.library_file_id),...ix.lanes.counters.map(r=>r.id)]};
   const {pending,completed}=observe(ix,s.proofs);
   const oldest=pending[0];
   return {status:'observation',key:oldest?.id??null,progress:hash(JSON.stringify(oldest??[])),

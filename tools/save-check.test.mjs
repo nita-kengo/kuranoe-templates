@@ -321,6 +321,30 @@ test('世代保存の完全版と差分を別々に復元し、予約中は拒�
  writeFileSync(file(idx),JSON.stringify(audit(ix,spec.root)));
  backup('save','delta',spec.root,full,full,'4',file('delta.zip'));
  backup('restore',file('delta.zip'),delta,full);
+ // A memo is local to a single save. Altered bytes or an open journal
+ // must not turn a previous audit into permission to write an archive.
+ const probe=`import runpy,sys
+from pathlib import Path
+m=runpy.run_path(sys.argv[1])
+root=Path(sys.argv[2])
+seen=set()
+m['inspect'](root,seen)
+assert len(seen)==1
+p=root/sys.argv[3]
+raw=p.read_bytes()
+side=Path(str(p)+'-journal')
+try:
+ for failure in ['bytes','journal']:
+  if failure=='bytes': p.write_bytes(raw+b'x')
+  else: side.write_bytes(b'x')
+  try: m['inspect'](root,seen)
+  except ValueError: pass
+  else: raise AssertionError('cache accepted a changed snapshot')
+  p.write_bytes(raw)
+finally:
+ p.write_bytes(raw)
+ side.unlink(missing_ok=True)`;
+ execFileSync('python3',['-I','-c',probe,join(import.meta.dirname,'ledger-backup.py'),full,filename(who)]);
  for(const f of [idx,...ix.departments.map(x=>x.file)])assert.deepEqual(readFileSync(file(f)),readFileSync(join(delta,f)));
  writeFileSync(file(idx),JSON.stringify({...ix,operation:{}}));
  assert.throws(()=>backup('save','full',spec.root,full,full,'5',file('bad.zip')),/uncommitted index/);

@@ -168,15 +168,41 @@ export function collect(s){
   const c=counter(ix,i,r);Object.assign(ix.nextNumbers,c.next);
   for(const [k,lock] of Object.entries(c.pending))pending.push({key:k+'/'+lock.number,...lock});
  }
+ // Reuse only immutable per-department projections. Always recompute
+ // counters, combined totals, deadlines, unresolved work and live links.
+ const scope=hash(json([s.who,s.url,s.ownerId,s.pins,s.base.sha256,s.tree.sha256,
+  process.version,process.versions.sqlite,process.platform,process.arch]));
+ let old=[],reused=0;
+ if(!pending.length&&hex(s.prior?.digest)){
+  try{
+   const raw=readFileSync(s.prior.path),prior=JSON.parse(raw);
+   if(hash(raw)===s.prior.digest&&prior.scope===scope&&Array.isArray(prior.parts))old=prior.parts;
+  }catch{}
+ }
+ const parts=[];
  ix.urlIdPairs??=[];
+ const seen=new Set(ix.urlIdPairs.map(x=>x.event));
  ix.departments=ix.departments.map((d,i)=>{
-  const {row,pairs}=hydrate(ix,d,rows[i]);
-  const seen=new Set(ix.urlIdPairs.map(x=>x.event));
-  ix.urlIdPairs.push(...pairs.filter(x=>!seen.has(x.event)));return row;
+  const r=rows[i],k=json([d.name,r.id,r.version,r.backing,r.sha256]);
+  let item;
+  if(r.backing&&old[i]?.k===k){
+   live(r,d.library_file_id,d.file);
+   assert(['-wal','-journal','-shm'].every(x=>!existsSync(r.path+x)),'open database');
+   item=old[i];reused++;
+  }else item={k,...hydrate(ix,d,r)};
+  parts.push(r.backing&&!item.row.pending&&!item.row.unchecked?item:null);
+  for(const pair of item.pairs)if(!seen.has(pair.event)){seen.add(pair.event);ix.urlIdPairs.push(pair)}
+  return item.row;
  });
- const path=join(work(s.base.path),name);
+ const dir=work(s.base.path),path=join(dir,name);
  put(path,json(totals(ix))+'\n');
- return {path,pending};
+ let memo;
+ if(!pending.length&&parts.some(Boolean)){
+  const raw=json({scope,parts}),digest=hash(raw);
+  if(old.length&&s.prior.digest===digest)memo=s.prior;
+  else {memo={path:join(dir,'verified-rows.json'),digest};put(memo.path,raw)}
+ }
+ return {path,pending,memo,reused};
 }
 export function sequence(s){
  const ix=registry(s),{caseId:k}=s;
