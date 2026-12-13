@@ -67,7 +67,7 @@ export function summary(row,dir,withHints=!!row.attention&&row.attention.digest=
      ({job,state,assignee,next_step,hold_reason,resume_when}))};
  }finally{db.close()}
 }
-function totals(idx){
+export function totals(idx){
  const rows=idx.departments,keys=rows.flatMap(r=>r.pendingKeys);
  for(const [col,src] of Object.entries({letters:'sent',deliveries:'incoming',received:'received',pending:'pending'}))
   idx[col]=rows.reduce((s,r)=>s+r[src],0);

@@ -87,7 +87,29 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
    if(hits.length!==1||!/^[a-f0-9]{64}$/.test(saved)||v!==undefined&&saved!==v)throw Error('reread '+field);
    return saved;
   };
-  return {view,cursor,async commit({items=[],records=[]}){
+  // Group only for review. Restore the original inbox order before accepting
+  // a contiguous, explicitly summarized prefix. No implicit decision or reply.
+  const groups=new Map();
+  for(const {sender,job,key} of letters){
+   const id=JSON.stringify([sender,job]);
+   if(!groups.has(id))groups.set(id,{sender,job,keys:[]});
+   groups.get(id).keys.push(key);
+  }
+  function grouped({summaries,records=[]}){
+   if(!summaries||typeof summaries!=='object'||Array.isArray(summaries)||
+    letters.length!==s.pending||!jobs)throw Error('full next inspection required');
+   const count=Object.keys(summaries).length;
+   if(!count||count>letters.length)throw Error('empty or unknown selection');
+   const items=letters.slice(0,count).map(({key})=>{
+    if(!Object.hasOwn(summaries,key)||typeof summaries[key]!=='string'||!summaries[key].trim())
+     throw Error('missing earlier summary');
+    return {key,summary:summaries[key]};
+   });
+   if(!Array.isArray(records)||new Set(records.map(r=>r.job)).size!==records.length)
+    throw Error('one final decision per job');
+   return checkedCommit({items,records});
+  }
+  async function checkedCommit({items=[],records=[]}){
    const checked=items.map(r=>({...r,digest:proof(letters,'key',r.key,'digest',r.digest)}));
    const decisions=records.map(r=>r.expected===null&&!jobs?.some(j=>j.job===r.job)?r:
     {...r,expected:proof(jobs,'job',r.job,'version',r.expected)});
@@ -100,7 +122,8 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
      " proof <<'DATA'\n"+JSON.stringify(p)+"\nDATA")).trim()!=='true')throw Error('inspection not confirmed');
    }
    return commit({items:checked,records:decisions});
-  }};
+  }
+  return {view,cursor,groups:[...groups.values()],commit:checkedCommit,commitGrouped:grouped};
  }
  async function commit({items=[],records=[]}){
   if(!Array.isArray(items)||!Array.isArray(records))throw Error('invalid work');
@@ -127,7 +150,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
    return {revision,source:g.source,hash:g.digest,policy:g.policy,sections:[g.common,...(purpose==='common'?[]:[g[purpose]])]};
   },
   async syncDirectory({publish=false,handover}={}){
-   if(typeof publish!=='boolean'||Array.isArray(handover)||handover&&!publish)throw Error('single change required');
+   if(typeof publish!=='boolean'||Array.isArray(handover)||handover&&!publish)throw Error('verified handover object required');
    const r=await host.syncDirectory({...input,publish,handover});
    return {status:r.status,attempt:r.attempt,version:r.tree?.version??r.version,operation:r.operation};
   },

@@ -142,15 +142,51 @@ function verifyLetters(owner,h,proposal){
  const approval=letter(h.notice,self?lead:board,self?board:lead);
  verifyNotice(h,proposal,approval);
 }
+// Match both archived prose and the exact fields from handoverRequest.
+// Neither later correspondence nor a caller-supplied list may skip a move.
+function currentDeclarations(name,key,proofs){
+ const dest=name==='取締役会'?'開発統括':'取締役会';
+ const cx=new DatabaseSync(proofs.get(name).path,{readOnly:true});
+ try{
+  return cx.prepare("SELECT key FROM sent WHERE job='DEV-033' AND sender=? AND recipient=? AND seq>=? AND (subject LIKE '件名　通常交代届　%' OR subject LIKE '%交代届' OR subject LIKE '%スレ着任と連絡先の引き継ぎ') ORDER BY seq")
+   .all(name,dest,Number(key.slice(8))).map(x=>x.key);
+ }finally{cx.close()}
+}
+function checkChain(g,paired,proofs){
+ const dest=g.name==='取締役会'?'開発統括':'取締役会';
+ assert.deepEqual(currentDeclarations(g.name,g.steps[0].key,proofs),g.steps.map(s=>s.key),'incomplete or superseded chain');
+ for(const s of g.steps){
+  const body=paired(s.key,g.name,dest);
+  const lines=body.split('\n');
+  const exact=(label,value)=>{
+   const all=lines.filter(l=>l.startsWith(label+'　'));
+   return all.length===1&&all[0]===label+'　'+value;
+  };
+  const old=[...body.matchAll(/「([^「」\n]+)」から「([^「」\n]+)」へ/g)];
+  const structured=lines.some(l=>/^(旧スレ|後継スレ|登録済み旧URL)　/.test(l));
+  const same=structured?exact('旧スレ',s.previous)&&exact('後継スレ',s.successor)&&exact('登録済み旧URL',g.from):
+   old.length===1&&old[0][1]===s.previous&&old[0][2]===s.successor&&body.includes(g.from);
+  need(same,'declaration chain mismatch');
+ }
+}
 function verifyDirectoryProofs(h,proposal,proofs){
  const board='取締役会',lead='開発統括',reg=h.kind==='registration';
- const {name,parent,key,from}=h.change;
  function paired(k,s,r){
   const a=confirmedLetter(proofs.get(s).path,s,k,s,r);
   const b=confirmedLetter(proofs.get(r).path,r,k,s,r);
   need(a===b,'dispatch and inbox differ');
   return a.split('\n').slice(4).join('\n');
  }
+ if(h.kind==='batch'){
+  for(const g of proposal.groups)checkChain(g,paired,proofs);
+  for(const [side,lines] of Object.entries(proposal.lines)){
+   const source=side==='board'?board:lead;
+   const body=paired(h.notices[side],source,source===board?lead:board);
+   assert.deepEqual(body.split('\n').filter(l=>l.startsWith('一括交代照合　')),lines,'batch notice mismatch');
+  }
+  return;
+ }
+ const {name,parent,key,from}=h.change;
  const declaration=reg?paired(key,board,lead):paired(key,name,name===board?lead:board);
  if(reg){
   need(declaration.includes(name)&&declaration.includes(parent)&&declaration.includes('新設'),'registration request');
@@ -213,7 +249,8 @@ export function directoryStep(s,write=false){
  const reservation=directoryReservation(ix,pins,op?base.version-1:base.version,op?.owner??who,old,target,next,h);
  if(op)assert.deepEqual(op,reservation,'foreign or modified reservation');
  if(op&&before&&who!==board)return {status:'awaiting-board'};
- const actors=h?[...new Set([board,lead,h.change.name])]:[...new Set([who,reservation.owner])];
+ const offices=h?.kind==='batch'?proposal.groups.map(g=>g.name):[h?.change.name];
+ const actors=h?[...new Set([board,lead,...offices])]:[...new Set([who,reservation.owner])];
  const proofRow=name=>row(name)??proposal.index.departments.find(d=>d.name===name);
  const required=actors.map(name=>proofRow(name).library_file_id);
  if(!s.proofs)return {status:'evidence',required};
@@ -226,6 +263,10 @@ export function directoryStep(s,write=false){
   confirmed.set(name,r);
  }
  if(h)verifyDirectoryProofs(h,proposal,confirmed);
+ if(!op&&h&&!h.kind){
+  const later=currentDeclarations(h.change.name,h.change.key,confirmed);
+  need(!later.some(k=>k!==h.change.key),'newer declaration requires batch review');
+ }
  const phase=!op?'reserve':before?'publishDirectory':'confirmDirectory';
  if(!write)return {status:'ready',phase,id:reservation.id,version:target};
  need(s.phase===phase&&s.intent.id===reservation.id&&s.intent.action==='syncDirectory','wrong sync phase');

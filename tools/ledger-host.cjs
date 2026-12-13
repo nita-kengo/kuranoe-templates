@@ -44,7 +44,14 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
   const lookup=tools.mcp__codex_apps__library_search;
   if(!tools.compactTurn||!lookup)return null;
   const unique=[...new Map(required.map(r=>[r.id,r])).values()];
-  if(unique.length>5||unique.some(r=>!r.backing))return null;
+  if(unique.some(r=>!r.backing))return null;
+  if(unique.length>5){
+   if(new Set(unique.map(r=>r.path.split('/').pop())).size!==unique.length)return null;
+   const chunks=[];
+   for(let i=0;i<unique.length;i+=5)chunks.push(metadata(unique.slice(i,i+5)));
+   const pages=await Promise.all(chunks);
+   return pages.every(Boolean)?pages.flat():null;
+  }
   const name=r=>r.path.split('/').pop();
   const valid=x=>x&&!x.isError&&!x.error&&x.success!==false&&x.ok!==false;
   let data;

@@ -1309,6 +1309,11 @@ test('一括起動と短い受領入力。確定版の再利用、原文改変�
  const plain={items:input.request.data.items,records:[record]};
  const short={items:plain.items.map(({key,summary})=>({key,summary})),records:[record]};
  const review=warmed.review(r);
+ assert.deepEqual(review.groups,[{sender:who,job:'DEV-451',keys:short.items.map(x=>x.key)}]);
+ const summaries=Object.fromEntries([...short.items].reverse().map(x=>[x.key,x.summary]));
+ assert.throws(()=>review.commitGrouped({summaries:{[short.items[1].key]:'skip'}}),/earlier/);
+ assert.throws(()=>warmed.review(brief).commitGrouped({summaries}),/full next/);
+ assert.throws(()=>review.commitGrouped({summaries,records:[record,record]}),/one final/);
  assert.deepEqual(review.view.letters.map(x=>x.original),r.letters.map(x=>x.original));
  const size=(x,y)=>Array.from(JSON.stringify(x)+JSON.stringify(y)).length;
  const sizes=[size(r,plain),size(review.view,short)];
@@ -1318,7 +1323,7 @@ test('一括起動と短い受領入力。確定版の再利用、原文改変�
  const other=await open(a.input);await assert.rejects(other.review(r).commit(short));
  assert.equal(a.writes.length,0);
  const saveStart=counts.exec;
- const saved=await review.commit(short);
+ const saved=await review.commitGrouped({summaries,records:[record]});
  const saveExec=counts.exec-saveStart;
  assert.equal(saved.status,'verified');assert.deepEqual(a.writes,['index',to,'index']);
  const before=calls.length,after=await warmed.finish(r.cursor);

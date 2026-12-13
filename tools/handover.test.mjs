@@ -426,3 +426,116 @@ test('組織図の一括読取と照合。変更なし、照合欄のみ、交�
   assert.equal(writes.length,mode==='none'?0:3);
  }
 });
+
+import {batchPlan,verifyRoster} from './ledger-overview.mjs';
+function multi(t,{badNotice=false,extra=false,latest=url(8)}={}){
+ const folder=mkdtempSync(join(tmpdir(),'grouped-'));
+ t.after(()=>rmSync(folder,{recursive:true,force:true}));
+ const file=n=>join(folder,filename(n));
+ const deps=[lead,board,app,'業務改善室'].map((name,i)=>{
+  init(file(name),name);
+  return {name,url:url(i+1),file:filename(name),library_file_id:name,version:2};
+ });
+ const original=render(deps.map(d=>'- ['+d.name+']('+d.url+')').join('\n')+'\n',{departments:deps});
+ const ix={mode:'direct',cutover:{at:'t'},departments:deps,org_version:'7',
+  org_sha256:hash(original),org_directory_sha256:directoryDigest(original,deps)};
+ const date='2026-12-12',from=url(1),key=n=>'DEV-033/'+n;
+ const waiting=handoverPlan(ix,original,{name:lead,from,to:null,key:key(5),date});
+ const groups=[{name:app,from:url(3),to:url(9),date,steps:[{key:key(6),previous:'甲',successor:'乙'}]},
+  {name:lead,from,to:latest,date,steps:[5,7,8].map((n,i)=>({key:key(n),previous:'第'+(i+1),successor:'第'+(i+2)}))},
+  {name:board,from:url(2),to:null,date,steps:[{key:key(9),previous:'旧会',successor:'後継会'}]}];
+ const send=(sender,data)=>{
+  const out=bind(sender,file(sender)),k=out.send(data);
+  out.deliver(k,data.to[0],file(data.to[0]));
+ };
+ for(const g of groups)for(const s of g.steps){
+  const number=+s.key.slice(8);
+  if(number===5)send(lead,{number,caseId:'DEV-033',subject:'試験の第2スレ着任と連絡先の引き継ぎ',body:'「第1」から「第2」へ交代。旧URL '+from,to:[board]});
+  else send(g.name,handoverRequest({owner:g.name,number,from:g.from,...s}).data);
+ }
+ if(extra)send(lead,handoverRequest({owner:lead,number:12,from,previous:'第4',successor:'第5'}).data);
+ const preview=batchPlan(waiting.index,waiting.tree,groups);
+ for(const [side,lines] of Object.entries(preview.lines)){
+  const regular=side==='board';
+  send(regular?board:lead,{caseId:'DEV-033',number:regular?10:11,subject:'交代事前通知',
+   to:[regular?lead:board],body:lines.join('\n')+(badNotice&&regular?'x':'')});
+ }
+ for(const d of waiting.index.departments)d.sha256=hash(readFileSync(file(d.name)));
+ const index=audit(waiting.index,folder);
+ const base={id:'index',path:join(folder,'Kuranoe-Work-Index.json'),version:21};
+ const tree={id:'tree',path:join(folder,'Kuranoe-Organization-Tree.md'),version:8};
+ const h={kind:'batch',groups,notices:{board:key(10),lead:key(11)}};
+ writeFileSync(base.path,JSON.stringify(index));writeFileSync(tree.path,waiting.tree);
+ const get=()=>JSON.parse(read(base.path)),writes=[];
+ const run=(who,handover)=>{
+  const pins={idx:base.id,org:tree.id};
+  const s={who,ownerId:who,url:who===board?url(2):url(1),publish:who===board,pins,handover,
+   base:{...base,sha256:hash(read(base.path))},tree:{...tree,sha256:hash(read(tree.path))}};
+  const r=directoryStep(s);
+  if(r.status!=='evidence')return r.status;
+  assert.deepEqual(new Set(r.required),new Set([lead,board,app]));
+  s.proofs=r.required.map(id=>({id,path:file(id),version:2}));
+  const {phase,id}=directoryStep(s);
+  const remote=phase==='publishDirectory'?tree:base;
+  const out=prepare({...s,phase,intent:{action:'syncDirectory',id},remote});
+  assert.equal(out.request.expected_current_version,remote.version);
+  assert.equal(out.request.library_file_id,remote.id);
+  writeFileSync(remote.path,readFileSync(out.request.file));remote.version++;writes.push(remote.id);
+  return phase;
+ };
+ return {run,index,base,tree,preview,get,h,writes,old:waiting.tree};
+}
+test('三部署・連続交代・取締役会の逆方向照合を一版で公開。両境界で再開し、通常照会では変更部署だけリンクを保留',t=>{
+ const {run,index,base,tree,preview,get,h,writes,old}=multi(t);
+ assert.equal(batchPlan(index,old,[...h.groups].reverse()).tree,preview.tree);
+ assert.equal(run(board,h),'reserve');
+ assert.equal(run(lead),'awaiting-board');
+ for(let i=0;i<2;i++){
+  const v=overview(get(),read(tree.path),{stamp:{idx:base,org:tree}});
+  for(const n of [board,app,lead])assert.equal(v.links.get(n),null);
+  assert.equal(v.links.get('業務改善室'),url(4));
+  assert.equal(v.report.total.deliveries,index.pending);
+  if(!i)assert.equal(run(board),'publishDirectory');
+ }
+ assert.equal(run(lead),'confirmDirectory');
+ assert.throws(()=>run(lead),/operator binding/);assert.equal(run(board),'current');
+ assert.deepEqual(writes,['index','tree','index']);
+ const final=get(),text=read(tree.path);
+ assert.equal(text,preview.tree);assert.equal(final.org_version,'9');assert(!final.operation);
+ assert.equal(final.departments[0].url,url(8));assert.equal(final.departments[1].handoverPending.key,'DEV-033/9');
+ assert.equal(final.departments[2].url,url(9));assert(verifyRoster(final,text));
+ for(const k of [5,6,7,8,9])assert(text.includes('DEV-033/'+k+'　'));
+ assert.deepEqual(final.nextNumbers,index.nextNumbers);
+ for(const [i,d] of final.departments.entries()){
+  const before=index.departments[i];
+  for(const field of ['sha256','version','file','library_file_id','received','pendingKeys','progress'])assert.deepEqual(d[field],before[field]);
+ }
+ assert.throws(()=>run(board,h));
+});
+test('未確定から未確定への交代は最新届を保存し、以後は最新届に限って解決',t=>{
+ const {run,tree,get,h}=multi(t,{latest:null});
+ run(board,h);run(board);run(lead);
+ const d=get().departments[0],last=h.groups[1].steps.at(-1);
+ assert.equal(d.handoverPending.key,last.key);
+ const g={...h.groups[1],steps:[last],to:url(12)};
+ assert.equal(batchPlan(get(),read(tree.path),[g]).index.departments[0].url,g.to);
+ assert.throws(()=>batchPlan(get(),read(tree.path),[h.groups[1]]));
+});
+test('交代の欠落・逆順・循環・重複・誤通知・陳腐化を予約前に拒否',t=>{
+ const {run,h,writes}=multi(t);
+ for(const edit of [
+  x=>x.groups.push(x.groups[0]),x=>x.groups[1].steps.splice(1,1),
+  x=>x.groups[1].steps.reverse(),x=>x.groups[1].steps[2].successor='第1',
+  x=>x.groups[1].steps[2].successor='別の名前',x=>x.groups[1].to=url(9),
+  x=>x.groups[0].steps[0].key='DEV-033/8',x=>x.notices.lead=x.notices.board,
+  x=>delete x.notices.lead,x=>x.groups[0].from=url(1),x=>x.groups[0].name='ThreadDeck'
+ ]){
+  const b=structuredClone(h);edit(b);assert.throws(()=>run(board,b));
+ }
+ assert.equal(writes.length,0);
+ for(const opts of [{badNotice:true},{extra:true}]){
+  const b=multi(t,opts);
+  assert.throws(()=>b.run(board,b.h),opts.extra?/superseded/:/notice mismatch/);
+  assert.equal(b.writes.length,0);
+ }
+});

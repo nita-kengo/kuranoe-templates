@@ -74,13 +74,16 @@ export function syncAppendix(index,oldTree,tree,version,expectedHash,owner){
 // DEV-033. One confirmed conversation replacement, same office and ledger.
 // The board publishes a fingerprint to the coordinator before changing the
 // roster. Both sides independently reproduce exactly the same bytes.
-export function handoverPlan(index,oldTree,{name,from,to,key,date}){
+export function handoverPlan(index,oldTree,change){
+ return applyHandover(index,oldTree,change);
+}
+function applyHandover(index,oldTree,{name,from,to,key,date},steps){
  const id=url=>url?.match(/^https:\/\/chatgpt\.com\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/)?.[1];
  const pause=to===null,a=id(from),b=id(to),ds=index.departments,d=ds.find(x=>x.name===name);
  const version=Number(index.org_version)+1,links=linkMap(index,oldTree);
  if(index.operation||index.mode!=='direct'||!index.cutover?.at||!Number.isSafeInteger(version)||version<1||
     hash(oldTree)!==index.org_sha256||!sameDirectory(index,oldTree)||!a||(!pause&&!b)||a===b||d?.url!==from||
-    (d?.handoverPending&&(pause||d.handoverPending.key!==key))||
+    (d?.handoverPending&&((pause&&!(steps?.length>1))||d.handoverPending.key!==(steps?.[0].key??key)))||
     !d?.library_file_id||name==='ThreadDeck'||!Object.hasOwn(aliases,name)||
     !/^DEV-033\/[1-9]\d*$/.test(key)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||
     new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date||
@@ -93,7 +96,10 @@ export function handoverPlan(index,oldTree,{name,from,to,key,date}){
   throw Error('ambiguous predecessor');
  let count=0;
  let body,departments,template;
- if(d.handoverPending){
+ if(d.handoverPending&&pause){
+  count=1;body=base;
+  departments=ds.map(r=>r===d?{...d,handoverPending:{...d.handoverPending,key}}:r);
+ }else if(d.handoverPending){
   const {handoverPending,...rest}=d;
   if(!/^\[[^\]\n]+\]\(https:\/\/chatgpt\.com\/(?:g\/g-[^/\s]+\/)?c\/$/.test(handoverPending.template))
    throw Error('invalid roster label');
@@ -117,7 +123,9 @@ export function handoverPlan(index,oldTree,{name,from,to,key,date}){
   if(!tail.includes(match))throw Error('unrecognized history');
   tail=tail.replace(match,'\n'+JSON.stringify(['旧',...row.slice(1)])+'\n');
  }
- const tree=body.trimEnd()+'\n\n'+line+'\n\n'+tail;
+ const history=(steps??[]).slice(d.handoverPending?1:0,-1)
+  .map(s=>date+'　'+s.key+'　'+name+'の中間の交代。届出原文は台帳に保存。').join('\n\n');
+ const tree=body.trimEnd()+'\n\n'+(history?history+'\n\n':'')+line+'\n\n'+tail;
 
  const next={...index,departments,org_sha256:hash(tree),org_version:String(version),
   org_directory_sha256:directoryDigest(tree,departments)};
@@ -154,7 +162,81 @@ export function registrationPlan(ix,old,c){
  const notice='新設照合　'+[name,parent,key,url,id,version,sha256,date,target,ix.org_sha256,index.org_sha256].join('　');
  return {tree,index,notice};
 }
+// The order of offices comes from the first declaration, never from object
+// iteration order. Each group represents one uninterrupted succession.
+function seq(key){
+ assert(typeof key==='string'&&/^DEV-033\/[1-9]\d*$/.test(key)&&Number.isSafeInteger(+key.slice(8)),'declaration key');
+ return +key.slice(8);
+}
+function normalizeGroups(groups){
+ assert(Array.isArray(groups)&&groups.length,'missing changes');
+ const seen=new Set(),offices=new Set();
+ return groups.map(g=>{
+  const {name,from,to,date,steps}=g;
+  assert(!offices.has(name)&&name!=='ThreadDeck'&&Array.isArray(steps)&&steps.length,'one chain per office');
+  offices.add(name);
+  let last=0,title;
+  const titles=new Set();
+  const chain=steps.map(s=>{
+   const {key,previous,successor}=s;
+   assert(seq(key)>last&&!seen.has(key),'duplicate or out-of-order declaration');
+   seen.add(key);last=seq(key);
+   for(const t of [previous,successor])
+    assert(typeof t==='string'&&t.trim()&&t===t.trim()&&!/[\x00-\x1f\x7f]/.test(t),'invalid thread name');
+   assert(!title||title===previous,'disconnected chain');
+   titles.add(previous);
+   assert(!titles.has(successor),'cycle');
+   titles.add(successor);title=successor;
+   return {key,previous,successor};
+  });
+  const result={name,from,to,date,steps:chain};
+  assert.deepEqual(g,result,'unknown handover field');
+  return result;
+ }).sort((a,b)=>seq(a.steps[0].key)-seq(b.steps[0].key));
+}
+// Build a preview only. The final tree has one physical version, independent
+// of the number of changes. Published letters must bind this exact preview.
+export function batchPlan(ix,old,groups){
+ assert(!ix.operation&&hash(old)===ix.org_sha256,'directory changed');
+ verifyRoster(ix,old);
+ const sorted=normalizeGroups(groups);
+ let index=ix,tree=old;
+ const target=Number(ix.org_version)+1;
+ assert(Number.isSafeInteger(target)&&target>0,'bad target');
+ for(const g of sorted){
+  const {name,from,to,date,steps}=g;
+  const previous=index.departments.find(d=>d.name===name)?.handoverPending;
+  const first=steps[0].key,key=steps.at(-1).key;
+  if(previous)assert.equal(first,previous.key,'missing pending declaration');
+  for(const s of steps){
+   if(previous&&s.key===first)continue;
+   assert(!old.split('\n').some(l=>l.split('　')[1]===s.key),'already applied');
+  }
+  ({tree,index}=applyHandover(index,tree,{name,from,to,key,date},steps));
+ }
+ index={...index,org_version:String(target)};
+ verifyRoster(index,tree);
+ const digest=hash(JSON.stringify([ix.org_sha256,target,index.org_sha256,sorted]));
+ const lines={};
+ for(const g of sorted){
+  const side=g.name==='取締役会'?'lead':'board';
+  (lines[side]??=[]).push('一括交代照合　'+[g.name,g.steps.map(s=>s.key).join(','),g.from,g.to??'確認中',g.date,target,ix.org_sha256,index.org_sha256,digest].join('　'));
+ }
+ return {index,tree,groups:sorted,lines};
+}
+function verifiedBatch(ix,old,h){
+ const {groups,notices}=h;
+ assert.deepEqual(h,{kind:'batch',groups,notices});
+ const p=batchPlan(ix,old,groups);
+ assert.deepEqual(Object.keys(notices).sort(),Object.keys(p.lines).sort(),'notice direction');
+ const keys=Object.values(notices);
+ assert.equal(new Set(keys).size,keys.length,'duplicate notice');
+ const last=Math.max(...p.groups.map(g=>seq(g.steps.at(-1).key)));
+ for(const key of keys)assert(seq(key)>last,'notice must follow declarations');
+ return p;
+}
 export function directoryProposal(ix,old,h){
+ if(h.kind==='batch')return verifiedBatch(ix,old,h);
  if(h.kind==='registration'){
   assert.deepEqual(h,{kind:'registration',change:h.change,notice:h.notice});
   return registrationPlan(ix,old,h.change);
@@ -184,7 +266,7 @@ export function directoryView(index,tree,stamp){
  assert(Number.isSafeInteger(stamp.idx.version)&&Number.isSafeInteger(stamp.org.version));
  let next;
  if(h){
-  assert(op.owner==='取締役会'&&target===v+1&&/^DEV-033\/[1-9]\d*$/.test(h.notice));
+  assert(op.owner==='取締役会'&&target===v+1&&(h.kind==='batch'||/^DEV-033\/[1-9]\d*$/.test(h.notice)));
   next=directoryProposal(ix,old,h).tree;
  }else{
   next=render(old,ix);
@@ -194,7 +276,7 @@ export function directoryView(index,tree,stamp){
  assert(stamp.org.version===v?tree===old&&target===v+1:stamp.org.version===target&&tree===next);
  assert.deepEqual(op,directoryReservation(ix,{idx:stamp.idx.id,org:stamp.org.id},
    stamp.idx.version-1,op.owner,old,target,next,h));
- return {index:ix,tree:old,held:h?.change.name};
+ return {index:ix,tree:old,held:h?.kind==='batch'?h.groups.map(g=>g.name):h?.change.name};
 }
 export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},rebuild=false}={}){
  if(index?.mode!=='direct'||!index.cutover?.at||!index.departments?.length||!Number.isFinite(now))
@@ -213,7 +295,7 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
  for(const d of ds){
   const n=d.name,meta=live[n],busy=updating.has(n);
   const ambiguous=names(n,ds)!==1||ds.filter(x=>x.library_file_id===d.library_file_id).length!==1;
-  const link=n!==held&&!waitingForBoard(tree,n)&&!d.handoverPending&&!ambiguous&&links.get(d.url)===n&&[...links.values()].filter(v=>v===n).length===1&&ds.filter(x=>x.url===d.url).length===1?d.url:null;
+  const link=!(Array.isArray(held)?held.includes(n):n===held)&&!waitingForBoard(tree,n)&&!d.handoverPending&&!ambiguous&&links.get(d.url)===n&&[...links.values()].filter(v=>v===n).length===1&&ds.filter(x=>x.url===d.url).length===1?d.url:null;
   if(!link)issue(n,'リンク未確認');
   linksByName.set(n,link);
   const mismatch=Object.hasOwn(live,n)&&(!meta||meta.id!==d.library_file_id||meta.version!==d.version||
@@ -366,6 +448,12 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  const markdown=args.at(-1)==='--markdown';
  if(markdown)args.pop();
  const [idx,org,old,at,dir,meta,flag]=args,get=p=>JSON.parse(readFileSync(p,'utf8'));
+ if(idx==='batch'){
+  const p=batchPlan(get(org),readFileSync(old,'utf8'),get(at));
+  const preview={kind:'batch',groups:p.groups,lines:p.lines,target:p.index.org_version,sha256:p.index.org_sha256};
+  writeFileSync(dir,JSON.stringify(preview)+'\n',{flag:'wx',mode:0o600});
+  process.exit(0);
+ }
  if(idx==='sync-appendix'){
   const [source,before,after,version,expected,owner,target]=process.argv.slice(3);
   const result=syncAppendix(get(source),readFileSync(before,'utf8'),readFileSync(after,'utf8'),Number(version),expected,owner);
