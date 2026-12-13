@@ -15,11 +15,27 @@ jobs:
             const source = {owner: 'nita-kengo', repo: 'kuranoe-templates'};
             const result = await github.rest.repos.getContent({...source, path:'shared-changes.json'});
             const changes = JSON.parse(Buffer.from(result.data.content,'base64').toString('utf8'));
-            const issues = await github.paginate(github.rest.issues.listForRepo,{owner,repo,state:'all',creator:'github-actions[bot]',per_page:100});
+            // The authoritative markers are on the caller's current issues.
+            // A missing marker is actionable only after the final page.
+            const pending = new Map();
+            const ids = new Set();
             for (const change of changes) {
-              const marker = '<!-- kuranoe-spec:' + change.id + ' -->';
-              if (issues.some(i => !i.pull_request && i.body?.includes(marker))) continue;
+              if (typeof change.id !== 'string' || !change.id.trim() || ids.has(change.id))
+                throw Error('missing or duplicate specification ID');
+              ids.add(change.id);
               if (change.repositories && !change.repositories.includes(repo)) continue;
+              pending.set('<!-- kuranoe-spec:' + change.id + ' -->', change);
+            }
+            if (!pending.size) return;
+            for await (const {data} of github.paginate.iterator(github.rest.issues.listForRepo,
+              {owner,repo,state:'all',creator:'github-actions[bot]',per_page:100})) {
+              if (!Array.isArray(data)) throw Error('unconfirmed issue page');
+              for (const issue of data) {
+                if (issue.pull_request || !issue.body) continue;
+                for (const marker of pending.keys()) if (issue.body.includes(marker)) pending.delete(marker);
+              }
+              if (!pending.size) return;
+            }
+            for (const [marker,change] of pending) {
               await github.rest.issues.create({owner,repo,title:'次回更新で確認：' + change.title,body:[marker,change.details,'対応済み、または対象外の理由を記録して閉じてください。'].join('\n\n')});
             }
-

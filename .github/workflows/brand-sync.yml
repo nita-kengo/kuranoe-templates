@@ -25,8 +25,19 @@ jobs:
         shell: bash
         run: |
           url=https://raw.githubusercontent.com/nita-kengo/kuranoe-templates
-          curl -fsSL --retry 3 "$url/aac2f77da4862d9ad2e7c6ba431bb13f7cf8d609/apply-display-brand.py" -o "$RUNNER_TEMP/apply-brand.py"
-          curl -fsSL --retry 3 "$url/main/brand.json" -o "$RUNNER_TEMP/brand.json"
+          # Only the source checkout can supply both the live brand and
+          # the exact pinned script. Consumer checkouts keep the remote path.
+          if [[ "$GITHUB_REPOSITORY" == nita-kengo/kuranoe-templates ]]; then
+            git show HEAD:brand.json > "$RUNNER_TEMP/brand.json"
+            if [[ "$(git rev-parse HEAD:apply-display-brand.py)" == 5ed5dfcc62268439deaf69de8b2d7bbec76ea208 ]]; then
+              git show HEAD:apply-display-brand.py > "$RUNNER_TEMP/apply-brand.py"
+            else
+              curl -fsSL --retry 3 "$url/aac2f77da4862d9ad2e7c6ba431bb13f7cf8d609/apply-display-brand.py" -o "$RUNNER_TEMP/apply-brand.py"
+            fi
+          else
+            curl -fsSL --retry 3 "$url/aac2f77da4862d9ad2e7c6ba431bb13f7cf8d609/apply-display-brand.py" -o "$RUNNER_TEMP/apply-brand.py"
+            curl -fsSL --retry 3 "$url/main/brand.json" -o "$RUNNER_TEMP/brand.json"
+          fi
           python3 "$RUNNER_TEMP/apply-brand.py" "$RUNNER_TEMP/brand.json" "$PWD"
           if [[ -n "$(git status --porcelain)" ]]; then
             git config user.name 'github-actions[bot]'
