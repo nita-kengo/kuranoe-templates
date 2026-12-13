@@ -41,15 +41,18 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
  };
  // Only a successful, unambiguous live lookup of the exact immutable versions
  // may replace a pre-write body transfer. Never satisfy a readback this way.
- const metadata=async required=>{
+ const metadata=async (required,partial=false)=>{
   const lookup=tools.mcp__codex_apps__library_search;
   if(!tools.compactTurn||!lookup)return null;
   const unique=[...new Map(required.map(r=>[r.id,r])).values()];
-  if(unique.some(r=>!r.backing))return null;
+  if(!partial&&unique.some(r=>!r.backing))return null;
   if(unique.length>5){
    if(new Set(unique.map(r=>r.path.split('/').pop())).size!==unique.length)return null;
    const chunks=[];
-   for(let i=0;i<unique.length;i+=5)chunks.push(metadata(unique.slice(i,i+5)));
+   for(let i=0;i<unique.length;i+=5){
+    const page=unique.slice(i,i+5);
+    chunks.push(metadata(page,partial).then(rows=>rows??(partial?Array(page.length).fill(null):null)));
+   }
    const pages=await Promise.all(chunks);
    return pages.every(Boolean)?pages.flat():null;
   }
@@ -65,14 +68,17 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
   const rows=[];
   for(const r of unique){
    const hits=data.results.filter(x=>x?.library_file_id===r.id||x?.name===name(r));
-   if(hits.length!==1)return null;
+   if(hits.length!==1){if(!partial)return null;rows.push(null);continue}
    const x=hits[0];
    if(!valid(x)||!['number','string'].includes(typeof x.version_id)||x.library_file_id!==r.id||x.name!==name(r)||!x.version_id&&x.version_id!==0||
       !/^(0|[1-9]\d*)$/.test(String(x.version_id))||!Number.isSafeInteger(Number(x.version_id))||
       Number(x.version_id)<r.version||!r.sha256||!r.backing||!x.file_id||
       x.metadata?.version_id!=null&&String(x.metadata.version_id)!==String(x.version_id)||
-      x.metadata?.file_id!=null&&x.metadata.file_id!==x.file_id)return null;
-   if(Number(x.version_id)===r.version&&x.file_id!==r.backing)return null;
+      x.metadata?.file_id!=null&&x.metadata.file_id!==x.file_id||
+      Number(x.version_id)===r.version&&x.file_id!==r.backing){
+    if(!partial)return null;
+    rows.push(null);continue;
+   }
    rows.push({id:r.id,version:Number(x.version_id),file:x.name});
   }
   return rows;
@@ -156,7 +162,12 @@ finally:
   return (await Promise.all(pages)).flat();
  };
  const current=async required=>{
-  const rows=await metadata(required)??await many(required.map(r=>r.id));
+  // New files can have a null version in search. Resolve each gap by a
+  // fresh fixed-ID read. A missing version is never interpreted as zero.
+  const live=await metadata(required,true);
+  const missing=required.filter((r,i)=>live?.[i]?.id!==r.id);
+  const fetched=await many(missing.map(r=>r.id));
+  const rows=required.map((r,i)=>live?.[i]?.id===r.id?live[i]:fetched.find(x=>x.id===r.id));
   if(required.some((r,i)=>rows[i]?.id!==r.id||rows[i].version!==r.version||rows[i].sha256&&rows[i].sha256!==r.sha256))
    throw Error('inputs changed, read again');
   return {rows:rows.map((r,i)=>({...r,file:required[i].path.split('/').pop()})),required};
@@ -217,9 +228,9 @@ finally:
   let prior=[];
   try{
    const cached=JSON.parse(await shell('cat -- '+quote(file),30000));
-   if(cached.length===ids.length&&cached.every((r,i)=>r.id===ids[i]&&r.backing)){
-    const live=await metadata(cached);
-    if(live)prior=cached.map((r,i)=>live[i].version===r.version?r:null);
+   if(cached.length===ids.length&&cached.every((r,i)=>r.id===ids[i])){
+    const live=await metadata(cached,true);
+    if(live)prior=cached.map((r,i)=>live[i]?.id===r.id&&live[i].version===r.version?r:null);
    }
   }catch{}
   const missing=ids.filter((id,i)=>!prior[i]),readbacks=await many(missing);

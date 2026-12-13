@@ -44,7 +44,7 @@ async function setup(t){
   exec_command:async({cmd})=>{try{return {output:execSync(cmd,{encoding:'utf8',stdio:'pipe'}),exit_code:0}}
    catch(e){return {exit_code:1,output:String(e.stderr)}}},
   mcp__codex_apps__library_search:async()=>({structuredContent:{results:[...map.values()].map(r=>({
-   library_file_id:r.id,file_id:r.backing,version_id:String(r.version),name:basename(r.path)}))}}),
+   library_file_id:r.id,file_id:r.backing,version_id:service.noVersion===r.id?null:String(r.version),name:basename(r.path)}))}}),
   mcp__codex_apps__library_replace_library_file:async req=>{
    const {library_file_id:id,expected_current_version:v}=req;
    if(v!==map.get(id).version||service.fail===id)return {isError:true,structuredContent:{}};
@@ -145,4 +145,22 @@ test('別案件への同時発便。対象が異なれば双方が完了し、�
  const snap=await x.snapshot();
  assert.equal(snap.pending.length,0);assert.equal(read(snap.path).letters,5);
  await x.rollback();
+});
+
+test('版番号欠落時に該当ファイルだけを再読し、確定前にも再検証。欠落を0と推定しない',async t=>{
+ const x=await setup(t);
+ await x.snapshot();
+ x.service.noVersion='seq0';
+ x.reads.length=0;
+ const result=await x.snapshot();
+ assert.equal(result.fetched,1);
+ assert.deepEqual(x.reads,['idx','org','seq0','seq0']);
+ x.service.noVersion=board;
+ assert.equal((await x.apply(lead,send)).status,'verified');
+ const changed=await x.snapshot();
+ assert.equal(changed.fetched,4);
+ assert.equal(read(changed.path).nextNumbers['DEV-700'],2);
+ const bad=x.map.get(board);
+ x.map.set(board,{...bad,version:0});
+ await assert.rejects(x.snapshot());
 });
