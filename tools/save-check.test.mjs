@@ -1454,7 +1454,7 @@ test('後継名候補は受信確認に同梱し通常時には返さない',asy
  const read=async titleHint=>JSON.parse(readFileSync((await host.inspectTurn({...a.input,purpose:'check',local:{titleHint}})).path));
  const normal=await read(false),hint=await read(true);
  assert.equal(normal.titleHint,undefined);
- assert.deepEqual(hint.titleHint,{key,previous,successor:'■【試験】開発13'});
+ assert.deepEqual(hint.titleHint,{key,owner:who,previous,successor:'■【試験】開発13'});
  assert.equal(normal.cursor,hint.cursor);
  assert.deepEqual(normal.letters,hint.letters);
 });

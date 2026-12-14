@@ -652,7 +652,7 @@ test('手動設定の完了待ちと改名後の古い回答は検索前に停�
  assert.equal(prepare(input).status,'matched');
 });
 
-import {scope,notice,check as checkTitle} from './rename.mjs';
+import {scope,notice,check as checkTitle,confirmedRole} from './rename.mjs';
 test('本人の改名通知は同一登録に限定し、重複と改ざんを区別する',t=>{
  const {ix,original,input}=ui(t);
  const key=scope(original,ix,app,input.from),first=notice(key,'●新名10');
@@ -688,4 +688,32 @@ test('本人が先に設定した正式名をそのまま照合し、推定名�
  assert.throws(()=>prepare({...own,confirmedTitle:input.successor}),/manual title/);
  opened.userMatched=false;
  assert.equal(prepare(own).status,'pending');
+});
+test('後継名と登録担当を一緒に用意し、設定済みの同名だけ担当を継承',t=>{
+ const {ix,original,input}=ui(t);
+ const key=scope(original,ix,app,input.from);
+ const record=notice(key,'◯試験12',null,app);
+ const candidate=checkTitle(key,record,app);
+ assert.deepEqual(candidate,{owner:app,previous:'◯試験12',successor:'◯試験13'});
+ for(const title of [undefined,'','はい','◯試験12','■試験13','◯試験14'])
+  assert.throws(()=>confirmedRole(key,record,app,title));
+ assert.deepEqual(confirmedRole(key,record,app,'◯試験13'),{status:'role-only',owner:app,title:'◯試験13'});
+ assert.throws(()=>confirmedRole(key,record,lead,'◯試験13'));
+ assert.throws(()=>confirmedRole(key,{...record,owner:lead},lead,'◯試験13'));
+ assert.throws(()=>confirmedRole(scope(original,ix,board,ix.departments.find(d=>d.name===board).url),record,board,'◯試験13'));
+ const changed=notice(key,'新名称',record);
+ assert.equal(changed.owner,app);
+ assert.throws(()=>confirmedRole(key,changed,app,'◯試験13'));
+ assert.equal(confirmedRole(key,changed,app,'新名称2').owner,app);
+});
+test('担当欄のない既存の改名記録は照合済みの登録を使い、再保存しない',t=>{
+ const {ix,original,input}=ui(t);
+ const key=scope(original,ix,app,input.from);
+ const old=notice(key,'旧名');
+ assert.equal(notice(key,'旧名',old,app),old);
+ assert.deepEqual(confirmedRole(key,old,app,'旧名2'),{status:'role-only',owner:app,title:'旧名2'});
+ assert.throws(()=>confirmedRole(key,old,undefined,'旧名2'));
+ const changed=notice(key,'新名',old,app);
+ assert.equal(changed.owner,app);
+ assert.equal(changed.parent,old.digest);
 });

@@ -102,7 +102,15 @@ test('着任だけで後継名の確認経路を区別し、常時指示と合�
  assert.match(guide,/再採番・再提示・設定確認の質問をせず/);
  assert.match(guide,/タイトル表示だけ、担当名だけ、候補の相談、引用、他スレの記載、未設定の明言は対象外/);
  assert.match(guide,/AIが提案する場合：.*この名前に設定しましたか？.*提示後に本人が設定完了を明言した場合.*だけ移行開始/);
- assert.match(guide,/どちらの場合も設定確認後、.*旧登録と既存届を再照合.*会話ID・正式名・本人発言を照合/);
+ assert.match(guide,/どちらの場合も名前の設定確認と同時に.*旧登録と既存届を再照合.*会話ID・正式名・本人発言を照合/);
  assert.doesNotMatch(p.prompt,/設定確認済み/);
  assert.equal(p.program.routes['はい'],undefined);
+});
+test('設定完了で担当確定。自動タイトル・候補の表示だけでは着任しない',()=>{
+ const guide=p.cards['着任'];
+ assert.match(guide,/一意に定まる担当を本人指定として同時に確定/);
+ assert.match(guide,/担当名と次スレ名を一組で残す/);
+ assert.match(guide,/どちらの場合も名前の設定確認と同時に前スレの担当を継承/);
+ assert.match(guide,/自動タイトルや候補表示だけでは確定しない/);
+ assert.match(guide,/権限・URL・受領状況は別途照合/);
 });

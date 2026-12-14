@@ -305,5 +305,11 @@
     "title": "後継スレの名前を本人が先に設定した場合の二重確認を省略",
     "details": "着任 R17 で本人による正式名と後継の明示を確認。AI提案時の設定完了待ちと両経路の直通先照合を project-policy.test.mjs と handover.test.mjs で検査。アプリの改修は不要。",
     "repositories": ["kuranoe-templates"]
+  },
+  {
+    "id": "dev033-successor-owner-20261214",
+    "title": "前スレが次スレ名と担当名を一緒に準備",
+    "details": "同じ担当の後継では名前の設定と同時に担当も確定。旧記録の読み取りと別部署・古い候補の拒否を handover.test.mjs、受信確認時の候補を save-check.test.mjs で検証。アプリの改修は不要。",
+    "repositories": ["kuranoe-templates"]
   }
 ]

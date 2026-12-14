@@ -163,7 +163,7 @@ export async function view(s){
     const previous=row.subject.slice('件名　通常交代届　'.length);
     const successor=nextName(previous);
     if(successor && row.original.split('\n').includes('後継スレ　'+previous))
-     result.titleHint={key:row.key,previous,successor};
+     result.titleHint={key:row.key,owner:owner.name,previous,successor};
    }
   }
   if(token)result.token=token;
