@@ -215,7 +215,9 @@ export function stage(index,dir,owner,url,req,output,actual){
    assert.deepEqual(Object.keys(data).sort(),['items','records']);assert(data.items.length);
    key=actor.batch(data.items,data.records);
   }else{
-   assert.deepEqual(Object.keys(data),['items']);key=actor.receiveMany(data.items);
+   const directoryOnly=data.directoryOnly===true;
+   assert.deepEqual(Object.keys(data).sort(),directoryOnly?['directoryOnly','items']:['items']);
+   key=actor.receiveMany(data.items,directoryOnly);
   }
  }else if(action==='receive'){
   key=data.key;assert(actor.receive(key,data.summary,data.digest),'already received');

@@ -18,7 +18,7 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms
   if(transition){
    // A verified transition may install the office, or deliver the exact notice.
    if(!allowTransition||source.kind!=='manual'||!who||who!==source.designatedOwner||
-      !url||url!==source.succession?.from||!ownerId||ownerId!==source.succession.ownerId||
+      !url||(source.succession?.from!==undefined&&url!==source.succession.from)||!ownerId||ownerId!==source.succession.ownerId||
       !source.conversationUrl||source.conversationUrl===url||pending!==true||confirmedUrl!==undefined)stop();
    return;
   }
@@ -237,7 +237,7 @@ finally:
   if(build.status==='pending')return {status:'reconcile',operation:build.operation,key:build.key,owner:build.owner};
   const result=delivery=>({status:'verified',operation:id,attempt:expected?2:1,done:base,
    versions:Object.fromEntries(names.map((n,i)=>[n,rows[i]])),lane:true,...(delivery?{delivery}:{} )});
-  const delivered=({key,digest,original})=>result({key,digest,original,state:'delivered',rechecked:true,stamps:names.map((n,i)=>[n,rows[i].version])});
+  const delivered=({key,digest,original,boardAction})=>result({key,digest,original,...(boardAction?{boardAction}:{}),state:'delivered',rechecked:true,stamps:names.map((n,i)=>[n,rows[i].version])});
   if(build.status==='confirmed')return result();
   if(build.status==='complete')return delivered(build);
   if(build.status!=='staged'||build.id!==id)throw Error('invalid stage');
@@ -420,10 +420,10 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   // Route once, on the existing cache lookup. Neither the text nor the
   // transient number-selection state belongs in an audit or cached cursor.
   const route=input.message===undefined?null:await invoke('route',{...cfg,message:input.message});
-  if(transition&&route&&['next','overview'].includes(route.command))throw Error('handover check only');
+  if(transition&&route&&['next','overview','directory'].includes(route.command))throw Error('handover check only');
   if(route?.plan?.blocked)throw Error('正本参照・設定印不一致');
   const label=route?{command:route.command,...(route.plan?{plan:route.plan}:{})}:{};
-  if(route)cfg.purpose=['next','overview'].includes(route.command)?route.command:'check';
+  if(route)cfg.purpose=route.command==='directory'?'next':['next','overview'].includes(route.command)?route.command:'check';
   if(cfg.purpose==='check'&&route&&(transition||cfg.local?.titleHint===true))cfg.repositoryCheck=true;
   const wrap=(r,fetched)=>{
    if(typeof r==='string')return {...label,path:r,fetched};

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
-import {hash,handoverRequest,handoverClaim} from './work-ledger.mjs';
+import {hash,handoverRequest,handoverClaim,bareTitle,newDeclaration,inlineHandover} from './work-ledger.mjs';
 import {nextName} from './role.mjs';
 import {verifyRoster} from './ledger-overview.mjs';
 import {rejectConflict} from './workspace.mjs';
@@ -49,7 +49,7 @@ function checkInput(index,tree,input){
  const d=index.departments.find(x=>x.name===owner);
  assert(d&&owner!=='ThreadDeck'&&d.library_file_id===ownerId&&ownerId&&d.url===from,'owner mismatch');
  assert(['start','review','supplement'].includes(mode)&&who===(mode==='review'?reviewer(owner):owner),'invalid role');
- assert(title(previous)&&title(successor)&&previous!==successor,'titles required');
+ assert(title(successor)&&(previous==null||title(previous)&&bareTitle(previous)!==bareTitle(successor)),'titles required');
  const refs=[...tree.matchAll(/^\s*-\s+\[[^\]\n]+\]\(https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9-]+)?\/c\//gm)];
  assert(typeof project==='string'&&pid.test(project)&&refs.every(r=>r[1]===project),'project mismatch');
 }
@@ -58,18 +58,20 @@ function checkInput(index,tree,input){
 // confirmed title pair. Never infer either one from the proposed letter.
 export function verifySuccession(index,tree,{who,url,ownerId,source,link,request}){
  const {kind,designatedOwner,conversationUrl,succession:h}=source;
- assert(kind==='manual'&&designatedOwner===who&&h.ownerId===ownerId&&h.from===url&&
+ assert(kind==='manual'&&designatedOwner===who&&h.ownerId===ownerId&&(h.from===undefined||h.from===url)&&
   conversationUrl&&conversationUrl!==url,'successor origin');
  const {project,previous,successor,confirmedTitle,observation:o}=h;
- const fields={mode:'start',project,previous,successor,confirmedTitle,observation:o};
+ const fields={mode:'start',project,...(previous===undefined?{}:{previous}),successor,confirmedTitle,observation:o};
  const input={...fields,who,owner:who,ownerId,from:url};
  checkInput(index,tree,input);
- assert(confirmedTitle===successor&&title(previous)&&!/(?:…|\.\.\.)$/.test(previous),'confirmation required');
+ assert(confirmedTitle===successor&&title(successor)&&!/(?:…|\.\.\.)$/.test(successor),'confirmation required');
+ if(previous!=null&&h.expectedOffice===undefined){
  const prior=o.rows.filter(r=>{
   const m=typeof r.href==='string'&&r.href.match(scoped);
   return m&&m[1]===project&&direct+m[2]===url;
  });
- assert(prior.length===1&&prior[0].name===previous,'previous conversation');
+ assert(prior.length===1&&bareTitle(prior[0].name)===bareTitle(previous),'previous conversation');
+ }
  const result=identify(input,index,tree);
  assert(result.status==='matched'&&result.url===conversationUrl,'successor conversation');
  rejectConflict(tree,{who,url:conversationUrl});
@@ -90,18 +92,19 @@ export function prepareLink(index,tree,input){
   assert(!declaration,'reuse existing declaration');
   // Use only the already supplied project rows and the verified predecessor ID.
   const o=input.observation;
-  if(o?.complete===true&&o.project===input.project&&Array.isArray(o.rows)){
+  if(previous!=null&&o?.complete===true&&o.project===input.project&&Array.isArray(o.rows)){
    const old=o.rows.filter(r=>{
     const m=typeof r?.href==='string'&&r.href.match(scoped);
     return m&&m[1]===input.project&&direct+m[2]===from;
    });
    if(old.length>1)return {...pending('ambiguous-previous'),request:null};
-   if(old.length===1&&old[0].name!==previous){
+   if(old.length===1&&bareTitle(old[0].name)!==bareTitle(previous)){
     const seen=old[0].name;
     const candidate=title(seen)&&!/(?:…|\.\.\.)$/.test(seen)?nextName(seen):null;
     return {...pending('previous-title-changed'),observed:candidate?seen:null,candidate,request:null};
    }
   }
+  if(result.status!=='matched'&&previous==null)return {...result,request:null};
   return {...result,reviewer:reviewer(owner),request:handoverRequest({owner,number,from,previous,successor,link:result})};
  }
  // Existing paired originals, already checked by the ledger host. Allow
@@ -110,6 +113,14 @@ export function prepareLink(index,tree,input){
  assert(m&&/^DEV-033\/[1-9]\d*$/.test(m.key)&&m.sender===owner&&m.recipient===reviewer(owner)&&
   hash(m.original)===m.digest&&m.original===m.paired,'unconfirmed declaration');
  const lines=m.original.split('\n'),body=lines.slice(4).join('\n');
+ const compact=newDeclaration(body);
+ if(compact){
+  const wanted=handoverRequest({owner,number:Number(m.key.slice(8)),successor,link:{status:'matched',url:compact.url}}).data;
+  assert(m.original===['案件 DEV-033 ／ 便 '+m.key.slice(8).padStart(2,'0')+' ／ 未処理','送信元　'+owner,
+   '宛先　'+wanted.to[0],'件名　'+wanted.subject,wanted.body].join('\n'),'declaration mismatch');
+  if(mode==='supplement')return {status:'already_reported',request:null};
+  return {...(result.url&&result.url!==compact.url?pending('conflict'):result),key:m.key};
+ }
  const expected=handoverRequest({owner,number:Number(m.key.slice(8)),from,previous,successor}).data;
  const seq=m.key.slice(8);
  assert(lines[0]==='案件 DEV-033 ／ 便 '+seq.padStart(2,'0')+' ／ 未処理'&&lines[1]==='送信元　'+owner&&
@@ -119,7 +130,7 @@ export function prepareLink(index,tree,input){
   (!extra||extra==='\n後継URL確認中　届出先で会話一覧を照合してください。'||
    (handoverClaim(body)&&extra==='\n後継直通URL　'+handoverClaim(body)));
  assert(standard||(mode==='review'&&m.legacyChecked===true&&body.includes(from)&&
-  body.includes('「'+previous+'」から「'+successor+'」へ')),'declaration mismatch');
+  (body.includes('「'+previous+'」から「'+successor+'」へ')||inlineHandover(body,previous,from,successor))),'declaration mismatch');
  const declared=handoverClaim(body);
  assert(!declared||declared!==from,'old URL');
  if(declared&&declared!==result.url)result=pending(result.url?'conflict':result.reason);

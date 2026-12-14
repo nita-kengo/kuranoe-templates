@@ -118,9 +118,21 @@ function recordJob(db,owner,{event,job:k,kind,text,state,decision,next,assignee,
  job(db,k,owner);note(db,id,k,kind,raw,'owner',now);
  run(db,'UPDATE jobs SET state=?,decision=?,next_step=?,assignee=?,hold_reason=?,resume_when=?,artifact=?,updated=? WHERE job=?',...fields,now,k);return true;
 }
-function acceptMany(db,owner,items,now){
+// Only an addressed, typed notice qualifies. Mentions in ordinary mail never qualify.
+export function directoryNotice({original,key,sender}){
+ const [id,src,to,subject,...body]=original.split('\n');
+ const [job,n]=key.split('/');
+ if(sender==='取締役会'||sender==='ThreadDeck'||src!=='送信元　'+sender||to!=='宛先　取締役会'||
+    id!=='案件 '+job+' ／ 便 '+n.padStart(2,'0')+' ／ 未処理')return false;
+ if(/^件名　(?:通常交代届|交代届|着任届|新設届|新設着任届)(?:　\S.*)?$/u.test(subject))return true;
+ if(job==='DEV-033'&&/^件名　後継URL補足　DEV-033\/[1-9]\d*$/.test(subject))return true;
+ return sender==='開発統括'&&body.some(l=>/^新設照合　[^　]+　[^　]+　[A-Z0-9-]+\/\d+　/.test(l));
+}
+function acceptMany(db,owner,items,now,directoryOnly=false){
  assert(owner!=='ThreadDeck'&&Array.isArray(items)&&items.length>0);
- const pending=rows(db,'SELECT key FROM inbox ORDER BY (SELECT m.rowid FROM mail m WHERE m.key=inbox.key) LIMIT ?',items.length);
+ if(directoryOnly)assert.equal(owner,'取締役会');
+ const pending=directoryOnly?rows(db,'SELECT m.key,m.sender,m.original FROM inbox i JOIN mail m USING(key) WHERE i.recipient=? ORDER BY m.rowid',owner).filter(directoryNotice):
+  rows(db,'SELECT key FROM inbox ORDER BY (SELECT m.rowid FROM mail m WHERE m.key=inbox.key) LIMIT ?',items.length);
  assert.deepEqual(items.map(x=>x.key),pending.map(x=>x.key),'stale or unordered batch');
  for(const x of items){
  assert.deepEqual(Object.keys(x).sort(),['digest','key','summary']);
@@ -139,13 +151,33 @@ export function handoverClaim(body){
  assert(lines.length===1&&directLink.test(url),'invalid successor link');
  return url;
 }
-export function handoverRequest({owner,number,from,previous,successor,link,parent}){
+export const bareTitle=t=>t.replace(/^[○◯〇●◎■□◆◇★☆]+/u,'');
+const continuity='本人指定に基づき、同じ担当・責任範囲・宛名・既存台帳を継承します。';
+export function inlineHandover(body,previous,from,successor){
+ const all=[...body.matchAll(/「([^「」\n]+)」（旧URL ([^）\s]+)）から「([^「」\n]+)」へ/g)];
+ return all.length===1&&body.split('（旧URL').length===2&&all[0][2]===from&&
+  bareTitle(all[0][1])===bareTitle(previous)&&all[0][3]===successor;
+}
+export function newDeclaration(body){
+ const lines=body.split('\n');
+ if(lines.length!==3||lines[1]!==continuity||!lines[0].startsWith('後継スレ　')||!lines[2].startsWith(linkField))return null;
+ const title=lines[0].slice('後継スレ　'.length),url=handoverClaim(body);
+ assert(title&&title===title.trim()&&url,'invalid declaration');
+ return {title,url};
+}
+export function handoverRequest({owner,number,from,previous,successor,link,parent,legacy=false}){
  assert(Object.hasOwn(aliases,owner)&&owner!=='ThreadDeck'&&Number.isSafeInteger(number)&&number>0);
+ if(link?.status==='matched'&&!legacy&&parent===undefined){
+  assert(directLink.test(link.url)&&link.url!==from&&typeof successor==='string'&&successor.trim()===successor&&
+   bareTitle(successor)&&!/[\r\n]/.test(successor),'invalid successor');
+  return {action:'send',data:{caseId:'DEV-033',number,to:[owner==='取締役会'?'開発統括':'取締役会'],
+   subject:'通常交代届　'+successor,body:['後継スレ　'+successor,continuity,linkField+link.url].join('\n')}};
+ }
  assert(/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(from));
  for(const title of [previous,successor])assert(typeof title==='string'&&title.trim()===title&&title&&!/[\r\n]/.test(title));
  assert(previous!==successor);
  const to=[owner==='取締役会'?'開発統括':'取締役会'];
- const parts=['旧スレ　'+previous,'登録済み旧URL　'+from,'後継スレ　'+successor,'本人指定に基づき、同じ担当・責任範囲・宛名・既存台帳を継承します。'];
+ const parts=['旧スレ　'+previous,'登録済み旧URL　'+from,'後継スレ　'+successor,continuity];
  if(link){
   assert(link.status==='matched'&&typeof link.url==='string'&&directLink.test(link.url)&&link.url!==from||
     link.status==='pending'&&link.url===null,'invalid link status');
@@ -167,7 +199,7 @@ export function bind(owner,path) {
    assert(owner!=='ThreadDeck'&&summary?.trim()&&expectedDigest);
    return me(db=>accept(db,owner,key,summary,expectedDigest,stamp()));
   },
-  receiveMany(items){return me(db=>acceptMany(db,owner,items,stamp()))},
+  receiveMany(items,directoryOnly=false){return me(db=>acceptMany(db,owner,items,stamp(),directoryOnly))},
   batch(items,records){
    assert(owner!=='ThreadDeck'&&Array.isArray(items)&&Array.isArray(records)&&records.length);
    assert(new Set(records.map(r=>r.job)).size===records.length,'one decision per job');

@@ -102,7 +102,7 @@ test('着任だけで後継名の確認経路を区別し、常時指示と合�
  assert.match(guide,/再採番・再提示・設定確認の質問をせず/);
  assert.match(guide,/タイトル表示だけ、担当名だけ、候補の相談、引用、他スレの記載、未設定の明言は対象外/);
  assert.match(guide,/AIが提案する場合：.*この名前に設定しましたか？.*提示後に本人が設定完了を明言した場合.*だけ移行開始/);
- assert.match(guide,/どちらの場合も名前の設定確認と同時に.*旧登録と既存届を再照合.*会話ID・正式名・本人発言を照合/);
+ assert.match(guide,/どちらの場合も名前の設定確認と同時に.*会話ID・正式名・本人発言を照合.*前任の登録・公開を待たず.*旧名・旧URLの取得・再送は不要/);
  assert.doesNotMatch(p.prompt,/設定確認済み/);
  assert.equal(p.program.routes['はい'],undefined);
 });
@@ -128,7 +128,7 @@ test('後継名の確認を最終回答の一問にまとめ、二択の回答�
  assert.match(guide,/最終回答にまとめ、末尾に.*単一選択アンケート.*文字入力は不要/);
  assert.match(guide,/使えない環境でのみ、.*request_user_input_async/);
  assert.match(guide,/未回答・初期選択・時間経過では開始しない/);
- assert.match(guide,/旧名の表示差異.*どの質問への回答かを区別/);
+ assert.match(guide,/別の二択確認も.*どの質問への回答かを区別/);
  assert.doesNotMatch(p.prompt,/ask_user_input|request_user_input_async/);
  for(const input of [...q.options,'','はい、設定しました。']){
   for(const options of [{},{awaitingNumber:true},{quoted:true},{inEnvelope:true}]){
@@ -157,4 +157,14 @@ test('音声入力の句点は登録済みの単独合図に1個だけ。選択�
  assert.equal(policy.classify(extra,name+'。。'),'other');
  assert.throws(()=>policy.compile(src.replace('「。」が1つ','「。」が2つ')),/正本参照/);
  assert.throws(()=>policy.compile(src.replace('「次の1件」','「次。」')),/正本参照/);
+});
+test('組織図更新は取締役会への名乗り付き一行のみ。完了通知・引用・便・別部署では起動しない',()=>{
+ const who='取締役会',name='◯【担当】アプリ基盤プロジェクト14',msg=name+'スレです。更新願います。';
+ assert.equal(classifyCommand(msg,{who}),'directory');
+ assert.equal(policy.directoryCaller(msg),name);
+ for(const text of ['更新願います','完了せり','「'+msg+'」',msg+'追記',msg+'\n'+msg,'スレです。更新願います。'])
+  assert.equal(classifyCommand(text,{who}),'other');
+ for(const options of [{who:'開発統括'},{who,quoted:true},{who,inEnvelope:true},{}])assert.equal(classifyCommand(msg,options),'other');
+ assert.match(policy.plan(p,p.stamp,'directory').detail,/完了せり/);
+ assert.equal(classifyCommand('次',{who}),'next');
 });

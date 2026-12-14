@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdirSync,renameSync,mkdtempSync,existsSync,rmdirSync} from 'node:fs';
 import {join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {hash,filename,jobVersion} from './work-ledger.mjs';
+import {hash,filename,jobVersion,directoryNotice} from './work-ledger.mjs';
 import {nextName} from './role.mjs';
 import {prepareLink} from './handover-link.mjs';
 import policyCompiler from './project-policy.cjs';
@@ -15,7 +15,7 @@ import {overview,formatOverview,verifyRoster} from './ledger-overview.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {checkOriginals} from './inbox-check.mjs';
 import repos from './repository-directory.cjs';
-import {checkOffice} from './ledger-lanes.mjs';
+import {checkOffice,office} from './ledger-lanes.mjs';
 
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
@@ -164,7 +164,7 @@ export async function view(s){
    const ix=get(base.path),owner=ix.departments.find(d=>d.name===s.who);
    const dest=s.who==='取締役会'?'開発統括':'取締役会';
    const row=cx.prepare("select key,subject,original,digest from sent where job='DEV-033' and sender=? and recipient=? and subject like '件名　通常交代届　%' order by seq desc limit 1").get(s.who,dest);
-   if(row && owner && !owner.handoverPending && !ix.operation && hash(row.original)===row.digest){
+   if(row && owner && !ix.operation && hash(row.original)===row.digest){
     const previous=row.subject.slice('件名　通常交代届　'.length);
     const successor=nextName(previous);
     if(successor && row.original.split('\n').includes('後継スレ　'+previous))
@@ -177,12 +177,17 @@ export async function view(s){
    const ix=get(base.path),owner=ix.departments.find(d=>d.name===s.who);
    const dest=s.who==='取締役会'?'開発統括':'取締役会';
    const notice=cx.prepare("select key,subject,recipient from sent where job='DEV-033' and sender=? and recipient=? and (subject like '件名　通常交代届　%' or (instr(subject,?)>0 and (subject like '%交代届' or subject like '%着任%'))) order by seq desc limit 1").get(s.who,dest,s.who);
-   result.resume={who:s.who,versions:stamp.map(r=>r.version),url:owner.handoverPending?'pending':'registered',
+   result.resume={who:s.who,expectedOffice:office(ledger)?.operation??null,versions:stamp.map(r=>r.version),url:owner.handoverPending?'pending':'registered',
     ...(s.who==='ThreadDeck'?{}:{linkCheck:{tool:'handover-link.mjs',reviewer:dest,prior:owner.handoverPending?.key??null}}),
     ...(s.link?{preview:linkPreview(s,cx,ix,readFileSync(tree.path,'utf8'))}:{}),
     notice:notice??null,frozen:s.who==='ThreadDeck',frozenJobs:jobs.filter(x=>x.state==='凍結').map(x=>x.job),busy:ix.operation?.owner};
   }
   if(['next','resume'].includes(s.purpose)){
+   if(s.purpose==='next'&&s.who==='取締役会'){
+    result.directoryKeys=letters.filter(directoryNotice).map(r=>r.key);
+    result.linkChecks=get(base.path).departments.filter(r=>r.handoverPending&&r.name!=='ThreadDeck')
+     .map(r=>({owner:r.name,key:r.handoverPending.key,reviewer:r.name==='取締役会'?'開発統括':'取締役会'}));
+   }
    result.jobs=jobs.filter(j=>prior?.jobs[j.job]!==history.jobs[j.job]);
    if(s.purpose==='resume'){
     const unknown=j=>j.state==='状態未確認'&&j.assignee===s.who&&![j.next,j.decision,j.hold,j.resume,j.artifact].some(Boolean);
@@ -214,13 +219,14 @@ export async function view(s){
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const s=get(0);
  if(process.argv[2]==='route'){
-  const command=classifyCommand(s.message.text,s.message.options);
+  const command=classifyCommand(s.message.text,{...s.message.options,who:s.who});
   let plan;
   if(s.message.stamp!==undefined){
    const p=policyCompiler.current();
    // Reject an old settings field before opening an inbox or authorizing work.
    plan=p.stamp===s.message.stamp?policyCompiler.plan(p,s.message.stamp,command):{blocked:true};
   }
+  if(command==='directory'&&plan&&!plan.blocked)plan.requester=policyCompiler.directoryCaller(s.message.text);
   console.log(JSON.stringify({command,plan,prior:cached(s)}));
  }else if(process.argv[2]==='cache')console.log(JSON.stringify(cached(s)));
  else{

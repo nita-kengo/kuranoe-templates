@@ -6,7 +6,7 @@ import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,mkdirSync,
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {hydrate,observe} from './ledger-lanes.mjs';
-import {hash,filename,inspect,bind,handoverClaim} from './work-ledger.mjs';
+import {hash,filename,inspect,bind,handoverClaim,newDeclaration,inlineHandover,bareTitle} from './work-ledger.mjs';
 import {reconcile,summary,stage,directoryReservation} from './direct-ledger.mjs';
 import {sameDirectory,render,split,rejectConflict} from './workspace.mjs';
 import {syncAppendix,handoverPlan,directoryProposal} from './ledger-overview.mjs';
@@ -136,11 +136,18 @@ function verifyNotice(h,proposal,approval){
  need(/^DEV-033\/[1-9]\d*$/.test(h.notice)&&Number(h.notice.split('/')[1])>Number(h.change.key.split('/')[1])&&
   lines.length===1&&lines[0]===proposal.notice,'notice mismatch');
 }
+function checkedDeclaration(raw,key,sender,recipient){
+ const parsed=newDeclaration(raw.split('\n').slice(4).join('\n'));
+ if(parsed)need(/^DEV-033\/[1-9]\d*$/.test(key)&&recipient===(sender==='取締役会'?'開発統括':'取締役会')&&
+  raw.split('\n').slice(0,4).join('\n')===['案件 DEV-033 ／ 便 '+key.slice(8).padStart(2,'0')+' ／ 未処理',
+   '送信元　'+sender,'宛先　'+recipient,'件名　通常交代届　'+parsed.title].join('\n'),'invalid declaration header');
+ return parsed;
+}
 function verifyLetters(owner,h,proposal){
  const {name,key,from}=h.change,board='取締役会',lead='開発統括',self=name===board;
  const letter=(k,s,r)=>confirmedLetter(h.evidence.path,owner,k,s,r);
  const declaration=letter(key,name,self?lead:owner===board||name===owner?board:owner);
- need(declaration.includes(from),'handover declaration');
+ need(checkedDeclaration(declaration,key,name,self?lead:owner===board||name===owner?board:owner)||declaration.includes(from),'handover declaration');
  const claim=handoverClaim(declaration);
  need(!claim||h.change.to===null||claim===h.change.to,'successor URL mismatch');
  const approval=letter(h.notice,self?lead:board,self?board:lead);
@@ -188,8 +195,10 @@ function checkChain(g,paired,proofs){
   };
   const old=[...body.matchAll(/「([^「」\n]+)」から「([^「」\n]+)」へ/g)];
   const structured=lines.some(l=>/^(旧スレ|後継スレ|登録済み旧URL)　/.test(l));
-  const same=structured?exact('旧スレ',s.previous)&&exact('後継スレ',s.successor)&&exact('登録済み旧URL',g.from):
-   old.length===1&&old[0][1]===s.previous&&old[0][2]===s.successor&&body.includes(g.from);
+  const fresh=newDeclaration(body);
+  const same=fresh?fresh.title===s.successor:structured?exact('旧スレ',s.previous)&&exact('後継スレ',s.successor)&&exact('登録済み旧URL',g.from):
+   old.length===1&&bareTitle(old[0][1])===bareTitle(s.previous)&&old[0][2]===s.successor&&body.includes(g.from)||
+   !old.length&&inlineHandover(body,s.previous,g.from,s.successor);
   need(same,'declaration chain mismatch');
   if(s===g.steps.at(-1))checkSuccessor(g.name,s.key,body,g.to,paired,proofs);
   else need(!g.to||handoverClaim(body)!==g.to,'intermediate URL');
@@ -201,6 +210,7 @@ function verifyDirectoryProofs(h,proposal,proofs){
   const a=confirmedLetter(proofs.get(s).path,s,k,s,r);
   const b=confirmedLetter(proofs.get(r).path,r,k,s,r);
   need(a===b,'dispatch and inbox differ');
+  checkedDeclaration(a,k,s,r);
   return a.split('\n').slice(4).join('\n');
  }
  if(h.kind==='repositories'){
@@ -230,7 +240,11 @@ function verifyDirectoryProofs(h,proposal,proofs){
     need(!cx.prepare('select 1 from '+table+' limit 1').get(),'nonempty new ledger');
   }finally{cx.close()}
  }else{
-  need(declaration.includes(from),'handover declaration');
+  const fresh=newDeclaration(declaration);
+  if(fresh){
+   need(!h.change.to||fresh.url===h.change.to,'successor URL mismatch');
+   assert.deepEqual(currentDeclarations(name,key,proofs),[key],'superseded declaration');
+  }else need(declaration.includes(from),'handover declaration');
   checkSuccessor(name,key,declaration,h.change.to,paired,proofs);
  }
  const independent=reg||name===board;

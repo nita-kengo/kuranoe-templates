@@ -89,7 +89,7 @@ function compile(source){
  const program={routes,seconds,protected:rules.R19.match(/本人判断待ち|凍結/g),
   scopes:Object.fromEntries(trace.map(t=>[t.id,[t.scope,t.action,t.sha256]])),
   priority:['引用・送り状','番号回答','単独合図','通常文'],start:'毎回',end:'明確な質問以外',repeat:'新着あり',
-  permissions:{overview:'read',next:'owner',other:'notify',selection:'notify'},stop:'正本参照',resume:'検証済み同版一式'};
+  permissions:{directory:'directory',overview:'read',next:'owner',other:'notify',selection:'notify'},stop:'正本参照',resume:'検証済み同版一式'};
  const cards=Object.fromEntries([...new Set(scopes)].filter(s=>s!=='常時').map(s=>[s,rulesFor(s)]));
  const runtime=Object.fromEntries(['project-policy.cjs','turn-call.cjs','turn.cjs','turn-view.mjs','thread-inbox.mjs','ledger-host.cjs']
   .map(file=>[file,sha(fs.readFileSync(path.join(__dirname,file)))]));
@@ -98,14 +98,14 @@ function compile(source){
  return {version:sha(JSON.stringify(hashes)),hashes,stamp,prompt,cards,program,trace};
 }
 const GRAMMAR={
- "R08": "453e9fff83803a42be7e9127028dd806d029e31aff03dd953f8312d10e5bf92d",
+ "R08": "7f6f0bcfee5a79a4ca76fd5f24604ad55a3e98e9a4c47ce609d585f93a79691a",
  "R09": "513989fb42c0a06e0502b55f23c7c99ef470c01e89e2e22dee0cc92e9ee27a72",
  "R10": "db49eff1a0d0f36f607fd4bc77163e42807c0cd5deac3553eee4baccf983d330",
  "R12": "8ca8410dfd232e11a3d433329bf6efd2b5881b1a96ecd8722e9eef04762d06bb",
  "R13": "bfa813d897d98dda7944de52b8a82422577b863eb9e40f19b3baed4e47b14a55",
  "R14": "d14235c96ebba798b19a4907f6900d8809907c2c07ddb30c6c426ab47ae4919e",
  "R15": "e12dc460730adbcd64af614f51f8bb5f6da4cf9a71a092bd6885207ce8b2ab2c",
- "R16": "36473fb1066ebf408cdcd9cacd1a6c5dc6ab262a766e0a469ec59aafe08b5515",
+ "R16": "75857a7298aec0d6b24f599375ba059dc0e480e118977aeb8c43af93d83763ff",
  "R19": "d6785e7effb0036b8447ef2fc860d216d4bd5f336a4509dd94ef19541db88edc"
 };
 function verify(bundle,source){
@@ -113,8 +113,14 @@ function verify(bundle,source){
  for(const k of Object.keys(correct))check(JSON.stringify(correct[k])===JSON.stringify(bundle?.[k]),'一式不一致 '+k);
  return correct;
 }
-function classify(policy,input,{awaitingNumber=false,quoted=false,inEnvelope=false}={}){
+function directoryCaller(text){
+ if(typeof text!=='string')return null;
+ const name=/^([^。！？!?「」『』\x00-\x1f\x7f]{1,160})スレです。更新願います。$/u.exec(text.trim())?.[1];
+ return name&&name===name.trim()?name:null;
+}
+function classify(policy,input,{awaitingNumber=false,quoted=false,inEnvelope=false,who}={}){
  if(quoted||inEnvelope||typeof input!=='string')return 'other';
+ if(who==='取締役会'&&directoryCaller(input))return 'directory';
  const token=input.trim(),routes=policy.program.routes;
  const r=Object.hasOwn(routes,token)&&routes[token];
  return !r?'other':awaitingNumber&&r.selection?'selection':r.command;
@@ -126,13 +132,13 @@ function render(p,pins){
 function plan(p,stamp,command){
  check(stamp===p.stamp,'設定印 '+p.stamp);
  check(Object.hasOwn(p.program.permissions,command),'分類');
- const c=command==='next'?'次':command==='overview'?'一覧':null;
+ const c=command==='directory'?'送信':command==='next'?'次':command==='overview'?'一覧':null;
  return {version:p.version,access:p.program.permissions[command],delay:p.program.seconds*1000,
   protected:p.program.protected,detail:c?p.cards[c]:''};
 }
 let cached;
 function current(){return cached??=compile(read())}
-module.exports={compile,verify,current,render,plan,classify,read};
+module.exports={directoryCaller,compile,verify,current,render,plan,classify,read};
 if(require.main===module){
  try{
   const p=current(),[mode,...args]=process.argv.slice(2);

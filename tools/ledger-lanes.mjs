@@ -7,7 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,existsSync} from 'node:fs';
 import {join,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {hash,bind,filename,handoverRequest} from './work-ledger.mjs';
+import {hash,bind,filename,handoverRequest,handoverClaim,bareTitle,directoryNotice} from './work-ledger.mjs';
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {verifyRoster} from './ledger-overview.mjs';
@@ -216,7 +216,7 @@ export function collect(s){
 // A department has a single office. Its verified switch lives inside the
 // owner's sealed SQLite file, not the directory, a title, or a user's message.
 // Copying the database on delivery preserves this fence for incoming mail.
-function office(r){
+export function office(r){
  return readDb(r.path,db=>{
   if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lane_office'").get())return null;
   const rows=db.prepare('SELECT body FROM lane_office WHERE id=1').all();
@@ -238,31 +238,46 @@ export function checkOffice(s,r){
     o?.kind==='scheduled'&&o.run?.conversationUrl===a.to),'current origin required');
   return;
  }
- assert(a.from===s.url&&o?.kind==='manual'&&o.designatedOwner===a.who&&
+ assert((a.from===s.url||a.retired?.includes(s.url))&&o?.kind==='manual'&&o.designatedOwner===a.who&&
   o.conversationUrl===a.to&&s.pending===true&&!s.confirmedUrl,'retired or unconfirmed conversation');
  if(o.succession){
   const h=o.succession;
-  assert(h.previous===a.previous&&h.successor===a.successor&&h.project===a.project,'different handover');
+  assert((h.previous==null||a.previous!=null&&bareTitle(h.previous)===bareTitle(a.previous))&&h.successor===a.successor&&h.project===a.project,'different handover');
  }else assert(o.acting===true,'active successor required');
  rejectConflict(readFileSync(s.tree.path,'utf8'),{who:s.who,url:a.to});
 }
-// Never let an ordinary draft install a new holder. Names, user match and
-// both project URLs are checked independently of any prior declaration.
+// Never let an ordinary draft install a new holder. The last local office, not a directory publication, serializes successors.
 export function takeOffice(s){
  const ix=registry(s),{who,url,ownerId,source,ledger:r}=s,d=find(ix,who);
- assert(ix.lanes&&s.pending===true&&!d.handoverPending&&!s.confirmedUrl,'verified lanes required');
+ assert(ix.lanes&&s.pending===true&&!s.confirmedUrl,'verified lanes required');
  assert(s.stamp===policy.current().stamp,'stale policy');
  const link=verifySuccession(ix,readFileSync(s.tree.path,'utf8'),{who,url,ownerId,source});
- const {project,previous,successor}=source.succession;
- const expected={who,ownerId,project,previous,successor,from:url,to:link.url};
+ const {project,successor,expectedOffice}=source.succession;
  const {pairs}=hydrate(ix,d,r),prior=office(r);
- if(prior&&prior.to!==url){
-  for(const k of Object.keys(expected))assert.equal(prior[k],expected[k],'competing successor');
-  return {status:'active',operation:prior.operation,version:r.version};
- }
  const reviewer=who==='取締役会'?'開発統括':'取締役会';
- const sent=readDb(r.path,db=>db.prepare("SELECT key,seq,original FROM sent WHERE sender=? AND job='DEV-033' AND subject LIKE '件名　通常交代届　%' AND (instr(original,?)>0 OR subject=?)")
-  .all(who,'登録済み旧URL　'+url+'\n','件名　通常交代届　'+successor));
+ if(prior){
+  assert(prior.who===who&&prior.project===project&&
+   (prior.to===url||prior.from===url||prior.retired?.includes(url)),'unrelated registration');
+  if(prior.to===link.url){
+   assert(prior.successor===successor,'different successor');
+   return {status:'active',operation:prior.operation,version:r.version};
+  }
+ }
+ // A stale inspection cannot displace a newer unpublished office. The
+ // expected operation is read locally and is never part of the letter.
+ if(expectedOffice!==undefined||prior&&(prior.to!==url||source.succession.previous==null))
+  assert.equal(expectedOffice,prior?.operation??null,'competing successor');
+ const retired=[...new Set([url,...(prior?.retired??[]),...(prior?[prior.from,prior.to]:[])])];
+ assert(!retired.includes(link.url),'retired successor');
+ const previous=prior?.successor??source.succession.previous??null;
+ if(previous)assert(bareTitle(previous)!==bareTitle(successor),'same successor');
+ const expected={who,ownerId,project,previous,successor,from:url,to:link.url,retired};
+ const sent=readDb(r.path,db=>db.prepare("SELECT key,seq,original,subject FROM sent WHERE sender=? AND recipient=? AND job='DEV-033' AND subject LIKE '件名　通常交代届　%'")
+  .all(who,reviewer)).filter(m=>{
+   const same=m.subject==='件名　通常交代届　'+successor;
+   if(!same)assert(handoverClaim(m.original)!==link.url,'reused conversation');
+   return same;
+  });
  assert(sent.length<=1,'ambiguous handover');
  if(!s.counters)return {status:'inspect',ids:ix.lanes.counters.map(v=>v.id),reviewer:sent.length?find(ix,reviewer).library_file_id:null};
  assert.equal(s.counters.length,ix.lanes.counters.length);
@@ -271,7 +286,8 @@ export function takeOffice(s){
  let notice=null;
  if(sent.length){
   const {seq,original,key}=sent[0];
-  const {data}=handoverRequest({owner:who,from:url,number:seq,previous,successor,link});
+  const legacy=original.split('\n')[4]?.startsWith('旧スレ　');
+  const {data}=handoverRequest({owner:who,from:url,number:seq,previous,successor,link,legacy});
   assert.equal(original,['案件 DEV-033 ／ 便 '+String(seq).padStart(2,'0')+' ／ 未処理','送信元　'+who,
    '宛先　'+reviewer,'件名　'+data.subject,data.body].join('\n'),'different handover notice');
   assert(key==='DEV-033/'+seq&&counters[slot(ix.lanes,'DEV-033')].next['DEV-033']>seq,'incomplete notice');
@@ -448,7 +464,8 @@ export function build(s){
   if(step==='finish'){
    assert(expected===id&&lock&&done.every(Boolean),'missing recipients');
    delete c.pending[k];c.next[k]=n+1;c.completed??={};c.completed[k]=id;
-   return {status:'finish',id,advance:next(),key,original,digest:hash(original)};
+   return {status:'finish',id,advance:next(),key,original,digest:hash(original),
+    ...(directoryNotice({original,key,sender:who})?{boardAction:'取締役会の現行チャットを直接開き、自スレの正式名に「スレです。更新願います。」を続けた一行だけを一度送信し投稿を確認'}:{})};
   }
   if(!lock){c.pending[k]={who,number,id,at:new Date().toISOString()};claim=next()}
  }

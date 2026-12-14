@@ -744,3 +744,28 @@ test('担当欄のない既存の改名記録は照合済みの登録を使い�
  assert.equal(changed.owner,app);
  assert.equal(changed.parent,old.digest);
 });
+test('DEV-033 現行記号を外した旧名と、旧行がない一覧から新スレだけで照合する',t=>{
+ const {input,prepare,rows}=ui(t);
+ rows[0].name='試験10';
+ assert.equal(prepare().status,'matched');
+ rows.shift();delete input.previous;
+ const r=prepare();
+ assert.equal(r.status,'matched');
+ assert.equal(r.request.data.body.split('\n').length,3);
+ assert(!r.request.data.body.includes(input.from)&&!r.request.data.body.includes('試験10'));
+ input.observation.opened.userMatched=false;
+ assert.equal(prepare().request,null);
+});
+test('旧URLを括弧で併記した既受領の交代便は、両原文と登録URL・新旧順の一致を確認する',t=>{
+ const {input,prepare}=ui(t);
+ const from=input.from,head=['案件 DEV-033 ／ 便 06 ／ 未処理','送信元　'+app,'宛先　取締役会、開発統括','件名　交代'];
+ const review=(body,legacyChecked=true)=>{
+  const original=[...head,body].join('\n');
+  return prepare({...input,mode:'review',who:board,declaration:{sender:app,recipient:board,key:'DEV-033/6',original,paired:original,digest:hash(original),legacyChecked}});
+ };
+ const body='本人の指定で「★試験10」（旧URL '+from+'）から「★試験11」へ交代しました。';
+ assert.equal(review(body).status,'matched');
+ assert.throws(()=>review(body,false));
+ for(const bad of [body+body,body.replace('試験11','試験10'),body.replace('10','12'),body.replace(from,url(9))+' '+from])
+  assert.throws(()=>review(bad));
+});

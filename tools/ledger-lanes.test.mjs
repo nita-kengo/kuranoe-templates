@@ -857,3 +857,51 @@ test('DEV-033 旧版競合時の権限不変、公開後は新URLによる通常
  const regular=x.as({kind:'manual',designatedOwner:office,conversationUrl:to});
  assert.equal((await regular.runWhenFree({...binding,url:to,pending:false,request:record('DEV-919')})).status,'verified');
 });
+test('DEV-033 旧届の公開待ちでも次の担当に一度だけ交代し、新しい宛先だけを届ける',async t=>{
+ const x=await setup(t),binding=x.user(lead),prev=verifiedMove(binding);
+ const owner=x.as(prev.origin),args={...binding,stamp:currentStamp()};
+ const first=await owner.takeOffice(args);
+ const d=(await owner.runWhenFree({...binding,request:prev.request})).delivery;
+ const ix=x.map.get('idx'),org=x.map.get('org');
+ const plan=handoverPlan(read(ix.path),readFileSync(org.path,'utf8'),{name:lead,from:binding.url,to:null,key:d.key,date:'2026-12-14'});
+ for(const [v,body] of [[org,plan.tree],[ix,JSON.stringify(plan.index)]]){
+  v.path=join(mkdtempSync(join(x.dir,'pending-')),basename(v.path));writeFileSync(v.path,body);v.version++;v.sha256=hash(body);v.backing=v.id+v.version;
+ }
+ const origin=JSON.parse(JSON.stringify(prev.origin).replaceAll('000000000013','000000000014').replaceAll('◯【担当】13','◯【担当】14'));
+ const h=origin.succession;delete h.previous;delete h.from;h.observation.rows.shift();
+ await assert.rejects(x.as(origin).takeOffice(args));
+ h.expectedOffice=first.operation;
+ const host=x.as(origin);
+ assert.equal((await host.takeOffice(args)).status,'verified');
+ assert.equal((await host.takeOffice(args)).status,'active');
+ const request=handoverRequest({owner:lead,number:2,successor:h.successor,link:{status:'matched',url:origin.conversationUrl}});
+ const sent=await host.runWhenFree({...binding,request});
+ assert.equal(sent.delivery.key,'DEV-033/2');
+ for(const old of [binding.url,prev.origin.conversationUrl,'【担当】13'])assert(!sent.delivery.original.includes(old));
+ await assert.rejects(x.as(asOffice(prev.origin)).runWhenFree({...binding,request:record('DEV-919')}));
+ assert.equal((await x.as(asOffice(origin)).runWhenFree({...binding,request:record('DEV-919')})).status,'verified');
+});
+test('組織図の即時更新は先着の一般便を保留し交代届・着任届のみを受領。通常の次は元の順序',async t=>{
+ const f=await callFixture(t,'new'),{settings,x}=f,k=await f.make();
+ const binding=x.user(board),origin={kind:'manual',designatedOwner:board,conversationUrl:binding.url};
+ const v=verifiedMove(x.user(lead));
+ const d=(await x.as(v.origin).runWhenFree({...x.user(lead),request:v.request})).delivery;
+ assert.match(d.boardAction,/スレです。更新願います。/);
+ const post=await x.mail.send('DEV-799',board,'着任届　専用スレ','新設の着任届');
+ assert.match(post.boardAction,/更新願います/);
+ const general=await x.mail.send('DEV-799',board,'相談','件名　着任届　別件');
+ assert(!general.boardAction);
+ const s={...settings,binding,origin},name=v.origin.succession.successor;
+ const first=await k.begin(name+'スレです。更新願います。',s);
+ assert.equal(first.command,'directory',JSON.stringify(first));
+ assert.equal(first.requester,name);assert.equal(first.pending,2);assert.equal(first.deferred,4);
+ assert.deepEqual(first.letters.map(r=>r.key),[d.key,post.key]);
+ assert(!first.jobs?.length);
+ assert.equal((await k.record(record('DEV-899').data.records)).status,'stopped');
+ assert.equal((await k.receive({[d.key]:'交代',[post.key]:'着任'})).status,'verified');
+ const end=await k.end();assert.equal(end.pending,0);assert.equal(end.deferred,4);
+ const again=await k.begin(name+'スレです。更新願います。',s);
+ assert.equal(again.pending,0);assert.equal(again.requester,name);
+ const regular=await k.begin('次',s);
+ assert.deepEqual(regular.letters.map(r=>r.key),[...x.items.map(i=>i.key),general.key]);
+});

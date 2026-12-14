@@ -92,14 +92,16 @@ function planMove(p,grant,s){
  assert(declarations[0]?.key===(parent||key),'superseded');
  const steps=[];
  let title=successor;
- for(const m of declarations){
+ for(const [i,m] of declarations.entries()){
   const body=paired(paths,m.key,who,board);
-  const old=body.split('\n')[4]?.slice('旧スレ　'.length);
+  const legacy=body.split('\n')[4]?.startsWith('旧スレ　');
+  const old=legacy?body.split('\n')[4].slice('旧スレ　'.length):
+   declarations[i+1]?.original.split('\n').find(l=>l.startsWith('後継スレ　'))?.slice('後継スレ　'.length)??grant.previous;
   const reported=handoverClaim(body);
   assert(!steps.length||reported!==to);
   const opts=reported?[{status:'matched',url:reported}]:[undefined,{status:'pending',url:null}];
   assert(opts.some(link=>body===expected(who,handoverRequest({owner:who,number:seq(m.key),
-   from,previous:old,successor:title,link}).data)),'broken chain');
+   from,previous:old,successor:title,link,legacy}).data)),'broken chain');
   steps.unshift({key:m.key,previous:old,successor:title});
   title=old;
   if(title===grant.previous)break;

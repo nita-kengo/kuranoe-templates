@@ -9,7 +9,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  if(origin?.kind!=='manual'||!origin.designatedOwner||origin.designatedOwner!==input.who||
     (acting?transition||input.pending!==true||!origin.conversationUrl||origin.conversationUrl===input.url||input.confirmedUrl!==undefined:
      transition?input.pending!==true||!origin.conversationUrl||origin.conversationUrl===input.url||
-      origin.succession?.from!==input.url||origin.succession?.ownerId!==input.ownerId:
+      (origin.succession?.from!==undefined&&origin.succession.from!==input.url)||origin.succession?.ownerId!==input.ownerId:
       origin.conversationUrl!==undefined&&(!origin.conversationUrl||origin.conversationUrl!==input.url)))
   throw Error('発言元と担当の照合が必要');
  const quote=s=>{
@@ -84,7 +84,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
     const token=raw.token;delete value.token;
     memo.prior={token,value,at:raw.same?old.at:Date.now()};
    }
-   if(message&&!['next','overview','selection','other'].includes(result.command))throw Error('command route unavailable');
+   if(message&&!['next','overview','selection','other','directory'].includes(result.command))throw Error('command route unavailable');
    return message?{...value,command:result.command,...(result.plan?{plan:result.plan}:{})}:value;
   };
   if(input.who!=='開発統括')return observe();
@@ -117,7 +117,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  }
  // Keep the unabridged result in the private host, never in a user-authored
  // message. Drop only redundant fields from the display, never from a request.
- function review(snapshot){
+ function review(snapshot,directoryOnly=false){
   const s=JSON.parse(JSON.stringify(snapshot));
   if(s?.status!=='checked'||Object.hasOwn(s,'overview')||s.board||!Array.isArray(s.letters))throw Error('owner view required');
   const {letters,jobs,cursor,...rest}=s;
@@ -167,6 +167,10 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
     if((await shell('node --disable-warning=ExperimentalWarning --experimental-sqlite '+quote(pkg.codeDir+'/turn-view.mjs')+
      " proof <<'DATA'\n"+JSON.stringify(p)+"\nDATA")).trim()!=='true')throw Error('inspection not confirmed');
    }
+   if(directoryOnly){
+    if(input.who!=='取締役会'||records.length||!checked.length)throw Error('取締役会の届出のみ');
+    return execute({action:'receiveMany',data:{items:checked,directoryOnly:true}});
+   }
    return commit({items:checked,records:decisions});
   }
   return {view,cursor,groups:[...groups.values()],commit:checkedCommit,commitGrouped:grouped};
@@ -181,7 +185,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  // cannot match. Do not transfer their contents to the local classifier.
  function forMessage(input,{awaitingNumber=false,quoted=false,inEnvelope=false}={},cursor,previous=[],stamp,memo){
   const text=typeof input==='string'?input.trim():'';
-  return inspect('check',cursor,previous,{stamp,text:(text.length<=12||(text.length===13&&text.endsWith('。')))?text:'',
+  return inspect('check',cursor,previous,{stamp,text:(origin.designatedOwner==='取締役会'&&text.length<=180&&text.endsWith('スレです。更新願います。')||text.length<=12||(text.length===13&&text.endsWith('。')))?text:'',
    options:{awaitingNumber:!!awaitingNumber,quoted:!!quoted,inEnvelope:!!inEnvelope}},memo);
  }
  async function begin(message,{stamp,...context}={},cursor,previous=[]){
@@ -192,7 +196,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   const memo={stamp};
   const {plan,...first}=await forMessage(message,context,undefined,previous,stamp,memo);
   if(!plan?.version)throw Error('正本参照・自動処理停止。規則と確定版を照合してください');
-  const active=first.command==='overview'?'overview':first.command==='next'?'next':'check';
+  const active=first.command==='overview'?'overview':['next','directory'].includes(first.command)?'next':'check';
   let seen=[...previous];
   const next=async last=>{
    seen=seen.concat(last.alerts?.fresh||[]);
@@ -285,7 +289,7 @@ module.exports.outbox=function outbox(host,input,notify){
    return {status:'reconcile',operation:r.operation,retry:false};
   receipts.set(d.key,{...d,operation:r.operation,stats:r.stats});
   await module.exports.signal(notify,input.who,d);
-  return {status:r.status,key:d.key};
+  return {status:r.status,key:d.key,...(d.boardAction?{boardAction:d.boardAction}:{})};
  }
  return {send,sent:key=>receipts.get(key)};
 };
@@ -293,19 +297,28 @@ module.exports.outbox=function outbox(host,input,notify){
 // One session per actual user message. No message body grants permission.
 // The private snapshot is never replaced by a displayed, abbreviated copy.
 module.exports.session=function session({first,started,next,plan,review,now=Date.now}){
- const canReceive=first.command==='next'&&plan.access==='owner';
- let at=started,current=first,closed=false,busy=false,processed=false;
+ const directoryOnly=first.command==='directory'&&plan.access==='directory';
+ const canReceive=directoryOnly||first.command==='next'&&plan.access==='owner';
+ function select(value){
+  if(!directoryOnly)return value;
+  const {letters,directoryKeys,linkChecks,...rest}=value;
+  if(!Array.isArray(directoryKeys)||!Array.isArray(linkChecks)||letters.length!==value.pending)throw Error('取締役会の全件照合が必要');
+  const selected=letters.filter(l=>directoryKeys.includes(l.key));
+  if(selected.length!==directoryKeys.length)throw Error('届出を再照合');
+  return {...rest,requester:plan.requester,letters:selected,pending:selected.length,deferred:letters.length-selected.length,jobs:[],linkChecks};
+ }
+ let at=started,current=select(first),closed=false,busy=false,processed=false;
  function ensure(){
   if(closed||busy||current.status!=='checked')throw Error('再照合が必要');
  }
  function view(){
   if(!canReceive)return JSON.parse(JSON.stringify(current));
-  return review(current).view;
+  return review(current,directoryOnly).view;
  }
  async function refresh(){
   busy=true;at=now();
   try{
-   current=await next(current);
+   current=select(await next(current));
    if(current.status!=='checked'||(first.command==='overview'&&!current.overview))throw Error('未確認');
    processed=false;
    return view();
@@ -313,7 +326,7 @@ module.exports.session=function session({first,started,next,plan,review,now=Date
  }
  async function receive({summaries,records=[]}){
   ensure();
-  if(!canReceive||processed||!current.pending||Object.keys(summaries||{}).length!==current.pending)
+  if(!canReceive||directoryOnly&&records.length||processed||!current.pending||Object.keys(summaries||{}).length!==current.pending)
    throw Error('自部署の処理指示と未受領全件の要約が必要');
   for(const record of records){
    const job=current.jobs.find(j=>j.job===record.job);
@@ -321,7 +334,7 @@ module.exports.session=function session({first,started,next,plan,review,now=Date
   }
   busy=true;
   try{
-   const r=await review(current).commitGrouped({summaries,records});
+   const r=await review(current,directoryOnly).commitGrouped({summaries,records});
    processed=r.status==='verified';
    if(!processed)closed=true;
    return r;
@@ -349,7 +362,7 @@ module.exports.session=function session({first,started,next,plan,review,now=Date
  ensure();
  async function record(records){
   ensure();
-  if(!canReceive||current.pending&&!processed||!Array.isArray(records)||!records.length||
+  if(!canReceive||directoryOnly||current.pending&&!processed||!Array.isArray(records)||!records.length||
      new Set(records.map(r=>r.job)).size!==records.length)throw Error('記録対象を再確認');
   for(const r of records){
    const row=current.jobs.find(x=>x.job===r.job);

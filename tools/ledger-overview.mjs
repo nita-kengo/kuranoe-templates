@@ -2,7 +2,7 @@
 import {readFileSync,existsSync,writeFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {filename,hash} from './work-ledger.mjs';
+import {filename,hash,bareTitle} from './work-ledger.mjs';
 import assert from 'node:assert/strict';
 import {sameDirectory,directoryDigest,split,render,waitingForBoard,currentRows,retiredUrl} from './workspace.mjs';
 import repos from './repository-directory.cjs';
@@ -192,10 +192,10 @@ function normalizeGroups(groups){
    seen.add(key);last=seq(key);
    for(const t of [previous,successor])
     assert(typeof t==='string'&&t.trim()&&t===t.trim()&&!/[\x00-\x1f\x7f]/.test(t),'invalid thread name');
-   assert(!title||title===previous,'disconnected chain');
-   titles.add(previous);
-   assert(!titles.has(successor),'cycle');
-   titles.add(successor);title=successor;
+   assert(!title||bareTitle(title)===bareTitle(previous),'disconnected chain');
+   titles.add(bareTitle(previous));
+   assert(!titles.has(bareTitle(successor)),'cycle');
+   titles.add(bareTitle(successor));title=successor;
    return {key,previous,successor};
   });
   const result={name,from,to,date,steps:chain};
