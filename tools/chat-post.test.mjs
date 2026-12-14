@@ -21,6 +21,7 @@ function fixture(){
   playwright:{getByRole:(role,{name})=>role==='textbox'?box:name==='Stop'?stop:send,
    domSnapshot:async()=>x.history.map(s=>'- heading "You said:" [level=4]\n    - generic: '+s+'\n    - heading "ChatGPT said:" [level=4]\n    - paragraph: '+permit.body).join('\n'),
    getByText:()=>({waitFor:async()=>{}})}};
+ x.tab=tab;
  x.submit=chatPost({tabs:{new:async()=>{x.opens++;return tab}}});
  return x;
 }
@@ -59,4 +60,17 @@ test('送信結果不明は再送せず、別のブラウザ担当でも逆方�
  const response={...permit,key:'sample/2',source:permit.url,url:permit.source,title:a.title,body:'完了せり'};
  assert.equal(await a.submit(response).done,'posted');
  assert.deepEqual(b.history,[permit.body]);assert.deepEqual(a.history,[response.body]);
+});
+
+test('開いている宛先では再読み込みせず、別タブなら移動も書き込みもしない',async()=>{
+ const x=fixture();
+ x.url=path(3);
+ x.tab.goto=()=>assert.fail('do not navigate an existing tab');
+ const send=chatPost(null,x.tab);
+ assert.equal(await send(permit).done,'wrong_target');
+ assert.equal(x.calls,0);assert.equal(x.url,path(3));
+ x.url=permit.url;
+ const ticket=send({...permit,key:'confirmed/1'});
+ assert.equal(await ticket.done,'posted');
+ assert.equal(ticket.tab,x.tab);assert.equal(x.opens,0);assert.equal(x.calls,1);
 });

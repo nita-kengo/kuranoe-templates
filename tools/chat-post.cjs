@@ -1,6 +1,6 @@
 // For the authorized browser host only. No cookies, network API or page code.
 // Send one exact approved line. A recorded click must never be retried blindly.
-function chatPost(browser) {
+function chatPost(browser,existingTab) {
  const jobs=new Map(),locks=new Set();
  function posted(snapshot,body) {
   return snapshot.split('heading "You said:"').slice(1).some(s=>
@@ -29,14 +29,15 @@ function chatPost(browser) {
    let clicked=false;
    try{
     log('opening');
-    const tab=await browser.tabs.new();ticket.tab=tab;
-    await tab.goto(url);
+    const tab=existingTab??await browser.tabs.new();ticket.tab=tab;
+    if(!existingTab)await tab.goto(url);
     const p=tab.playwright,box=p.getByRole('textbox',{name:'Work with ChatGPT',exact:true});
     const stop=p.getByRole('button',{name:'Stop',exact:true}),send=p.getByRole('button',{name:'Send',exact:true});
     const same=async()=>{
      const v=pattern.exec(await tab.url());
      return v?.[1]===m[1]&&v[2]===m[2]&&await tab.title()===title;
     };
+    if(existingTab&&!await same())return log('wrong_target');
     await box.waitFor({state:'visible',timeoutMs:25000});
     if(!await same())return log('wrong_target');
     if(posted(await p.domSnapshot(),body))return log('already_visible');
