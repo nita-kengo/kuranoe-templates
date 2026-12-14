@@ -119,6 +119,18 @@ function recordJob(db,owner,{event,job:k,kind,text,state,decision,next,assignee,
  run(db,'UPDATE jobs SET state=?,decision=?,next_step=?,assignee=?,hold_reason=?,resume_when=?,artifact=?,updated=? WHERE job=?',...fields,now,k);return true;
 }
 // Only an addressed, typed notice qualifies. Mentions in ordinary mail never qualify.
+// Issuance belongs to the newly appointed conversation, even before
+// publication. The first draft is regenerated from the confirmed facts.
+export function appointmentDraft({name,parent,url,id,sha256,appointment}){
+ const {role,project}=appointment;
+ const line=s=>typeof s==='string'&&s&&s===s.trim()&&!/[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(s);
+ assert([name,parent,role].every(line)&&!/[、,，\[\]()（）]/u.test(name.replace(/（[^（）]*）/gu,''))&&!/[\[\]]/.test(name));
+ assert(!['__proto__','prototype','constructor','ThreadDeck',parent,'取締役会','開発統括'].includes(name));
+ assert(/^libfile_[a-zA-Z0-9_-]+$/.test(id)&&/^[a-f0-9]{64}$/.test(sha256)&&/^g-p-[0-9a-f]{32}$/.test(project)&&directLink.test(url));
+ return {caseId:'DEV-033',to:['取締役会'],subject:'新設届　'+name,
+  body:['正式名　'+name,'上位部署　'+parent,'担当範囲　'+role,'現行直通URL　'+url,
+   '所属プロジェクト　'+project,'所有台帳　'+id,'初期版　0','初期ハッシュ　'+sha256].join('\n')};
+}
 export function directoryNotice({original,key,sender}){
  const [id,src,to,subject,...body]=original.split('\n');
  const [job,n]=key.split('/');
@@ -165,8 +177,8 @@ export function newDeclaration(body){
  assert(title&&title===title.trim()&&url,'invalid declaration');
  return {title,url};
 }
-export function handoverRequest({owner,number,from,previous,successor,link,parent,legacy=false}){
- assert(Object.hasOwn(aliases,owner)&&owner!=='ThreadDeck'&&Number.isSafeInteger(number)&&number>0);
+export function handoverRequest({owner,number,from,previous,successor,link,parent,legacy=false,appointed=false}){
+ assert((Object.hasOwn(aliases,owner)||appointed===true)&&owner!=='ThreadDeck'&&Number.isSafeInteger(number)&&number>0);
  if(link?.status==='matched'&&!legacy&&parent===undefined){
   assert(directLink.test(link.url)&&link.url!==from&&typeof successor==='string'&&successor.trim()===successor&&
    bareTitle(successor)&&!/[\r\n]/.test(successor),'invalid successor');
@@ -190,7 +202,8 @@ export function handoverRequest({owner,number,from,previous,successor,link,paren
  }
  return {action:'send',data:{caseId:'DEV-033',number,to,subject:'通常交代届　'+successor,body:parts.join('\n')}};
 }
-export function bind(owner,path) {
+export function bind(owner,path,verifiedNames=[]) {
+ const known=n=>Object.hasOwn(aliases,n)||verifiedNames.includes(n);
  const me=(f,ro=false)=>{const db=open(path,owner,false,ro);try{return ro?f(db):tx(db,()=>f(db))}finally{db.close()}};
  return Object.freeze({
   read:key=>me(db=>one(db,'SELECT * FROM mail WHERE key=?',key),true),
@@ -215,11 +228,11 @@ export function bind(owner,path) {
    });
   },
   send({caseId,number,to,subject,body,parents=[]}){
-   assert(Object.hasOwn(aliases,owner)&&owner!=='ThreadDeck'&&/^[A-Z][A-Z0-9-]*-\d+$/.test(caseId)&&Number.isSafeInteger(number)&&number>0);
+   assert(known(owner)&&owner!=='ThreadDeck'&&/^[A-Z][A-Z0-9-]*-\d+$/.test(caseId)&&Number.isSafeInteger(number)&&number>0);
    assert(Array.isArray(to)&&to.length>0&&to.every(n=>n&&n===n.trim()&&!/[\n\r、,，]/.test(n)));
    assert(subject?.trim()&&!/[\n\r]/.test(subject)&&body?.trim()&&!/^(案件\s|送信元\s|宛先\s|過去ログ参照 )/m.test(body));
    const dest=[...new Set(to)],key=caseId+'/'+number;
-   assert(dest.every(t=>Object.hasOwn(aliases,t)),'unknown recipient');
+   assert(dest.every(t=>known(t)),'unknown recipient');
    const lines=['案件 '+caseId+' ／ 便 '+String(number).padStart(2,'0')+' ／ 未処理','送信元　'+owner,'宛先　'+dest.join('、'),'件名　'+subject,...body.split('\n')];
    assert(parents.every(p=>p.startsWith(caseId+'/')&&Number(p.split('/')[1])<number&&Number(p.split('/')[1])>0));
    return me(db=>{

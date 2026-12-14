@@ -6,7 +6,7 @@ import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,mkdirSync,
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {hydrate,observe} from './ledger-lanes.mjs';
-import {hash,filename,inspect,bind,handoverClaim,newDeclaration,inlineHandover,bareTitle} from './work-ledger.mjs';
+import {hash,filename,inspect,bind,appointmentDraft,handoverClaim,newDeclaration,inlineHandover,bareTitle} from './work-ledger.mjs';
 import {reconcile,summary,stage,directoryReservation} from './direct-ledger.mjs';
 import {sameDirectory,render,split,rejectConflict} from './workspace.mjs';
 import {syncAppendix,handoverPlan,directoryProposal} from './ledger-overview.mjs';
@@ -131,7 +131,7 @@ function confirmedLetter(path,owner,key,sender,recipient){
  }finally{cx.close()}
 }
 function verifyNotice(h,proposal,approval){
- const prefix=h.kind==='registration'?'新設照合　':'交代照合　';
+ const prefix=['registration','appointment'].includes(h.kind)?'新設照合　':'交代照合　';
  const lines=approval.split('\n').filter(x=>x.startsWith(prefix));
  need(/^DEV-033\/[1-9]\d*$/.test(h.notice)&&Number(h.notice.split('/')[1])>Number(h.change.key.split('/')[1])&&
   lines.length===1&&lines[0]===proposal.notice,'notice mismatch');
@@ -226,6 +226,25 @@ function verifyDirectoryProofs(h,proposal,proofs){
   const db=new DatabaseSync(proofs.get(dest).path,{readOnly:true});
   try{need(db.prepare('select 1 from receipts where key=? and recipient=?').get(key,dest),'declaration receipt missing')}
   finally{db.close()}
+ }
+ if(h.kind==='appointment'){
+  const {name,key}=h.change;
+  const draft=appointmentDraft(h.change);
+  const body=paired(key,name,board);
+  const raw=confirmedLetter(proofs.get(name).path,name,key,name,board);
+  assert.equal(body,draft.body,'appointment facts');
+  assert.equal(raw,['案件 DEV-033 ／ 便 '+key.slice(8).padStart(2,'0')+' ／ 未処理',
+    '送信元　'+name,'宛先　'+board,'件名　'+draft.subject,body].join('\n'),'appointment original');
+  const cx=new DatabaseSync(proofs.get(board).path,{readOnly:true});
+  try{need(cx.prepare('select 1 from history where key=? and recipient=?').get(key,board),'receive appointment first')}
+  finally{cx.close()}
+  const own=new DatabaseSync(proofs.get(name).path,{readOnly:true});
+  try{
+   const first=own.prepare('select key from mail order by rowid limit 1').get();
+   need(first?.key===key&&!own.prepare("select 1 from route where direction!='out' limit 1").get(),'not the initial dispatch');
+  }finally{own.close()}
+  verifyNotice(h,proposal,paired(h.notice,board,lead));
+  return;
  }
  if(h.kind==='direct-links'){
   // An independently delivered, version-bound publication notice is mandatory.
@@ -328,7 +347,7 @@ export function directoryStep(s,write=false){
    need(!op&&before,'unexpected reservation');
    return {status:'current',version:v};
   }
-  if(h.kind==='registration')need(![pins.idx,pins.org].includes(h.change.id),'protected target');
+  if(['registration','appointment'].includes(h.kind))need(![pins.idx,pins.org].includes(h.change.id),'protected target');
   next=proposal.tree;expected=proposal.index;
  }else{
   next=render(old,ix);

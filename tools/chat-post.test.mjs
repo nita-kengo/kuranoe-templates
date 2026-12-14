@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import chatPost from './chat-post.cjs';
 const base='https://chatgpt.com/g/g-p-'+'a'.repeat(32);
 const path=n=>base+'/c/00000000-0000-0000-0000-'+String(n).padStart(12,'0');
-const permit={key:'sample/1',body:'担当スレです。更新願います。',source:path(1),url:path(2),title:'試験先',authorized:true};
+const permit={key:'sample/1',body:'担当スレ、引継いたします。更新願います。',source:path(1),url:path(2),title:'試験先',authorized:true};
 function fixture(){
  let wake,started;
  const waiting=new Promise(r=>started=r);

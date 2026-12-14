@@ -206,7 +206,7 @@ export function stage(index,dir,owner,url,req,output,actual){
   copyFileSync(src,p(n));chmodSync(p(n),0o600);assert.equal(sha(p(n)),row.sha256);
   inspect(p(n),n);
  }
- const actor=bind(owner,p(owner));let key;
+ const actor=bind(owner,p(owner),idx.departments.filter(d=>d.appointed).map(d=>d.name));let key;
  if(action==='send'){
   key=actor.send(data);
   for(const dest of data.to)actor.deliver(key,dest,p(dest));

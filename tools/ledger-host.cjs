@@ -8,6 +8,11 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms
  const transition=source?.succession!==undefined,acting=source?.acting===true;
  const checkSource=({who,url,ownerId,pending,confirmedUrl},action,allowTransition=false)=>{
   const stop=()=>{throw Error('発言元と担当の照合が必要')};
+  if(source?.appointment){
+   if(acting||transition||action!=='send'||source.kind!=='manual'||!who||who!==source.designatedOwner||
+      !ownerId||ownerId!==source.appointment.ownerId||!url||source.conversationUrl!==url||pending||confirmedUrl)stop();
+   return;
+  }
   if(acting){
    // This is a request to check a previously installed office, never a grant.
    if(transition||source.kind!=='manual'||!who||who!==source.designatedOwner||!ownerId||
@@ -316,13 +321,16 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
  // an envelope can substitute a file, a reservation or a recovery ticket.
  save.dispatch=async input=>{
   checkSource(input,'send');
-  const {who,url,ownerId,pins,draft,pending,confirmedUrl}=JSON.parse(JSON.stringify(input));
-  if(!who||!url||!ownerId||!pins?.idx||!pins.org||!draft||pending&&confirmedUrl)throw Error('invalid send');
+  const {who,url,ownerId,pins,draft:provided,pending,confirmedUrl,announce}=JSON.parse(JSON.stringify(input));
+  let draft=provided;
+  if(announce&&(!source?.appointment||draft))throw Error('verified appointment required');
+  if(!who||!url||!ownerId||!pins?.idx||!pins.org||(!draft&&!announce)||pending&&confirmedUrl)throw Error('invalid send');
   const started=Date.now();
   const stats=Object.fromEntries(['fetch','versions','verify','save','readback','wait'].map(k=>[k,{ms:0,count:0}]));
   await timed(stats,'verify',()=>shell(node+quote(codeDir+'/ledger-runtime.mjs')));
   const [base,tree]=await timed(stats,'fetch',()=>group([pins.idx,pins.org]),2);
-  const s={who,url,ownerId,pins,base,tree,pending,confirmedUrl};
+  const s={who,url,ownerId,pins,base,tree,pending,confirmedUrl,...(source?.appointment?{source}:{})};
+  if(announce)draft=await lane('foundingDraft',s);
   const target=await timed(stats,'verify',()=>lane('targets',{...s,draft}));
   const ids=[...target.ids,target.numberId];
   const files=await timed(stats,'fetch',()=>many(ids),ids.length);
@@ -581,6 +589,10 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   if(!/^[0-9a-f]{64}$/.test(expected))throw Error('reservation required');
   const [base,tree]=await group([pins.idx,pins.org]);
   const s={who,url,ownerId,pins,expected,request,base,tree,auditPath};
+  if(source?.appointment){
+   s.source=source;
+   return runLanes(s,await lane('routes',s),expected);
+  }
   const split=await check({...s,request:{action:'record',data:{}},detectLanes:true});
   if(split.status==='lanes')return runLanes({...s,pending:input.pending,confirmedUrl:input.confirmedUrl},await lane('routes',s),expected);
   if(acting)throw Error('office requires lanes');

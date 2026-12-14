@@ -159,12 +159,23 @@ test('音声入力の句点は登録済みの単独合図に1個だけ。選択�
  assert.throws(()=>policy.compile(src.replace('「次の1件」','「次。」')),/正本参照/);
 });
 test('組織図更新は取締役会への名乗り付き一行のみ。完了通知・引用・便・別部署では起動しない',()=>{
- const who='取締役会',name='◯【担当】アプリ基盤プロジェクト14',msg=name+'スレです。更新願います。';
+ const who='取締役会',name='◯【担当】アプリ基盤プロジェクト14',msg=name+'スレ、引継いたします。更新願います。';
  assert.equal(classifyCommand(msg,{who}),'directory');
  assert.equal(policy.directoryCaller(msg),name);
- for(const text of ['更新願います','完了せり','「'+msg+'」',msg+'追記',msg+'\n'+msg,'スレです。更新願います。'])
+ for(const text of ['更新願います','完了せり','「'+msg+'」',msg+'追記',msg+'\n'+msg,'スレ、引継いたします。更新願います。'])
   assert.equal(classifyCommand(text,{who}),'other');
  for(const options of [{who:'開発統括'},{who,quoted:true},{who,inEnvelope:true},{}])assert.equal(classifyCommand(msg,options),'other');
  assert.match(policy.plan(p,p.stamp,'directory').detail,/完了せり/);
  assert.equal(classifyCommand('次',{who}),'next');
+});
+
+test('新設と交代は指定文だけを名乗りとして抽出し、通常便や完了通知では連鎖しない',()=>{
+ const who='取締役会',title='〇支援機器開発1';
+ for(const verb of ['引継','新規着任']){
+  const line=title+'スレ、'+verb+'いたします。更新願います。';
+  assert.equal(policy.directoryCaller(line),title);
+  assert.equal(classifyCommand(line,{who}),'directory');
+  for(const opts of [{who,quoted:true},{who,inEnvelope:true},{who:'開発統括'}])assert.equal(classifyCommand(line,opts),'other');
+  for(const bad of ['「'+line+'」',line+'追記','完了せり',title+'スレです。更新願います。',line+line])assert.equal(classifyCommand(bad,{who}),'other');
+ }
 });

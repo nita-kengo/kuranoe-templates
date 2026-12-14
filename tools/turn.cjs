@@ -185,7 +185,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  // cannot match. Do not transfer their contents to the local classifier.
  function forMessage(input,{awaitingNumber=false,quoted=false,inEnvelope=false}={},cursor,previous=[],stamp,memo){
   const text=typeof input==='string'?input.trim():'';
-  return inspect('check',cursor,previous,{stamp,text:(origin?.designatedOwner==='取締役会'&&text.length<=180&&text.endsWith('スレです。更新願います。')||text.length<=12||(text.length===13&&text.endsWith('。')))?text:'',
+  return inspect('check',cursor,previous,{stamp,text:(origin?.designatedOwner==='取締役会'&&text.length<=360&&(text.endsWith('スレ、引継いたします。更新願います。')||text.endsWith('スレ、新規着任いたします。更新願います。'))||text.length<=12||(text.length===13&&text.endsWith('。')))?text:'',
    options:{awaitingNumber:!!awaitingNumber,quoted:!!quoted,inEnvelope:!!inEnvelope}},memo);
  }
  async function begin(message,{stamp,...context}={},cursor,previous=[]){
@@ -207,6 +207,14 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  }
  return {revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
   ...module.exports.outbox(host,input,onHandoverDelivery),
+  async announceOffice(){
+   if(!origin.appointment||acting||transition)throw Error('verified appointment required');
+   const r=await host.dispatch({...input,announce:true});
+   if(r.status!=='verified')return {status:r.status,operation:r.operation,key:r.key,retry:false};
+   if(!r.delivery?.rechecked||r.delivery.state!=='delivered'||!r.delivery.boardAction)
+    return {status:'reconcile',operation:r.operation,retry:false};
+   return {status:'verified',operation:r.operation,...r.delivery};
+  },
   async takeOffice(stamp){
    if(!transition||!pkg.guides||!/^[a-f0-9]{64}$/.test(stamp))throw Error('verified handover only');
    const r=await host.takeOffice({...input,stamp});

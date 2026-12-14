@@ -886,7 +886,7 @@ test('組織図の即時更新は先着の一般便を保留し交代届・着�
  const binding=x.user(board),origin={kind:'manual',designatedOwner:board,conversationUrl:binding.url};
  const v=verifiedMove(x.user(lead));
  const d=(await x.as(v.origin).runWhenFree({...x.user(lead),request:v.request})).delivery;
- assert.match(d.boardAction,/スレです。更新願います。/);
+ assert.match(d.boardAction,/スレ、引継いたします。更新願います。/);
  const post=await x.mail.send('DEV-799',board,'着任届　専用スレ','新設の着任届');
  assert.match(post.boardAction,/更新願います/);
  const general=await x.mail.send('DEV-799',board,'相談','件名　着任届　別件');
@@ -897,7 +897,7 @@ test('組織図の即時更新は先着の一般便を保留し交代届・着�
   entry.path=join(mkdtempSync(join(x.dir,'pending-')),basename(entry.path));writeFileSync(entry.path,body);entry.version++;entry.sha256=hash(body);entry.backing=entry.id+entry.version;
  }
  const s={...settings,binding,origin},name=v.origin.succession.successor;
- const first=await k.begin(name+'スレです。更新願います。',s);
+ const first=await k.begin(name+'スレ、引継いたします。更新願います。',s);
  assert.equal(first.command,'directory',JSON.stringify(first));
  assert.equal(first.requester,name);assert.equal(first.pending,2);assert.equal(first.deferred,4);
  assert.deepEqual(first.letters.map(r=>r.key),[d.key,post.key]);
@@ -905,7 +905,8 @@ test('組織図の即時更新は先着の一般便を保留し交代届・着�
  assert.equal((await k.record(record('DEV-899').data.records)).status,'stopped');
  assert.equal((await k.receive({[d.key]:'交代',[post.key]:'着任'})).status,'verified');
  const end=await k.end();assert.equal(end.pending,0);assert.equal(end.deferred,4);
- const again=await k.begin(name+'スレです。更新願います。',s);
+ const again=await k.begin(name+'スレ、新規着任いたします。更新願います。',s);
+ assert.equal(again.command,'directory');
  assert.equal(again.pending,0);assert.equal(again.requester,name);
  const check=[{owner:lead,key:d.key,reviewer:board}];
  assert.deepEqual(first.linkChecks,check);
@@ -914,4 +915,69 @@ test('組織図の即時更新は先着の一般便を保留し交代届・着�
  assert.deepEqual((await k.begin('2',s)).linkChecks,check);
  const regular=await k.begin('次',s);
  assert.deepEqual(regular.letters.map(r=>r.key),[...x.items.map(i=>i.key),general.key]);
+});
+
+import {registrationPlan} from './ledger-overview.mjs';
+async function founderSetup(t){
+ const x=await setup(t),who='〇新規支援担当1',ownerId='libfile_founder',project='g-p-'+'e'.repeat(32);
+ const url=x.user(app).url.slice(0,-1)+'9',href=url.replace('/c/','/g/'+project+'/c/');
+ const file=join(x.dir,filename(who));init(file,who);
+ const sha256=hash(readFileSync(file));
+ x.map.set(ownerId,{id:ownerId,path:file,version:0,sha256,backing:ownerId+'0'});
+ const binding={who,url,ownerId,pins:x.user(lead).pins};
+ const observation={project,complete:true,prior:[],rows:[{name:who,href}],
+  opened:{name:who,href,userMatched:true,author:'user',source:'original',formalName:who,roleAssigned:true}};
+ const role='支援機器を設計する';
+ const origin={kind:'manual',designatedOwner:who,conversationUrl:url,appointment:{
+  project,role,parent:lead,ownerId,sha256,confirmedTitle:who,roleAssigned:true,stamp:currentStamp(),observation}};
+ return {x,origin,binding,host:x.as(origin),project,role,sha256};
+}
+test('新規着任は未掲載の新設元から予約・控え・取締役会へ直接配達。再発行せず受領と事前通知後に同じ台帳で公開',async t=>{
+ const {x,host,binding,project,role,sha256}=await founderSetup(t);
+ const {who:name,url,ownerId:id}=binding;
+ const result=await host.dispatch({...binding,announce:true});
+ assert.equal(result.status,'verified');const d=result.delivery;
+ assert(d.rechecked&&d.original.includes('送信元　'+name)&&d.original.includes('現行直通URL　'+url));
+ assert(d.boardAction.includes(name+'スレ、新規着任いたします。更新願います。'));
+ const entry=n=>x.map.get(n),own=()=>bind(name,entry(id).path);
+ assert.equal(own().read(d.key).original,bind(board,entry(board).path).read(d.key).original);
+ assert.equal((await host.dispatch({...binding,announce:true})).status,'already_sent');
+ assert.equal(entry(id).version,1);assert.equal(read(entry('idx').path).departments.length,4);
+ await assert.rejects(host.inspectTurn({...binding,purpose:'next'}));
+ const change={name,parent:lead,url,id,version:0,sha256,key:d.key,date:'2026-12-15',appointment:{role,project}};
+ const plan=registrationPlan(read(entry('idx').path),readFileSync(entry('org').path,'utf8'),change);
+ const out=turn.outbox(x.host,x.user(board));
+ const pre=await out.send(d.key,lead,'新設の事前通知',plan.notice);
+ assert.equal(pre.status,'verified');
+ const publication={...x.user(board),publish:true,handover:{kind:'appointment',change,notice:pre.key}};
+ await assert.rejects(x.host.syncDirectory(publication));
+ const item={key:d.key,digest:d.digest,summary:'着任'};
+ assert.equal((await x.apply(board,{action:'receiveMany',data:{items:[item],directoryOnly:true}})).status,'verified');
+ await assert.rejects(x.apply(board,{action:'receiveMany',data:{items:[item],directoryOnly:true}}));
+ assert.equal((await x.host.syncDirectory(publication)).status,'verified');
+ const ix=read(entry('idx').path);assert.equal(ix.org_sha256,hash(readFileSync(entry('org').path)));
+ assert.equal(ix.departments.at(-1).library_file_id,id);assert.equal(own().read(d.key).original,d.original);
+ await assert.rejects(host.dispatch({...binding,announce:true}));
+ const answer=await out.send(d.key,name,'通常連絡','登録後の宛先確認');
+ assert.equal(answer.status,'verified');
+ const route=turn.outbox(x.host,binding);
+ assert.equal((await route.send('DEV-910',lead,'初回挨拶','担当範囲の共有')).status,'verified');
+ assert.equal(own().read(answer.key).sender,board);
+});
+test('新規着任の指定不足、転記、別プロジェクト、複数候補、台帳差異、先行の任意便を拒否',async t=>{
+ const {x,origin,binding,host}=await founderSetup(t);
+ for(const change of [
+  a=>a.confirmedTitle+='別',a=>a.roleAssigned=false,a=>a.role='',a=>a.stamp='0'.repeat(64),
+  a=>a.ownerId='libfile_other',a=>a.sha256='c'.repeat(64),a=>a.parent='未登録',
+  a=>a.observation.opened.author='assistant',a=>a.observation.opened.source='quoted',
+  a=>a.observation.rows.push(a.observation.rows[0]),a=>a.observation.complete=false,
+  a=>a.observation.rows[0].href=binding.url,a=>a.observation.project='g-p-'+'f'.repeat(32)
+ ]){
+  const o=structuredClone(origin);change(o.appointment);
+  await assert.rejects(x.as(o).dispatch({...binding,announce:true}));
+ }
+ await assert.rejects(host.dispatch({...binding,draft:{caseId:'DEV-033',to:[board],subject:'別件',body:'自由送信'}}));
+ await assert.rejects(x.as({...origin,kind:'scheduled'}).dispatch({...binding,announce:true}));
+ await assert.rejects(host.dispatch({...binding,url:x.user(board).url,announce:true}));
+ assert.deepEqual(x.writes,[]);
 });

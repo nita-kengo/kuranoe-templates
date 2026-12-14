@@ -99,7 +99,7 @@ export function verifySuccession(index,tree,{who,url,ownerId,source,link,request
  rejectConflict(tree,{who,url:conversationUrl});
  if(link!==undefined)assert.deepEqual(link,{...fields,number:link.number},'different preview');
  if(request!==undefined){
-  const expected=handoverRequest({owner:who,from:url,previous,successor,link:result,number:request.data.number});
+  const expected=handoverRequest({appointed:index.departments.find(d=>d.name===who)?.appointed,owner:who,from:url,previous,successor,link:result,number:request.data.number});
   assert.deepEqual(request,expected,'only the exact handover notice is permitted');
  }
  return result;
@@ -127,7 +127,7 @@ export function prepareLink(index,tree,input){
    }
   }
   if(result.status!=='matched'&&previous==null)return {...result,request:null};
-  return {...result,reviewer:reviewer(owner),request:handoverRequest({owner,number,from,previous,successor,link:result})};
+  return {...result,reviewer:reviewer(owner),request:handoverRequest({appointed:index.departments.find(d=>d.name===owner)?.appointed,owner,number,from,previous,successor,link:result})};
  }
  // Existing paired originals, already checked by the ledger host. Allow
  // legacy prose for review only, after separate historical verification.
@@ -137,7 +137,7 @@ export function prepareLink(index,tree,input){
  const lines=m.original.split('\n'),body=lines.slice(4).join('\n');
  const compact=newDeclaration(body);
  if(compact){
-  const wanted=handoverRequest({owner,number:Number(m.key.slice(8)),successor,link:{status:'matched',url:compact.url}}).data;
+  const wanted=handoverRequest({appointed:index.departments.find(d=>d.name===owner)?.appointed,owner,number:Number(m.key.slice(8)),successor,link:{status:'matched',url:compact.url}}).data;
   assert(m.original===['案件 DEV-033 ／ 便 '+m.key.slice(8).padStart(2,'0')+' ／ 未処理','送信元　'+owner,
    '宛先　'+wanted.to[0],'件名　'+wanted.subject,wanted.body].join('\n'),'declaration mismatch');
   if(mode==='supplement')return {status:'already_reported',request:null};
@@ -146,7 +146,7 @@ export function prepareLink(index,tree,input){
  }
  const recorded=body.split('\n')[0].match(/^旧スレ　(.+)$/)?.[1];
  const priorTitle=recorded&&previous&&bareTitle(recorded)===bareTitle(previous)?recorded:previous;
- const expected=handoverRequest({owner,number:Number(m.key.slice(8)),from,previous:priorTitle,successor}).data;
+ const expected=handoverRequest({appointed:index.departments.find(d=>d.name===owner)?.appointed,owner,number:Number(m.key.slice(8)),from,previous:priorTitle,successor}).data;
  const seq=m.key.slice(8);
  assert(lines[0]==='案件 DEV-033 ／ 便 '+seq.padStart(2,'0')+' ／ 未処理'&&lines[1]==='送信元　'+owner&&
   lines[2]?.startsWith('宛先　')&&lines[2].slice(3).split('、').includes(reviewer(owner)),'declaration identity');
@@ -162,7 +162,7 @@ export function prepareLink(index,tree,input){
  if(declared&&declared!==result.url)result=pending(result.url?'conflict':result.reason);
  if(mode==='review')return {...result,key:m.key}; // Never publish or acknowledge here.
  if(declared||!result.url)return {status:declared===result.url&&declared?'already_reported':result.status,request:null};
- return {...result,request:handoverRequest({owner,number,from,previous,successor,link:result,parent:m.key})};
+ return {...result,request:handoverRequest({appointed:index.departments.find(d=>d.name===owner)?.appointed,owner,number,from,previous,successor,link:result,parent:m.key})};
 }
 
 

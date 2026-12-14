@@ -89,7 +89,7 @@ module.exports=function shortEntry({tools,store,load,open,repo,revision}){
     turn=session=state=null;active=true;
     const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted,inEnvelope,compact=false}]=data;
     const msg=typeof input==='string'?input.trim():'';
-    state=copy({revision,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:(binding?.who==='取締役会'&&msg.length<=180&&msg.endsWith('スレです。更新願います。')||msg.length<=12||(msg.length===13&&msg.endsWith('。')))?msg:'',
+    state=copy({revision,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:(binding?.who==='取締役会'&&msg.length<=360&&(msg.endsWith('スレ、引継いたします。更新願います。')||msg.endsWith('スレ、新規着任いたします。更新願います。'))||msg.length<=12||(msg.length===13&&msg.endsWith('。')))?msg:'',
      context:{stamp,awaitingNumber,quoted,inEnvelope}},seen:previous,receipts:[]});
     await connect();
     return inspect(session.view,true);

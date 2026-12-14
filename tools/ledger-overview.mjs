@@ -2,7 +2,7 @@
 import {readFileSync,existsSync,writeFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {filename,hash,bareTitle} from './work-ledger.mjs';
+import {filename,hash,bareTitle,appointmentDraft} from './work-ledger.mjs';
 import assert from 'node:assert/strict';
 import {sameDirectory,directoryDigest,split,render,waitingForBoard,currentRows,retiredUrl} from './workspace.mjs';
 import repos from './repository-directory.cjs';
@@ -128,7 +128,7 @@ function applyHandover(index,oldTree,{name,from,to,key,date,identity},steps){
  if(index.operation||index.mode!=='direct'||!index.cutover?.at||!Number.isSafeInteger(version)||version<1||
     hash(oldTree)!==index.org_sha256||!sameDirectory(index,oldTree)||!a||(!pause&&(!b||retiredUrl(to)))||a===b||d?.url!==from||
     (d?.handoverPending&&((pause&&!(steps?.length>1))||d.handoverPending.key!==(steps?.[0].key??key)))||
-    !d?.library_file_id||name==='ThreadDeck'||!Object.hasOwn(aliases,name)||
+    !d?.library_file_id||name==='ThreadDeck'||(!Object.hasOwn(aliases,name)&&!d.appointed)||
     !/^DEV-033\/[1-9]\d*$/.test(key)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||
     new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date||
     !matchesRoster(ds,oldTree,links)||
@@ -185,10 +185,19 @@ function applyHandover(index,oldTree,{name,from,to,key,date,identity},steps){
 // A new child office starts with the already saved, independently identified empty ledger.
 export function registrationPlan(ix,old,c){
  const {name,parent,url,id,version,sha256,key,date}=c;
- assert.deepEqual(c,{name,parent,url,id,version,sha256,key,date});
+ const first=c.appointment;
+ if(first){
+  const {role,project}=first;
+  assert.deepEqual(first,{role,project});
+  appointmentDraft(c);
+  assert(ix.lanes&&(!ix.org_project||ix.org_project===project));
+  assert([...liveSection(old).matchAll(/\]\(https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})/g)].every(m=>m[1]===project));
+  assert(!ix.departments.some(d=>bareTitle(d.name)===bareTitle(name))&&!retiredUrl(url),'duplicate office');
+ }
+ assert.deepEqual(c,{name,parent,url,id,version,sha256,key,date,...(first?{appointment:first}:{})});
  const ds=ix.departments,parentRow=ds.find(d=>d.name===parent);
  assert(ix.mode==='direct'&&ix.cutover?.at&&!ix.operation&&sameDirectory(ix,old)&&hash(old)===ix.org_sha256);
- assert(Object.hasOwn(aliases,name)&&name!=='ThreadDeck'&&parentRow&&!parentRow.handoverPending&&parent!=='ThreadDeck');
+ assert((first||Object.hasOwn(aliases,name))&&name!=='ThreadDeck'&&parentRow&&!parentRow.handoverPending&&parent!=='ThreadDeck');
  assert(typeof id==='string'&&/^libfile_[a-zA-Z0-9_-]+$/.test(id)&&version===0&&/^[a-f0-9]{64}$/.test(sha256));
  assert(/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(url));
  assert(/^DEV-033\/[1-9]\d*$/.test(key)&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&new Date(date+'T00:00:00Z').toISOString().slice(0,10)===date);
@@ -201,7 +210,7 @@ export function registrationPlan(ix,old,c){
  assert(at>=0,'registered parent missing');
  lines.splice(at+1,0,lines[at].match(/^ */)[0]+'  - ['+name+']('+url+')');
  const tree=lines.join('\n');
- const row={name,url,file,library_file_id:id,version,sha256,incoming:0,received:0,pending:0,pendingKeys:[],cases:0,sent:0,unchecked:0,progress:[]};
+ const row={name,url,file,library_file_id:id,version,sha256,...(first?{appointed:true}:{}),incoming:0,received:0,pending:0,pendingKeys:[],cases:0,sent:0,unchecked:0,progress:[]};
  if(ix.lanes){
   assert(!ix.lanes.counters.some(c=>c.id===id));
   row.anchor={version,sha256};delete row.version;delete row.sha256;
@@ -210,7 +219,8 @@ export function registrationPlan(ix,old,c){
  assert(Number.isSafeInteger(target)&&target>0);
  const index={...ix,departments,org_version:String(target),org_sha256:hash(tree),org_directory_sha256:directoryDigest(tree,departments)};
  assert(matchesRoster(departments,tree,linkMap(index,tree)));
- const notice='新設照合　'+[name,parent,key,url,id,version,sha256,date,target,ix.org_sha256,index.org_sha256].join('　');
+ const notice='新設照合　'+[name,parent,key,url,id,version,sha256,date,target,ix.org_sha256,index.org_sha256].join('　')+
+  (first?'　着任届　'+hash(appointmentDraft(c).body):'');
  return {tree,index,notice};
 }
 // The order of offices comes from the first declaration, never from object
@@ -315,8 +325,9 @@ export function directoryProposal(ix,old,h){
   return repositoryPlan(ix,old,catalog);
  }
  if(h.kind==='batch')return verifiedBatch(ix,old,h);
- if(h.kind==='registration'){
-  assert.deepEqual(h,{kind:'registration',change:h.change,notice:h.notice});
+ if(h.kind==='registration'||h.kind==='appointment'){
+  assert.equal(h.kind==='appointment',!!h.change.appointment);
+  assert.deepEqual(h,{kind:h.kind,change:h.change,notice:h.notice});
   return registrationPlan(ix,old,h.change);
  }
  const {name,from,to,key,date}=h.change;

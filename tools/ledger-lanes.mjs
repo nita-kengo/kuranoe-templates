@@ -7,11 +7,11 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,existsSync} from 'node:fs';
 import {join,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {hash,bind,filename,handoverRequest,handoverClaim,bareTitle,directoryNotice} from './work-ledger.mjs';
+import {hash,bind,filename,appointmentDraft,handoverRequest,handoverClaim,bareTitle,directoryNotice} from './work-ledger.mjs';
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {verifyRoster} from './ledger-overview.mjs';
-import {verifySuccession} from './handover-link.mjs';
+import {verifySuccession,identify} from './handover-link.mjs';
 import policy from './project-policy.cjs';
 
 const json=JSON.stringify,parse=p=>JSON.parse(readFileSync(p,'utf8'));
@@ -88,14 +88,70 @@ function counter(ix,i,r){
  for(const [k,c] of Object.entries(b.pending))assert(slot(ix.lanes,k)===i&&hex(c.id)&&c.number===(b.next[k]??1)&&find(ix,c.who));
  return b;
 }
+// A founder's verified address exists only in this dispatch. Never
+// append to the real index or route an incoming letter via this row.
+function foundingFacts(s){
+ const {who:name,url,ownerId:id,source:o}=s,a=o?.appointment;
+ assert(a&&o.kind==='manual'&&o.designatedOwner===name&&o.conversationUrl===url&&
+  !o.succession&&!o.acting&&!s.pending&&!s.confirmedUrl&&a.ownerId===id&&
+  a.confirmedTitle===name&&a.roleAssigned===true&&a.stamp===policy.current().stamp,'appointment origin');
+ return {name,url,id,parent:a.parent,sha256:a.sha256,appointment:{role:a.role,project:a.project}};
+}
+function founder(ix,tree,s){
+ const c=foundingFacts(s),{name,url,id,parent,sha256,appointment:{project}}=c;
+ appointmentDraft(c);
+ const a=s.source.appointment;
+ assert(ix.lanes&&!ix.operation&&ix.mode==='direct'&&ix.cutover?.at&&
+  ix.org_sha256===s.tree.sha256&&Number(ix.org_version)===s.tree.version,'directory changed');
+ verifyRoster(ix,tree);
+ assert(!find(ix,parent).handoverPending&&parent!=='ThreadDeck'&&!find(ix,'取締役会').handoverPending);
+ assert(!ix.departments.some(d=>bareTitle(d.name)===bareTitle(name)||d.file===filename(name)),'duplicate office');
+ const head=tree.split(/^## +(?:更新履歴|変更履歴|履歴)\s*$/m,1)[0];
+ assert([...head.matchAll(/\]\(https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})/g)].every(m=>m[1]===project));
+ const observation=a.observation,opened=observation?.opened;
+ assert(opened?.author==='user'&&opened.source==='original'&&opened.formalName===name&&
+  opened.roleAssigned===true&&!opened.quoted&&!opened.forwarded,'direct appointment only');
+ const hit=identify({project,successor:name,observation},ix,tree);
+ assert(hit.status==='matched'&&hit.url===url,'confirm unique project conversation');
+ ix.departments.push({name,url,file:filename(name),library_file_id:id,anchor:{version:0,sha256},appointed:true});
+}
+export function foundingDraft(s){
+ registry(s);
+ return appointmentDraft(foundingFacts(s));
+}
+function checkFoundingMail(s,r){
+ if(!s.source?.appointment)return;
+ const draft=appointmentDraft(foundingFacts(s)),q=s.request;
+ assert(!q||q.action==='send','dispatch only');
+ const {number,...proposed}=q?q.data:s.draft;
+ const notice=proposed.subject===draft.subject;
+ if(notice)assert.deepEqual(proposed,draft,'appointment draft changed');
+ else assert(!/^(?:新設届|着任届|通常交代届|交代届|後継URL補足|新設照合)/u.test(proposed.subject),'unexpected notice');
+ readDb(r.path,db=>{
+  if(!r.version){
+   assert(notice,'send appointment first');
+   for(const table of ['mail','route','receipts','journal','jobs','edges','checkpoints'])
+    assert(!db.prepare('select 1 from '+table+' limit 1').get(),'not empty');
+   return;
+  }
+  const initial=db.prepare('select * from mail order by rowid limit 1').get();
+  assert(initial&&initial.sender===s.who&&initial.source==='direct'&&initial.job==='DEV-033'&&
+   initial.original===['案件 DEV-033 ／ 便 '+String(initial.seq).padStart(2,'0')+' ／ 未処理','送信元　'+s.who,'宛先　取締役会',
+    '件名　'+draft.subject,draft.body].join('\n')&&hash(initial.original)===initial.digest,'different appointment');
+  assert(db.prepare("select 1 from sent where key=? and recipient='取締役会'").get(initial.key));
+  if(notice&&q)assert.equal(number,initial.seq,'do not reissue');
+ });
+}
 function registry(s){
  const {base,tree,pins,who,url,ownerId}=s;
  live(base,pins.idx,name);live(tree,pins.org,org);
- const ix=parse(base.path),d=find(ix,who);
+ const ix=parse(base.path),roster=readFileSync(tree.path,'utf8');
+ const initial=!!s.source?.appointment;
+ if(initial)founder(ix,roster,s);
+ const d=find(ix,who);
  assert(ix.mode==='direct'&&ix.cutover?.at&&!ix.operation&&who!=='ThreadDeck'&&d.url===url&&d.library_file_id===ownerId,'owner or operation');
  assert(ix.org_sha256===tree.sha256&&Number(ix.org_version)===tree.version,'directory changed');
- const roster=readFileSync(tree.path,'utf8');
- verifyRoster(ix,roster);
+ if(!initial)verifyRoster(ix,roster);
  rejectConflict(roster,s);
  const ids=[pins.idx,pins.org,...ix.departments.map(d=>d.library_file_id)];
  if(ix.lanes){
@@ -287,7 +343,7 @@ export function takeOffice(s){
  if(sent.length){
   const {seq,original,key}=sent[0];
   const legacy=original.split('\n')[4]?.startsWith('旧スレ　');
-  const {data}=handoverRequest({owner:who,from:url,number:seq,previous,successor,link,legacy});
+  const {data}=handoverRequest({appointed:find(ix,who).appointed,owner:who,from:url,number:seq,previous,successor,link,legacy});
   assert.equal(original,['案件 DEV-033 ／ 便 '+String(seq).padStart(2,'0')+' ／ 未処理','送信元　'+who,
    '宛先　'+reviewer,'件名　'+data.subject,data.body].join('\n'),'different handover notice');
   assert(key==='DEV-033/'+seq&&counters[slot(ix.lanes,'DEV-033')].next['DEV-033']>seq,'incomplete notice');
@@ -384,6 +440,7 @@ export function assign(s){
  const seq=sequence({...s,caseId:draft.caseId});
  if(seq.status)return seq;
  hydrate(ix,find(ix,who),rows[0]);
+ checkFoundingMail(s,rows[0]);
  const existing=readDb(rows[0].path,db=>{
   for(const key of draft.parents??[]){
    assert(key.startsWith(draft.caseId+'/')&&db.prepare('SELECT 1 FROM mail WHERE key=? AND job=?').get(key,draft.caseId),'unknown parent');
@@ -396,6 +453,14 @@ export function assign(s){
  // A lost final response must never be treated as permission to renumber.
  if(existing)return {status:'already_sent',key:existing.key};
  const request={action:'send',data:{...draft,number:seq.number}};
+ if(s.source?.appointment&&draft.subject.startsWith('新設届　')){
+  const board=find(ix,'取締役会');
+  hydrate(ix,board,rows[1]);
+  readDb(rows[1].path,db=>{
+   const seen=db.prepare("select key from mail where job='DEV-033' and sender=? and subject=?").get(who,'件名　'+draft.subject);
+   assert(!seen,'existing appointment at board');
+  });
+ }
  const next=route(ix,{...s,request});
  return {number:seq.number,route:next};
 }
@@ -424,6 +489,7 @@ export function build(s){
  // Validate the actual hydrated owner version on every path, including
  // recovery and the final counter advance. A read or a preview grants nothing.
  checkOffice(s,rows[0]);
+ checkFoundingMail(s,rows[0]);
  const send=action==='send',plans=names.map(()=>null);
  if(s.source?.acting&&send&&data.caseId==='DEV-033')
   assert(!/^(通常交代届|後継URL補足)/u.test(data.subject),'use verified handover');
@@ -465,7 +531,8 @@ export function build(s){
    assert(expected===id&&lock&&done.every(Boolean),'missing recipients');
    delete c.pending[k];c.next[k]=n+1;c.completed??={};c.completed[k]=id;
    return {status:'finish',id,advance:next(),key,original,digest:hash(original),
-    ...(directoryNotice({original,key,sender:who})?{boardAction:'取締役会の現行チャットを直接開き、自スレの正式名に「スレです。更新願います。」を続けた一行だけを一度送信し投稿を確認'}:{})};
+    ...(directoryNotice({original,key,sender:who})?{boardAction:/^(?:新設届|着任届|新設着任届)　/.test(data.subject)?
+     '取締役会の現行チャットに共通プログラムで「'+data.subject.split('　').slice(1).join('　')+'スレ、新規着任いたします。更新願います。」を一度送信し投稿を確認':'取締役会の現行チャットを直接開き、自スレの正式名に「スレ、引継いたします。更新願います。」を続けた一行だけを一度送信し投稿を確認'}:{})};
   }
   if(!lock){c.pending[k]={who,number,id,at:new Date().toISOString()};claim=next()}
  }
@@ -474,7 +541,7 @@ export function build(s){
  if(!done[0]){
   const known=new Set((ix.urlIdPairs??[]).map(x=>x.event));
   ix.urlIdPairs=[...(ix.urlIdPairs??[]),...pairs[0].filter(x=>!known.has(x.event))];
-  const op=stage(ix,dir,who,url,q,output,s.pending?'--handover-pending':s.confirmedUrl).operation;
+  const op=stage(ix,dir,who,url,q,output,s.pending||s.source?.appointment?'--handover-pending':s.confirmedUrl).operation;
   sample=op.sample;
   paths=names.map(n=>join(output,filename(n)));
  }else{
@@ -511,7 +578,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const ix=registry(s);assert(s.who==='開発統括');
   return {ids:ix.departments.map(d=>d.library_file_id),counters:ix.lanes?.counters.map(r=>r.id)??[]};
  };
- const s=parse(0),fn={routes,targets,assign,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice}[process.argv[2]];
+ const s=parse(0),fn={foundingDraft,routes,targets,assign,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice}[process.argv[2]];
  const result=fn(s);
  const body=json(result);
  if(body.length<2800)console.log(body);

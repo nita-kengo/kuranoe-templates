@@ -105,7 +105,7 @@ const GRAMMAR={
  "R13": "bfa813d897d98dda7944de52b8a82422577b863eb9e40f19b3baed4e47b14a55",
  "R14": "d14235c96ebba798b19a4907f6900d8809907c2c07ddb30c6c426ab47ae4919e",
  "R15": "e12dc460730adbcd64af614f51f8bb5f6da4cf9a71a092bd6885207ce8b2ab2c",
- "R16": "044d823d8b7a8e67411364ae25383c96df80f1b9e6ac5e3886975d2889ef5fbd",
+ "R16": "2cb58a9fdc791aa31e7e4fef66caa9c2be901fbea3ba0344cfc46f23fe281493",
  "R19": "d6785e7effb0036b8447ef2fc860d216d4bd5f336a4509dd94ef19541db88edc"
 };
 function verify(bundle,source){
@@ -115,7 +115,7 @@ function verify(bundle,source){
 }
 function directoryCaller(text){
  if(typeof text!=='string')return null;
- const name=/^([^。！？!?「」『』\x00-\x1f\x7f]{1,160})スレです。更新願います。$/u.exec(text.trim())?.[1];
+ const name=/^([^。！？!?「」『』\x00-\x1f\x7f]{1,160})スレ、(?:引継|新規着任)いたします。更新願います。$/u.exec(text.trim())?.[1];
  return name&&name===name.trim()?name:null;
 }
 function classify(policy,input,{awaitingNumber=false,quoted=false,inEnvelope=false,who}={}){
