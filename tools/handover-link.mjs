@@ -7,6 +7,7 @@ import {resolve} from 'node:path';
 import {hash,handoverRequest,handoverClaim} from './work-ledger.mjs';
 import {nextName} from './role.mjs';
 import {verifyRoster} from './ledger-overview.mjs';
+import {rejectConflict} from './workspace.mjs';
 
 const pid=/^g-p-[0-9a-f]{32}$/;
 const scoped=/^https:\/\/chatgpt\.com\/g\/(g-p-[0-9a-f]{32})(?:-[a-z0-9-]+)?\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
@@ -51,6 +52,33 @@ function checkInput(index,tree,input){
  assert(title(previous)&&title(successor)&&previous!==successor,'titles required');
  const refs=[...tree.matchAll(/^\s*-\s+\[[^\]\n]+\]\(https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9-]+)?\/c\//gm)];
  assert(typeof project==='string'&&pid.test(project)&&refs.every(r=>r[1]===project),'project mismatch');
+}
+
+// Only the host can supply the live conversation and the independently
+// confirmed title pair. Never infer either one from the proposed letter.
+export function verifySuccession(index,tree,{who,url,ownerId,source,link,request}){
+ const {kind,designatedOwner,conversationUrl,succession:h}=source;
+ assert(kind==='manual'&&designatedOwner===who&&h.ownerId===ownerId&&h.from===url&&
+  conversationUrl&&conversationUrl!==url,'successor origin');
+ const {project,previous,successor,confirmedTitle,observation:o}=h;
+ const fields={mode:'start',project,previous,successor,confirmedTitle,observation:o};
+ const input={...fields,who,owner:who,ownerId,from:url};
+ checkInput(index,tree,input);
+ assert(confirmedTitle===successor&&title(previous)&&!/(?:…|\.\.\.)$/.test(previous),'confirmation required');
+ const prior=o.rows.filter(r=>{
+  const m=typeof r.href==='string'&&r.href.match(scoped);
+  return m&&m[1]===project&&direct+m[2]===url;
+ });
+ assert(prior.length===1&&prior[0].name===previous,'previous conversation');
+ const result=identify(input,index,tree);
+ assert(result.status==='matched'&&result.url===conversationUrl,'successor conversation');
+ rejectConflict(tree,{who,url:conversationUrl});
+ if(link!==undefined)assert.deepEqual(link,{...fields,number:link.number},'different preview');
+ if(request!==undefined){
+  const expected=handoverRequest({owner:who,from:url,previous,successor,link:result,number:request.data.number});
+  assert.deepEqual(request,expected,'only the exact handover notice is permitted');
+ }
+ return result;
 }
 
 export function prepareLink(index,tree,input){

@@ -5,8 +5,17 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms
  // Only the host can install evidence. Never take it from a binding, a
  // request, an envelope, a previous invocation or a workspace match.
  const source=origin===undefined?undefined:JSON.parse(JSON.stringify(origin));
- const checkSource=({who,url,ownerId},action)=>{
+ const transition=source?.succession!==undefined;
+ const checkSource=({who,url,ownerId,pending,confirmedUrl},action,allowTransition=false)=>{
   const stop=()=>{throw Error('発言元と担当の照合が必要')};
+  if(transition){
+   // Only three explicitly marked call sites revalidate both URLs on pinned
+   // originals. In particular dispatch, recovery, raw plans and jobs cannot opt in.
+   if(!allowTransition||source.kind!=='manual'||!who||who!==source.designatedOwner||
+      !url||url!==source.succession?.from||!ownerId||ownerId!==source.succession.ownerId||
+      !source.conversationUrl||source.conversationUrl===url||pending!==true||confirmedUrl!==undefined)stop();
+   return;
+  }
   if(source===undefined){
    // Retain the existing low-level connectors for unrelated automated jobs.
    if(['システム管理部門','システム障害・利用制限監視室'].includes(who))stop();
@@ -227,7 +236,7 @@ finally:
   if(build.status==='complete')return delivered(build);
   if(build.status!=='staged'||build.id!==id)throw Error('invalid stage');
   // Persist the exact numbered request privately before the first write.
-  if(prepared)await python(`p,req=json.load(sys.stdin)
+  if(prepared||transition)await python(`p,req=json.load(sys.stdin)
 import tempfile
 with tempfile.NamedTemporaryFile(mode="w",dir=os.path.dirname(p),delete=False) as f:
  json.dump(req,f,ensure_ascii=False)
@@ -328,10 +337,11 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   return {...joined,...parts,fetched:missing.length};
  };
  save.sequence=async input=>{
-  checkSource(input,'sequence');
+  checkSource(input,'sequence',input.caseId==='DEV-033');
   const {pins,who,url,ownerId,caseId}=input;
   const [base,tree]=await group([pins.idx,pins.org]);
   const s={base,tree,pins,who,url,ownerId,caseId};
+  if(transition)await lane('succession',{...s,pending:true,source});
   const v=await lane('sequence',s);
   return v.id?lane('sequence',{...s,counter:await read(v.id)}):v;
  };
@@ -361,7 +371,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   try{await invoke('remember',{privateDir,who,url,ownerId,pins,tree,base,ledger})}catch{}
  };
  save.inspectTurn=async input=>{
-  checkSource(input,'inspectTurn');
+  checkSource(input,'inspectTurn',['check','resume'].includes(input.purpose??'check'));
   const {who,url,ownerId,pins,purpose='check',cursor}=input;
   if(!['check','next','overview','resume','board'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
@@ -373,6 +383,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   // Route once, on the existing cache lookup. Neither the text nor the
   // transient number-selection state belongs in an audit or cached cursor.
   const route=input.message===undefined?null:await invoke('route',{...cfg,message:input.message});
+  if(transition&&route&&['next','overview'].includes(route.command))throw Error('handover check only');
   if(route?.plan?.blocked)throw Error('正本参照・設定印不一致');
   const label=route?{command:route.command,...(route.plan?{plan:route.plan}:{})}:{};
   if(route)cfg.purpose=['next','overview'].includes(route.command)?route.command:'check';
@@ -383,7 +394,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   };
   const ids=[pins.idx,pins.org,ownerId],prior=route?route.prior:await invoke('cache',cfg);
   let cached=[];
-  if(prior&&!['overview','board'].includes(cfg.purpose)&&tools.mcp__codex_apps__library_search){
+  if(!transition&&prior&&!['overview','board'].includes(cfg.purpose)&&tools.mcp__codex_apps__library_search){
    try{
     const names=prior.map(r=>r.path.split('/').pop());
     const res=await tools.mcp__codex_apps__library_search({search_query:names.map(n=>({q:'"'+n+'"',search_title_only:true})),result_format:'metadata_only',top_k:20});
@@ -404,6 +415,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const fetched=await group(missing),parts=ids.map((id,i)=>cached[i]??fetched.find(r=>r.id===id));
   const render=async([base,tree,ledger])=>{
    const s={...cfg,base,tree,ledger,local:cfg.local?{...cfg.local,reuse:undefined}:undefined};
+   if(transition)await lane('succession',{who,url,ownerId,pins,base,tree,source,pending:true,link:cfg.link});
    const res=await invoke('view',s);
    if(typeof res==='string'||res?.inline)return res;
    if(res.lanes){
@@ -432,12 +444,18 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
  // Bounded, jittered waits only BEFORE a confirmed reservation. An unknown
  // write outcome and our own reservation always require reconciliation.
  save.runWhenFree=async input=>{
-  checkSource(input,input.request?.action);
+  checkSource(input,input.request?.action,input.request?.action==='send');
   const {who,url,ownerId,pins,request,pending,confirmedUrl}=JSON.parse(JSON.stringify(input));
   if(!ownerId||!who||!url||!pins?.idx||!pins.org||!request||pending&&confirmedUrl)throw Error('invalid request');
   tools.trace?.next('runtime','runtime_error');
   await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
   tools.trace?.ok('runtime');
+  if(transition){
+   const [base,tree]=await group([pins.idx,pins.org]);
+   const s={who,url,ownerId,pins,base,tree,request,pending};
+   const route=await lane('succession',{...s,source});
+   return runLanes(s,route);
+  }
   let route,busy;
   for(let attempt=1;attempt<=6;attempt++){
    if(attempt>1){

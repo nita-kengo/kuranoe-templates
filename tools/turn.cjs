@@ -4,8 +4,12 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  // Manual designation comes from the conversation, independently of the selected registration.
  const input=JSON.parse(JSON.stringify(binding));
  origin=origin&&JSON.parse(JSON.stringify(origin));
+ const transition=origin?.succession!==undefined;
+ let preview;
  if(origin?.kind!=='manual'||!origin.designatedOwner||origin.designatedOwner!==input.who||
-    (origin.conversationUrl!==undefined&&(!origin.conversationUrl||origin.conversationUrl!==input.url)))
+    (transition?input.pending!==true||!origin.conversationUrl||origin.conversationUrl===input.url||
+      origin.succession?.from!==input.url||origin.succession?.ownerId!==input.ownerId:
+      origin.conversationUrl!==undefined&&(!origin.conversationUrl||origin.conversationUrl!==input.url)))
   throw Error('発言元と担当の照合が必要');
  const quote=s=>{
   if(typeof s!=='string'||!s||/[\x00-\x1f]/.test(s))throw Error('invalid host argument');
@@ -71,6 +75,11 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  }
  async function execute(request,expected){
   request=JSON.parse(JSON.stringify(request));
+  if(transition){
+   const permit=preview;preview=undefined;
+   if(expected!==undefined||!permit||JSON.stringify(request)!==permit)
+    throw Error('同じ接続で交代届の宛先と原文を再確認してください');
+  }
   const r=expected===undefined?await host.runWhenFree({...input,request}):await host.resumeOwn({...input,expected,request});
   if(r.status!=='verified')return {status:r.status,attempt:r.attempt,diagnostic:r.diagnostic,operation:r.operation,owner:r.owner,key:r.key};
   let delivery;
@@ -189,10 +198,14 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   // A preview is read-only. The sender explicitly reviews and submits
   // its request via apply, subject to the usual lease and delivery checks.
   async previewHandover(link,previous=[]){
+   preview=undefined;
    if(!link||typeof link!=='object'||Array.isArray(link))throw Error('handover details required');
    const r=await inspect('resume',undefined,previous,undefined,undefined,JSON.parse(JSON.stringify(link)));
    if(r.status!=='checked'||!r.resume?.preview||r.alerts&&r.alerts.status!=='checked')
     return {status:'unconfirmed',request:null,alerts:r.alerts};
+   const checked=r.resume.preview;
+   if(transition&&checked.status==='matched'&&checked.url===origin.conversationUrl&&checked.request)
+    preview=JSON.stringify(checked.request);
    return {...r.resume.preview,alerts:r.alerts,pending:r.pending};
   },
   snapshot:()=>host.laneSnapshot(input),

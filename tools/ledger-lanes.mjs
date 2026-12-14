@@ -11,6 +11,7 @@ import {hash,bind,filename} from './work-ledger.mjs';
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {verifyRoster} from './ledger-overview.mjs';
+import {verifySuccession} from './handover-link.mjs';
 
 const json=JSON.stringify,parse=p=>JSON.parse(readFileSync(p,'utf8'));
 const name='Kuranoe-Work-Index.json',org='Kuranoe-Organization-Tree.md';
@@ -207,6 +208,13 @@ export function collect(s){
  }
  return {path,pending,memo,reused};
 }
+// Use the same live, pinned registry for the origin check and the send plan.
+export function succession(s){
+ const ix=registry(s);
+ assert(ix.lanes&&s.pending===true&&!s.confirmedUrl,'handover only');
+ const match=verifySuccession(ix,readFileSync(s.tree.path,'utf8'),s);
+ return s.request===undefined?match:route(ix,s);
+}
 export function sequence(s){
  const ix=registry(s),{caseId:k}=s;
  assert(job(k));
@@ -389,7 +397,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const ix=registry(s);assert(s.who==='開発統括');
   return {ids:ix.departments.map(d=>d.library_file_id),counters:ix.lanes?.counters.map(r=>r.id)??[]};
  };
- const s=parse(0),fn={routes,targets,assign,collect,build,migrate,validate,inventory,sequence}[process.argv[2]];
+ const s=parse(0),fn={routes,targets,assign,collect,build,migrate,validate,inventory,sequence,succession}[process.argv[2]];
  const result=fn(s);
  const body=json(result);
  if(body.length<2800)console.log(body);

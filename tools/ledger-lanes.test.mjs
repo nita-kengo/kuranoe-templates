@@ -675,3 +675,83 @@ test('DEV-049 フォルダは現行一意の矛盾だけを検出し、担当を
  assert.equal(rejectConflict(roster,other,'/workspace/scratch/unknown'),undefined);
  assert.equal(rejectConflict(render(roster,{...ix,urlIdPairs:[item(other)]}),other,cwd),undefined);
 });
+
+function verifiedMove(binding){
+ const project='g-p-'+'b'.repeat(32),previous='【担当】12',successor='◯【担当】13';
+ const conversationUrl='https://chatgpt.com/c/00000000-0000-0000-0000-000000000013';
+ const scoped=url=>'https://chatgpt.com/g/'+project+'/c/'+url.split('/').at(-1);
+ const rows=[{name:previous,href:scoped(binding.url)},{name:successor,href:scoped(conversationUrl)}];
+ const observation={project,complete:true,rows,prior:[],opened:{...rows[1],userMatched:true}};
+ const pair={project,previous,successor,confirmedTitle:successor,observation};
+ const origin={kind:'manual',designatedOwner:binding.who,conversationUrl,
+  succession:{from:binding.url,ownerId:binding.ownerId,...pair}};
+ const request=handoverRequest({owner:binding.who,from:binding.url,number:1,previous,successor,
+  link:{status:'matched',url:conversationUrl}});
+ return {origin,request,link:{...pair,mode:'start',number:1}};
+}
+test('DEV-033 交代中の新旧照合は通常交代届の下見と一致する一便だけを許可',async t=>{
+ const f=await callFixture(t,'new'),{settings,x,repo,tools}=f;
+ const {binding,privateDir}=settings,{origin,link,request}=verifiedMove(binding);
+ const k=await f.make();
+ const r=await k.begin('設定しました',{...settings,origin});
+ assert.equal(r.status,'checked');assert.equal(r.pending,3);assert.equal(r.command,'other');
+ const revision=execFileSync('git',['-C',repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+ const open=()=>turn({tools,repo,privateDir,binding,origin,revision});
+ const h=await open();
+ assert.equal((await h.inspect('resume')).resume.who,binding.who);
+ assert.equal((await h.sequence('DEV-033')).number,1);
+ await assert.rejects(h.apply(request),/交代届/);
+ await assert.rejects(h.sequence('DEV-701'));
+ await assert.rejects(h.send('DEV-033',board,'別件','依頼'));
+ await assert.rejects(h.inspect('next'));
+ await assert.rejects(h.previewHandover({...link,previous:'別名'}));
+ const preview=await h.previewHandover(link);
+ assert.equal(preview.status,'matched');assert.deepEqual(preview.request,request);
+ const changed=structuredClone(request);changed.data.body+='追記';
+ await assert.rejects(h.apply(changed),/交代届/);
+ await assert.rejects(h.apply(request),/交代届/);
+ assert.equal(x.writes.length,0);
+ const exact=await h.previewHandover(link);
+ const result=await h.apply(exact.request);
+ assert.equal(result.status,'verified');assert.equal(result.delivery.key,'DEV-033/1');
+ assert.equal(result.delivery.state,'delivered');assert.equal(result.delivery.rechecked,true);
+ assert.equal(result.delivery.original.split('\n').slice(4).join('\n'),request.data.body);
+ assert.equal(x.writes.length,4);assert.deepEqual(x.writes.slice(1,3),[binding.who,board]);
+ assert.equal((await h.inspect('check')).pending,3);
+ await assert.rejects(h.apply(request),/交代届/);
+ const old=await (await open()).previewHandover({...link,number:2});
+ assert.equal(old.status,'existing');assert.equal(old.request,null);
+ assert.equal(x.writes.length,4);
+});
+test('DEV-033 交代届の発言元・登録・本人確認・原文を独立に照合。通常操作と復旧には転用不可',async t=>{
+ const x=await setup(t),binding=x.user(lead),s=verifiedMove(binding);
+ const {origin,request}=s;
+ const host=x.as(origin);
+ for(const invalid of [record('DEV-033'),{action:'receiveMany',data:{items:x.items}},send]){
+  await assert.rejects(host.runWhenFree({...binding,request:invalid}));
+ }
+ for(const edit of [
+  a=>a.origin.kind='scheduled',a=>a.origin.designatedOwner=board,a=>a.origin.conversationUrl=binding.url,
+  a=>a.origin.conversationUrl=x.user(board).url,a=>a.origin.succession.from=x.user(board).url,
+  a=>a.origin.succession.ownerId=app,a=>a.origin.succession.confirmedTitle='別の名前',
+  a=>a.origin.succession.project='g-p-'+'c'.repeat(32),a=>a.origin.succession.observation.rows.shift(),
+  a=>a.origin.succession.observation.rows[0].name='旧名の差異',
+  a=>a.origin.succession.observation.rows.push(a.origin.succession.observation.rows[1]),
+  a=>a.origin.succession.observation.complete=false,a=>a.origin.succession.observation.opened.userMatched=false,
+  a=>a.origin.succession.observation.opened.href=a.origin.succession.observation.rows[0].href,
+  a=>a.origin.succession.observation.prior.push(a.origin.conversationUrl),a=>a.request.data.number++,
+  a=>a.request.data.to.push(app),a=>a.request.data.body+='追記',a=>a.request.data.subject='別件',
+  a=>a.request.data.parents=['DEV-033/1'],a=>a.request.data.caseId='DEV-701'
+ ]){
+  const bad=structuredClone(s);edit(bad);
+  await assert.rejects(x.as(bad.origin).runWhenFree({...binding,request:bad.request}));
+ }
+ await assert.rejects(host.runWhenFree({...binding,pending:false,request}));
+ await assert.rejects(host.resumeOwn({...binding,request},'a'.repeat(64)));
+ await assert.rejects(host.dispatch({...binding,draft:request.data}));
+ await assert.rejects(host({...binding,phase:'lane'}));
+ await assert.rejects(host.syncDirectory(binding));
+ await assert.rejects(host.sequence({...binding,caseId:'DEV-701'}));
+ await assert.rejects(host.inspectTurn({...binding,purpose:'board'}));
+ assert.equal(x.writes.length,0);
+});
