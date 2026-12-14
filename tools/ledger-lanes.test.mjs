@@ -891,6 +891,11 @@ test('組織図の即時更新は先着の一般便を保留し交代届・着�
  assert.match(post.boardAction,/更新願います/);
  const general=await x.mail.send('DEV-799',board,'相談','件名　着任届　別件');
  assert(!general.boardAction);
+ const ix=x.map.get('idx'),org=x.map.get('org');
+ const plan=handoverPlan(read(ix.path),readFileSync(org.path,'utf8'),{name:lead,from:x.user(lead).url,to:null,key:d.key,date:'2026-12-14'});
+ for(const [entry,body] of [[org,plan.tree],[ix,JSON.stringify(plan.index)]]){
+  entry.path=join(mkdtempSync(join(x.dir,'pending-')),basename(entry.path));writeFileSync(entry.path,body);entry.version++;entry.sha256=hash(body);entry.backing=entry.id+entry.version;
+ }
  const s={...settings,binding,origin},name=v.origin.succession.successor;
  const first=await k.begin(name+'スレです。更新願います。',s);
  assert.equal(first.command,'directory',JSON.stringify(first));
@@ -902,6 +907,11 @@ test('組織図の即時更新は先着の一般便を保留し交代届・着�
  const end=await k.end();assert.equal(end.pending,0);assert.equal(end.deferred,4);
  const again=await k.begin(name+'スレです。更新願います。',s);
  assert.equal(again.pending,0);assert.equal(again.requester,name);
+ const check=[{owner:lead,key:d.key,reviewer:board}];
+ assert.deepEqual(first.linkChecks,check);
+ assert.deepEqual(again.linkChecks,check);
+ assert.deepEqual((await k.begin('次',s)).linkChecks,check);
+ assert.deepEqual((await k.begin('2',s)).linkChecks,check);
  const regular=await k.begin('次',s);
  assert.deepEqual(regular.letters.map(r=>r.key),[...x.items.map(i=>i.key),general.key]);
 });
