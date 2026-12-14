@@ -888,7 +888,7 @@ test('組織図の即時更新は先着の一般便を保留し交代届・着�
  const d=(await x.as(v.origin).runWhenFree({...x.user(lead),request:v.request})).delivery;
  assert.match(d.boardAction,/スレ、引継いたします。更新願います。/);
  const post=await x.mail.send('DEV-799',board,'着任届　専用スレ','新設の着任届');
- assert.match(post.boardAction,/更新願います/);
+ assert.match(post.boardAction,/専用スレスレ、新規着任いたします。更新願います。/);
  const general=await x.mail.send('DEV-799',board,'相談','件名　着任届　別件');
  assert(!general.boardAction);
  const ix=x.map.get('idx'),org=x.map.get('org');
@@ -980,4 +980,12 @@ test('新規着任の指定不足、転記、別プロジェクト、複数候�
  await assert.rejects(x.as({...origin,kind:'scheduled'}).dispatch({...binding,announce:true}));
  await assert.rejects(host.dispatch({...binding,url:x.user(board).url,announce:true}));
  assert.deepEqual(x.writes,[]);
+});
+
+test('依頼済みの空台帳の新設では照合通知の発信担当と、新規着任者を分ける',async t=>{
+ const x=await setup(t),name='〇新設機器1';
+ const prior=await x.mail.send('DEV-033',board,'新設照合','新設照合　'+name+'　開発統括　DEV-033/67　資料');
+ assert.equal(prior.status,'verified');
+ assert(prior.boardAction.includes('「'+name+'スレ、新規着任いたします。更新願います。」'));
+ assert(!prior.boardAction.includes('引継'));
 });

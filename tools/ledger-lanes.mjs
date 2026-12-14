@@ -530,9 +530,15 @@ export function build(s){
   if(step==='finish'){
    assert(expected===id&&lock&&done.every(Boolean),'missing recipients');
    delete c.pending[k];c.next[k]=n+1;c.completed??={};c.completed[k]=id;
-   return {status:'finish',id,advance:next(),key,original,digest:hash(original),
-    ...(directoryNotice({original,key,sender:who})?{boardAction:/^(?:新設届|着任届|新設着任届)　/.test(data.subject)?
-     '取締役会の現行チャットに共通プログラムで「'+data.subject.split('　').slice(1).join('　')+'スレ、新規着任いたします。更新願います。」を一度送信し投稿を確認':'取締役会の現行チャットを直接開き、自スレの正式名に「スレ、引継いたします。更新願います。」を続けた一行だけを一度送信し投稿を確認'}:{})};
+   let boardAction;
+   if(directoryNotice({original,key,sender:who})){
+    const registered=who==='開発統括'&&data.body.split('\n').find(l=>l.startsWith('新設照合　'));
+    const title=registered?registered.split('　')[1]:
+     /^(?:新設届|着任届|新設着任届)　/.test(data.subject)?data.subject.split('　').slice(1).join('　'):null;
+    boardAction=title?'取締役会の現行チャットに共通プログラムで「'+title+'スレ、新規着任いたします。更新願います。」を一度送信し投稿を確認':
+     '取締役会の現行チャットに共通プログラムで正式名に「スレ、引継いたします。更新願います。」を続けた一行を一度送信し投稿を確認';
+   }
+   return {status:'finish',id,advance:next(),key,original,digest:hash(original),...(boardAction?{boardAction}:{})};
   }
   if(!lock){c.pending[k]={who,number,id,at:new Date().toISOString()};claim=next()}
  }
