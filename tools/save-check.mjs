@@ -203,6 +203,14 @@ function verifyDirectoryProofs(h,proposal,proofs){
   need(a===b,'dispatch and inbox differ');
   return a.split('\n').slice(4).join('\n');
  }
+ if(h.kind==='repositories'){
+  const body=paired(h.change.key,lead,board);
+  assert.deepEqual(body.split('\n').filter(l=>l.startsWith('担当リポジトリ掲載　')),['担当リポジトリ掲載　'+proposal.digest]);
+  const cx=new DatabaseSync(proofs.get(board).path,{readOnly:true});
+  try{need(cx.prepare('select 1 from receipts where key=? and recipient=?').get(h.change.key,board),'receive notice first')}
+  finally{cx.close()}
+  return;
+ }
  if(h.kind==='batch'){
   for(const g of proposal.groups)checkChain(g,paired,proofs);
   for(const [side,lines] of Object.entries(proposal.lines)){

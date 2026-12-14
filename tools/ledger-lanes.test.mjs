@@ -769,6 +769,7 @@ test('DEV-033 正式着任と同時に旧スレ停止。未掲載でも全件受
  assert.equal((await before.begin('次',work)).status,'unconfirmed');
  const saved=await entry.takeOffice(stamp);
  assert.equal(saved.status,'verified');assert.equal(saved.notice,null);
+ assert.equal(saved.repositories.status,'directory_unverified');
  assert.equal((await entry.takeOffice(stamp)).status,'active');
  assert.deepEqual(x.writes,[office]);
  const old=x.as(settings.origin);

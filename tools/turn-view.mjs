@@ -14,6 +14,7 @@ import {resumeStep} from './save-check.mjs';
 import {overview,formatOverview,verifyRoster} from './ledger-overview.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {checkOriginals} from './inbox-check.mjs';
+import repos from './repository-directory.cjs';
 import {checkOffice} from './ledger-lanes.mjs';
 
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
@@ -190,6 +191,17 @@ export async function view(s){
    }
    result.closed=Object.keys(prior?.jobs??{}).filter(k=>!Object.hasOwn(history.jobs,k));
   }
+  if(['resume','board'].includes(s.purpose)||s.repositoryCheck&&s.purpose==='check'){
+   const ix=get(base.path),text=readFileSync(tree.path,'utf8');
+   const load=s.catalog===undefined?undefined:()=>{
+    const r=s.catalog;
+    assert(r&&r.version===0&&basename(r.path)===repos.file&&r.sha256===repos.digest);
+    return {id:r.id,raw:readFileSync(r.path,'utf8')};
+   };
+   const selected=repos.select(text,ix.departments.map(r=>r.name),s.who,hash,load,s.purpose==='board');
+   if(selected.needCatalog)return selected;
+   result.repositorySelection=selected;
+  }
   if(s.purpose==='overview'){
    if(s.incomplete?.length)result.incomplete=s.incomplete;
    const current=overview(get(s.projection??base.path),readFileSync(tree.path,'utf8'),{stamp:{idx:base,org:tree}});
@@ -239,7 +251,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     [s.base,s.tree,s.ledger]=rows;
    }
    const value=await view(s);
-   if(value.required||value.lanes)return value;
+   if(value.required||value.lanes||value.needCatalog)return value;
    const data=JSON.stringify(value);
    if(s.inline&&Buffer.byteLength(data)<1400)return {inline:value};
    const out=join(mkdtempSync(join(directory(s),'result-')),'response.json');

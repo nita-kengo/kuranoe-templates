@@ -50,6 +50,17 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  }));
  const [bridge,connect,writer,alert]=modules;
  const host=bridge({tools,connect,writer,batchReads:true,codeDir:pkg.codeDir,auditPath:privateDir+'/operations.jsonl',origin,transferHelper});
+ let checker;
+ async function verifyRepositories(selection){
+  try{
+   if(!checker){
+    const m={exports:{}};
+    Function('module',await readText(pkg.codeDir+'/repository-directory.cjs'))(m);
+    checker=m.exports.check;
+   }
+   return await checker(tools,selection);
+  }catch{return {status:'directory_unverified',items:[]}}
+ }
  const titleHint=input.titleHint===true; delete input.titleHint;
  async function inspect(purpose='check',cursor,previous=[],message,memo,link){
   if(!['next','check','overview','resume','board'].includes(purpose))throw Error('invalid purpose');
@@ -63,6 +74,12 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    const raw=result.inline??JSON.parse(await readText(result.path));
    if(raw.same&&(!reuse||raw.token!==reuse))throw Error('unconfirmed repeat');
    const value=raw.same?old.value:raw;
+   if(value.repositorySelection){
+    const sel=value.repositorySelection;
+    delete value.repositorySelection;
+    if(purpose==='board')value.repositoryDirectory=sel;
+    else value.repositories=await verifyRepositories(sel);
+   }
    if(memo&&value.status==='checked'&&value.pending===0&&raw.token){
     const token=raw.token;delete value.token;
     memo.prior={token,value,at:raw.same?old.at:Date.now()};
@@ -188,7 +205,11 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   ...module.exports.outbox(host,input,onHandoverDelivery),
   async takeOffice(stamp){
    if(!transition||!pkg.guides||!/^[a-f0-9]{64}$/.test(stamp))throw Error('verified handover only');
-   return host.takeOffice({...input,stamp});
+   const r=await host.takeOffice({...input,stamp});
+   if(!['active','verified'].includes(r.status))return r;
+   let repositories;
+   try{repositories=(await inspect('resume')).repositories}catch{ /* Office activation is already committed. */ }
+   return {...r,repositories:repositories??{status:'directory_unverified',items:[]}};
   },
   async resumeOwn(expected,request){
    if(typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected)||!request?.action)throw Error('original operation required');
@@ -211,10 +232,22 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    const checked=r.resume.preview;
    if(transition&&checked.status==='matched'&&checked.url===origin.conversationUrl&&checked.request)
     preview=JSON.stringify(checked.request);
-   return {...r.resume.preview,alerts:r.alerts,pending:r.pending};
+   return {...r.resume.preview,alerts:r.alerts,pending:r.pending,repositories:r.repositories};
   },
   snapshot:()=>host.laneSnapshot(input),
   sequence:caseId=>host.sequence({...input,caseId}),
+  async publishRepositories(key){
+   if(input.who!=='取締役会'||acting||transition||!/^DEV-033\/[1-9]\d*$/.test(key))throw Error('board notice required');
+   const r=await inspect('board');
+   const d=r.repositoryDirectory;
+   if(r.status!=='checked'||!d?.catalog||r.incomplete?.length)throw Error('directory unverified');
+   if(d.source==='organization')return {status:'current'};
+   const status=await verifyRepositories({status:'pending',rows:d.catalog.rows,source:d.source});
+   if(status.status!=='verified')return status;
+   const handover={kind:'repositories',change:{name:'開発統括',key,catalog:d.catalog}};
+   const saved=await host.syncDirectory({...input,publish:true,handover});
+   return {status:saved.status,version:saved.tree?.version??saved.version,operation:saved.operation};
+  },
   async syncDirectory({publish=false,handover,directoryId}={}){
    if(typeof publish!=='boolean'||Array.isArray(handover)||handover&&!publish)throw Error('verified handover object required');
    const r=await host.syncDirectory({...input,publish,handover,directoryId});

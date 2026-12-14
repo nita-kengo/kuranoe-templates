@@ -259,7 +259,7 @@ else: sys.exit(1)`)+" "+quote(auditPath)+" "+quote(codeDir));
    metadata(t,id);
    // Resolve the mode for every transfer, including post-write readback.
    // Only the official helper handles the opaque transfer descriptor.
-   need(/^Kuranoe-(?:Organization-Tree\.md|Work-(?:Index\.json|Seq-[a-f0-9]{12}-(?:[0-9]|1[0-5])\.json|[a-f0-9]{16}\.sqlite))$/.test(t.file_name),'unexpected filename');
+   need(/^Kuranoe-(?:Organization-Tree\.md|Organization-Repositories-[a-f0-9]{12}\.json|Work-(?:Index\.json|Seq-[a-f0-9]{12}-(?:[0-9]|1[0-5])\.json|[a-f0-9]{16}\.sqlite))$/.test(t.file_name),'unexpected filename');
    const p=base+'/'+t.file_name,local=t.workspace_path!=null;
    need(local?t.workspace_path===p:typeof t.download_url==='string'&&t.download_url.length>0,'unexpected download path');
    trace?.start(id,local?'direct':'materialize');

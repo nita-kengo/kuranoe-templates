@@ -5,6 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {filename,hash} from './work-ledger.mjs';
 import assert from 'node:assert/strict';
 import {sameDirectory,directoryDigest,split,render,waitingForBoard,currentRows,retiredUrl} from './workspace.mjs';
+import repos from './repository-directory.cjs';
 import {aliases} from './thread-inbox.mjs';
 import {summary,deadline,attentionDigest,directoryReservation} from './direct-ledger.mjs';
 const job=k=>k.split('/')[0],unique=a=>[...new Set(a)];
@@ -243,7 +244,24 @@ function verifiedBatch(ix,old,h){
  for(const key of keys)assert(seq(key)>last,'notice must follow declarations');
  return p;
 }
+export function repositoryPlan(ix,old,catalog){
+ const version=Number(ix.org_version)+1;
+ assert(!ix.operation&&ix.mode==='direct'&&ix.cutover?.at&&Number.isSafeInteger(version)&&version>0&&hash(old)===ix.org_sha256);
+ verifyRoster(ix,old);
+ repos.pinned(catalog,ix.departments.map(d=>d.name),hash);
+ const tree=repos.render(old,catalog);
+ assert(tree!==old,'directory already current');
+ const index={...ix,org_version:String(version),org_sha256:hash(tree),org_directory_sha256:directoryDigest(tree,ix.departments)};
+ verifyRoster(index,tree);
+ return {index,tree,digest:repos.digest};
+}
 export function directoryProposal(ix,old,h){
+ if(h.kind==='repositories'){
+  const {key,catalog}=h.change;
+  assert.deepEqual(h,{kind:'repositories',change:{name:'開発統括',key,catalog}});
+  assert(/^DEV-033\/[1-9]\d*$/.test(key));
+  return repositoryPlan(ix,old,catalog);
+ }
  if(h.kind==='batch')return verifiedBatch(ix,old,h);
  if(h.kind==='registration'){
   assert.deepEqual(h,{kind:'registration',change:h.change,notice:h.notice});
@@ -274,7 +292,7 @@ export function directoryView(index,tree,stamp){
  assert(Number.isSafeInteger(stamp.idx.version)&&Number.isSafeInteger(stamp.org.version));
  let next;
  if(h){
-  assert(op.owner==='取締役会'&&target===v+1&&(h.kind==='batch'||/^DEV-033\/[1-9]\d*$/.test(h.notice)));
+  assert(op.owner==='取締役会'&&target===v+1&&(h.kind==='batch'||h.kind==='repositories'||/^DEV-033\/[1-9]\d*$/.test(h.notice)));
   next=directoryProposal(ix,old,h).tree;
  }else{
   next=render(old,ix);
@@ -284,7 +302,7 @@ export function directoryView(index,tree,stamp){
  assert(stamp.org.version===v?tree===old&&target===v+1:stamp.org.version===target&&tree===next);
  assert.deepEqual(op,directoryReservation(ix,{idx:stamp.idx.id,org:stamp.org.id},
    stamp.idx.version-1,op.owner,old,target,next,h));
- return {index:ix,tree:old,held:h?.kind==='batch'?h.groups.map(g=>g.name):h?.change.name};
+ return {index:ix,tree:old,held:h?.kind==='repositories'?undefined:h?.kind==='batch'?h.groups.map(g=>g.name):h?.change.name};
 }
 export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},rebuild=false}={}){
  if(index?.mode!=='direct'||!index.cutover?.at||!index.departments?.length||!Number.isFinite(now))

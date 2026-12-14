@@ -424,6 +424,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   if(route?.plan?.blocked)throw Error('正本参照・設定印不一致');
   const label=route?{command:route.command,...(route.plan?{plan:route.plan}:{})}:{};
   if(route)cfg.purpose=['next','overview'].includes(route.command)?route.command:'check';
+  if(cfg.purpose==='check'&&route&&(transition||cfg.local?.titleHint===true))cfg.repositoryCheck=true;
   const wrap=(r,fetched)=>{
    if(typeof r==='string')return {...label,path:r,fetched};
    if(cfg.inline&&['checked','reconcile'].includes(r?.inline?.status))return {...label,inline:r.inline,fetched};
@@ -444,7 +445,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
       metadata?.file_id!=null&&metadata.file_id!==file_id}));
     const reuse=await invoke('reuse',{...cfg,latest});
     if(reuse?.missing)cached=reuse.rows??[];
-    else if(reuse?.required)cached=[];
+    else if(reuse?.required||reuse?.needCatalog)cached=[];
     else return wrap(reuse,0);
    }catch{cached=[]}
   }
@@ -454,17 +455,35 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
    const s={...cfg,base,tree,ledger,local:cfg.local?{...cfg.local,reuse:undefined}:undefined};
    if(transition)await lane('succession',{who,url,ownerId,pins,base,tree,source,pending:true,link:cfg.link});
    if(acting&&cfg.purpose!=='next')await lane('verifyOffice',{who,url,ownerId,pins,base,tree,ledger,source,pending:true});
-   const res=await invoke('view',s);
+   const show=async data=>{
+    const out=await invoke('view',data);
+    if(!out.needCatalog)return out;
+    // Only the pinned reader supplies the search name. Require a single
+    // metadata match and verify the immutable source again in turn-view.
+    let catalog=null;
+    try{
+     const name=out.needCatalog;
+     if(!/^Kuranoe-Organization-Repositories-[a-f0-9]{12}\.json$/.test(name))throw Error();
+     const res=await tools.mcp__codex_apps__library_search({search_query:[{q:'"'+name+'"',search_title_only:true}],result_format:'metadata_only',top_k:20});
+     const b=res.structuredContent?.structuredContent??res.structuredContent??JSON.parse(res.content[0].text);
+     if([res,res.structuredContent??b,b].some(x=>x.isError||x.error||x.has_more||x.next_cursor||x.truncated||x.success===false||x.ok===false))throw Error();
+     const hits=b.results.filter(x=>x.name===name);
+     if(hits.length!==1||!hits[0].library_file_id)throw Error();
+     catalog=await read(hits[0].library_file_id);
+    }catch{ /* Keep the office and inbox usable with an explicit warning. */ }
+    return invoke('view',{...data,catalog});
+   };
+   const res=await show(s);
    if(typeof res==='string'||res?.inline)return res;
    if(res.lanes){
     const joined=await collectLanes({who,url,ownerId,pins,base,tree});
-    return invoke('view',{...s,projection:joined.path,incomplete:joined.pending});
+    return show({...s,projection:joined.path,incomplete:joined.pending});
    }
    if(purpose!=='resume'||!Array.isArray(res.required))throw Error('invalid proof request');
    const proofs=[ledger,...await group(res.required)];
    const current=await read(pins.idx);
    if(current.version!==base.version||current.sha256!==base.sha256)throw Error('reservation changed');
-   return invoke('view',{...s,proofs});
+   return show({...s,proofs});
   };
   try{return wrap(await render(parts),missing.length)}
   catch(e){
