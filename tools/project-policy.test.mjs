@@ -96,3 +96,13 @@ test('新規相談・新設・明示後継の区別を設定冒頭に維持',()=
  assert.doesNotMatch(p.prompt,/不明なら組織図で担当照合/);
  assert.match(p.cards['着任'],/着任済みと確認でき/);
 });
+test('着任だけで後継名の確認経路を区別し、常時指示と合図は変えない',()=>{
+ const guide=p.cards['着任'];
+ assert.match(guide,/AIが名前を提案する前に、本人がこのスレの正式名を直接書き、次スレ・後継であることを明示したら、その名前で設定確認済み/);
+ assert.match(guide,/再採番・再提示・設定確認の質問をせず/);
+ assert.match(guide,/タイトル表示だけ、担当名だけ、候補の相談、引用、他スレの記載、未設定の明言は対象外/);
+ assert.match(guide,/AIが提案する場合：.*この名前に設定しましたか？.*提示後に本人が設定完了を明言した場合.*だけ移行開始/);
+ assert.match(guide,/どちらの場合も設定確認後、.*旧登録と既存届を再照合.*会話ID・正式名・本人発言を照合/);
+ assert.doesNotMatch(p.prompt,/設定確認済み/);
+ assert.equal(p.program.routes['はい'],undefined);
+});

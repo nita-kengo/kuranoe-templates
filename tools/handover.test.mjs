@@ -676,3 +676,16 @@ test('既存一覧で旧名変更を検出し交代届を止める',t=>{
  rows.push(rows[0]);assert.equal(prepare().reason,'ambiguous-previous');
  rows.pop();rows[0].href=pageUrl(7);assert.equal(prepare().status,'matched');
 });
+test('本人が先に設定した正式名をそのまま照合し、推定名や別会話で代用しない',t=>{
+ const {input,prepare,rows,opened}=ui(t);
+ const name='★試験・移行版12';
+ const own={...input,successor:name,confirmedTitle:name};
+ assert.equal(prepare(own).status,'pending');
+ rows[1].name=name;
+ assert.equal(prepare(own).status,'pending');
+ opened.name=name;
+ assert.equal(prepare(own).status,'matched');
+ assert.throws(()=>prepare({...own,confirmedTitle:input.successor}),/manual title/);
+ opened.userMatched=false;
+ assert.equal(prepare(own).status,'pending');
+});

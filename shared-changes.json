@@ -299,5 +299,11 @@
     "title": "着任時に新スレの本人用直通URLを照合",
     "details": "同一部署の交代時に共通入口の previewHandover で直通先を確認する。未確認時は届出先が調べ、旧URL・別部署・同名・重複補足の拒否を handover.test.mjs で検証。アプリ側の改修は不要。",
     "repositories": ["kuranoe-templates"]
+  },
+  {
+    "id": "dev033-successor-title-20261214",
+    "title": "後継スレの名前を本人が先に設定した場合の二重確認を省略",
+    "details": "着任 R17 で本人による正式名と後継の明示を確認。AI提案時の設定完了待ちと両経路の直通先照合を project-policy.test.mjs と handover.test.mjs で検査。アプリの改修は不要。",
+    "repositories": ["kuranoe-templates"]
   }
 ]
