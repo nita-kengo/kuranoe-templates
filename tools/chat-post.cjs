@@ -43,7 +43,24 @@ function chatPost(browser,existingTab) {
     if(posted(await p.domSnapshot(),body))return log('already_visible');
     if(await stop.isVisible()){
      log('waiting');
-     await stop.waitFor({state:'hidden',timeoutMs:waitMs});
+     // Some hosts end a single UI wait after about 15 seconds. Only
+     // resume an elapsed slice with a still-busy, verified destination.
+     const deadline=Date.now()+waitMs;
+     while(true){
+      const start=Date.now(),slice=Math.min(8000,deadline-start);
+      if(slice<=0){ticket.reason='deadline';return log('wait_stopped')}
+      try{await stop.waitFor({state:'hidden',timeoutMs:slice});break}
+      catch(e){
+       const elapsed=Date.now()-start;
+       if(elapsed<slice-25||!/(?:timeout|timed out|time limit|タイムアウト)/i.test(String(e))){
+        ticket.reason='wait_error';return log('wait_stopped');
+       }
+       if(!await same())return log('wrong_target');
+       if(Date.now()>=deadline){ticket.reason='deadline';return log('wait_stopped')}
+       if(!await stop.isVisible())break;
+       ticket.slices=(ticket.slices??0)+1;
+      }
+     }
     }
     if(!await same()||await stop.isVisible()||!await box.isEnabled())return log('not_ready');
     if((await box.innerText({timeoutMs:4000})).trim())return log('draft');

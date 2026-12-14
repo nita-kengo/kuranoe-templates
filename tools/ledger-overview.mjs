@@ -78,10 +78,50 @@ export function verifyPublishedLinks(ix,tree,shown=overview(ix,tree).links){
  }
  return true;
 }
+// Convert only the live roster. Keep the project identity outside the
+// clickable URL so that a B link alone never vouches for membership.
+const directPrefix=s=>s.slice(0,s.indexOf('](')+2)+'https://chatgpt.com/c/';
+const projectId=/^g-p-[a-f0-9]{32}$/;
+const liveSection=text=>text.split(/^## +(?:更新履歴|変更履歴|履歴|作業フォルダ照合（DEV-049）)\s*$/m,1)[0];
+export function directLinkPlan(ix,old,project){
+ assert(typeof project==='string'&&projectId.test(project)&&(!ix.org_project||ix.org_project===project),'project mismatch');
+ assert(ix.mode==='direct'&&ix.cutover?.at&&!ix.operation&&hash(old)===ix.org_sha256,'directory changed');
+ verifyPublishedLinks(ix,old);
+ const head=liveSection(old);
+ const counts={scoped:0,direct:0,pending:ix.departments.filter(d=>d.handoverPending).length};
+ const roster=head.replace(/^([ \t]*- +\[[^\]\n]+\]\()https:\/\/chatgpt\.com\/(?:g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9-]+)?\/)?c\/([a-f0-9-]+)\)/gm,
+  (_,prefix,scope,id)=>{
+   assert(!scope||scope===project,'foreign project');
+   const url='https://chatgpt.com/c/'+id;
+   assert(ix.departments.some(d=>!d.handoverPending&&d.url===url),'unknown conversation');
+   counts[scope?'scoped':'direct']++;
+   return prefix+url+')';
+  });
+ assert.equal(counts.scoped+counts.direct+counts.pending,ix.departments.length,'unrecognized link');
+ const tree=roster+old.slice(head.length);
+ if(tree===old)return {status:'current',tree,index:ix,counts};
+ const target=Number(ix.org_version)+1;
+ assert(Number.isSafeInteger(target)&&target>0);
+ const index={...ix,org_project:project,org_version:String(target),org_sha256:hash(tree),
+  org_directory_sha256:directoryDigest(tree,ix.departments)};
+ verifyPublishedLinks(index,tree);
+ const notice='直通形式照合　'+[project,target,ix.org_sha256,index.org_sha256,counts.scoped,counts.direct,counts.pending].join('　');
+ return {status:'ready',tree,index,counts,notice};
+}
 export function handoverPlan(index,oldTree,change){
  return applyHandover(index,oldTree,change);
 }
-function applyHandover(index,oldTree,{name,from,to,key,date},steps){
+function checkIdentity(index,oldTree,d,identity,to){
+ if(identity===undefined)return '';
+ const {project,ownerId,formalName,displayHash,declarationHash}=identity;
+ assert.deepEqual(identity,{method:'user-succession',project,ownerId,formalName,displayHash,declarationHash});
+ assert(to&&d.library_file_id===ownerId&&projectId.test(project)&&(!index.org_project||index.org_project===project));
+ assert([...liveSection(oldTree).matchAll(/\]\(https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})/g)].every(m=>m[1]===project));
+ assert(typeof formalName==='string'&&formalName===formalName.trim()&&formalName&&!/[\x00-\x1f\x7f]/u.test(formalName));
+ assert([displayHash,declarationHash].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))&&displayHash!==hash(formalName));
+ return '　本人指定照合　'+hash(JSON.stringify([project,ownerId,formalName,displayHash,declarationHash,to]));
+}
+function applyHandover(index,oldTree,{name,from,to,key,date,identity},steps){
  const id=url=>url?.match(/^https:\/\/chatgpt\.com\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/)?.[1];
  const pause=to===null,a=id(from),b=id(to),ds=index.departments,d=ds.find(x=>x.name===name);
  const version=Number(index.org_version)+1,links=linkMap(index,oldTree);
@@ -94,6 +134,7 @@ function applyHandover(index,oldTree,{name,from,to,key,date},steps){
     !matchesRoster(ds,oldTree,links)||
     (!pause&&(oldTree.includes(b)||(index.urlIdPairs||[]).some(r=>[r.url,r.registered].includes(to)))))
   throw Error('unconfirmed handover');
+ const evidence=checkIdentity(index,oldTree,d,identity,to);
  const {base,rows}=split(oldTree);
  if(rows.some(r=>r[2]===a&&(r[6]!==name||r[0]!== (d.handoverPending?'旧':'現行')))||
     rows.some(r=>r[0]==='現行'&&r[6]===name&&r[2]!==a))
@@ -111,12 +152,13 @@ function applyHandover(index,oldTree,{name,from,to,key,date},steps){
    const marker='- '+pendingLine(name);
    if(!line.trimStart().startsWith(marker))return line;
    count++;
-   return line.replace(marker,()=>'- '+handoverPending.template+b+')');
+   return line.replace(marker,()=>'- '+directPrefix(handoverPending.template)+b+')');
   }).join('\n');
   departments=ds.map(r=>r===d?{...rest,url:to}:r);
  }else{
-  body=base.replace(/^(\s*- )(\[[^\]\n]+\]\(https:\/\/chatgpt\.com\/(?:g\/g-[^/\s]+\/)?c\/)([a-f0-9-]+)\)/gm,
-   (line,start,prefix,value)=>value===a?(count++,template=prefix,start+(pause?pendingLine(name):prefix+b+')')):line);
+  const active=liveSection(base);
+  body=active.replace(/^(\s*- )(\[[^\]\n]+\]\(https:\/\/chatgpt\.com\/(?:g\/g-[^/\s]+\/)?c\/)([a-f0-9-]+)\)/gm,
+   (line,start,prefix,value)=>value===a?(count++,template=directPrefix(prefix),start+(pause?pendingLine(name):template+b+')')):line)+base.slice(active.length);
   departments=ds.map(r=>r!==d?r:pause?{...d,handoverPending:{key,template}}:{...d,url:to});
  }
  if(count!==1)throw Error('missing predecessor');
@@ -137,7 +179,7 @@ function applyHandover(index,oldTree,{name,from,to,key,date},steps){
  if(!matchesRoster(departments,tree,current)||
     split(tree).rows.some(r=>r[2]===a&&r[0]!=='旧'))throw Error('ambiguous successor');
  verifyPublishedLinks(next,tree);
- const notice='交代照合　'+[name,key,from,to??'確認中',version,index.org_sha256,next.org_sha256].join('　');
+ const notice='交代照合　'+[name,key,from,to??'確認中',version,index.org_sha256,next.org_sha256].join('　')+evidence;
  return {tree,index:next,notice};
 }
 // A new child office starts with the already saved, independently identified empty ledger.
@@ -199,6 +241,10 @@ function normalizeGroups(groups){
    return {key,previous,successor};
   });
   const result={name,from,to,date,steps:chain};
+  if(g.identity!==undefined){
+   assert.equal(g.identity.formalName,chain.at(-1).successor);
+   result.identity=g.identity;
+  }
   assert.deepEqual(g,result,'unknown handover field');
   return result;
  }).sort((a,b)=>seq(a.steps[0].key)-seq(b.steps[0].key));
@@ -221,7 +267,7 @@ export function batchPlan(ix,old,groups){
    if(previous&&s.key===first)continue;
    assert(!old.split('\n').some(l=>l.split('　')[1]===s.key),'already applied');
   }
-  ({tree,index}=applyHandover(index,tree,{name,from,to,key,date},steps));
+  ({tree,index}=applyHandover(index,tree,{name,from,to,key,date,identity:g.identity},steps));
  }
  index={...index,org_version:String(target)};
  verifyRoster(index,tree);
@@ -256,6 +302,12 @@ export function repositoryPlan(ix,old,catalog){
  return {index,tree,digest:repos.digest};
 }
 export function directoryProposal(ix,old,h){
+ if(h.kind==='direct-links'){
+  const {project,key}=h.change;
+  assert.deepEqual(h,{kind:'direct-links',change:{name:'開発統括',project,key},notice:h.notice});
+  assert(seq(h.notice)>seq(key),'notice must follow request');
+  return directLinkPlan(ix,old,project);
+ }
  if(h.kind==='repositories'){
   const {key,catalog}=h.change;
   assert.deepEqual(h,{kind:'repositories',change:{name:'開発統括',key,catalog}});
@@ -268,7 +320,9 @@ export function directoryProposal(ix,old,h){
   return registrationPlan(ix,old,h.change);
  }
  const {name,from,to,key,date}=h.change;
- assert.deepEqual(h,{change:{name,from,to,key,date},notice:h.notice});
+ const checked={name,from,to,key,date};
+ if(h.change.identity!==undefined)checked.identity=h.change.identity;
+ assert.deepEqual(h,{change:checked,notice:h.notice});
  return handoverPlan(ix,old,h.change);
 }
 function recover(row,dir){
@@ -302,7 +356,7 @@ export function directoryView(index,tree,stamp){
  assert(stamp.org.version===v?tree===old&&target===v+1:stamp.org.version===target&&tree===next);
  assert.deepEqual(op,directoryReservation(ix,{idx:stamp.idx.id,org:stamp.org.id},
    stamp.idx.version-1,op.owner,old,target,next,h));
- return {index:ix,tree:old,held:h?.kind==='repositories'?undefined:h?.kind==='batch'?h.groups.map(g=>g.name):h?.change.name};
+ return {index:ix,tree:old,held:['repositories','direct-links'].includes(h?.kind)?undefined:h?.kind==='batch'?h.groups.map(g=>g.name):h?.change.name};
 }
 export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},rebuild=false}={}){
  if(index?.mode!=='direct'||!index.cutover?.at||!index.departments?.length||!Number.isFinite(now))

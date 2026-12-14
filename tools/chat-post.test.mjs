@@ -10,7 +10,7 @@ function fixture(){
  const pending=new Promise(r=>wake=r);
  const x={waiting,wake,history:[],calls:0,opens:0,busy:false,draft:'',title:permit.title};
  const box={waitFor:async()=>{},innerText:async()=>x.draft,fill:async text=>{x.draft=text;x.onFill?.()},isEnabled:async()=>true};
- const stop={isVisible:async()=>x.busy,waitFor:async()=>{started();if(x.timeout)throw Error();await pending;x.busy=false}};
+ const stop={isVisible:async()=>x.busy,waitFor:async opts=>{started();if(x.onWait)return x.onWait(opts);if(x.timeout)throw Error();await pending;x.busy=false}};
  const send={waitFor:async()=>{},isEnabled:async()=>true,click:async()=>{
   assert(!x.busy);x.calls++;
   if(!x.noPost)x.history.push(x.draft);
@@ -73,4 +73,23 @@ test('開いている宛先では再読み込みせず、別タブなら移動�
  const ticket=send({...permit,key:'confirmed/1'});
  assert.equal(await ticket.done,'posted');
  assert.equal(ticket.tab,x.tab);assert.equal(x.opens,0);assert.equal(x.calls,1);
+});
+
+test('一操作の上限を越える待機を分割し、解除時の一回だけ送る。期限・例外・遷移時は入力しない',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1000000});
+ for(const mode of ['free','changed','busy','unknown','immediate']){
+  const x=fixture(),slices=[];x.busy=true;
+  x.onWait=({timeoutMs})=>{
+   slices.push(timeoutMs);
+   if(mode!=='immediate')t.mock.timers.tick(timeoutMs);
+   if(mode==='changed')x.title='他部署';
+   if(mode==='free'&&slices.length===3){x.busy=false;return}
+   throw Error(mode==='unknown'?'closed':'Timeout exceeded');
+  };
+  const ticket=x.submit({...permit,waitMs:20000});
+  assert.equal(await ticket.done,mode==='free'?'posted':mode==='changed'?'wrong_target':'wait_stopped');
+  assert.deepEqual(slices,['free','busy'].includes(mode)?[8000,8000,4000]:[8000]);
+  if(['unknown','immediate','busy'].includes(mode))assert.equal(ticket.reason,mode==='busy'?'deadline':'wait_error');
+  assert.equal(x.calls,mode==='free'?1:0);assert.equal(x.draft,'');
+ }
 });

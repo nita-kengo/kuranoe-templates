@@ -72,7 +72,8 @@ function linkPreview(s,cx,ix,tree){
   const m=cx.prepare("select m.*,r.recipient from mail m join route r using(key) where m.key=? and m.job='DEV-033' and m.sender=? and r.recipient=? and r.direction=? and m.source='direct'")
    .get(key,owner,dest,review?'in':'out');
   assert(m,'missing local declaration');
-  details.declaration={...m,paired,legacyChecked};
+  details.declaration={...m,paired,legacyChecked,continuityChecked:s.link.continuityChecked};
+  details.chainChecked=s.link.chainChecked===true;
   if(mode==='supplement'){
    const prior=cx.prepare("select key from sent where job='DEV-033' and sender=? and recipient=? and subject=?")
     .get(owner,dest,'件名　後継URL補足　'+key);

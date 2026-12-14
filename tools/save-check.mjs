@@ -196,7 +196,8 @@ function checkChain(g,paired,proofs){
   const old=[...body.matchAll(/「([^「」\n]+)」から「([^「」\n]+)」へ/g)];
   const structured=lines.some(l=>/^(旧スレ|後継スレ|登録済み旧URL)　/.test(l));
   const fresh=newDeclaration(body);
-  const same=fresh?fresh.title===s.successor:structured?exact('旧スレ',s.previous)&&exact('後継スレ',s.successor)&&exact('登録済み旧URL',g.from):
+  const prior=lines.filter(l=>l.startsWith('旧スレ　'));
+  const same=fresh?fresh.title===s.successor:structured?prior.length===1&&bareTitle(prior[0].slice('旧スレ　'.length))===bareTitle(s.previous)&&exact('後継スレ',s.successor)&&exact('登録済み旧URL',g.from):
    old.length===1&&bareTitle(old[0][1])===bareTitle(s.previous)&&old[0][2]===s.successor&&body.includes(g.from)||
    !old.length&&inlineHandover(body,s.previous,g.from,s.successor);
   need(same,'declaration chain mismatch');
@@ -213,16 +214,35 @@ function verifyDirectoryProofs(h,proposal,proofs){
   checkedDeclaration(a,k,s,r);
   return a.split('\n').slice(4).join('\n');
  }
- if(h.kind==='repositories'){
+ function verifyIdentity(change,key){
+  if(!change.identity)return;
+  const {name,identity,from}=change,dest=name===board?lead:board;
+  const raw=confirmedLetter(proofs.get(name).path,name,key,name,dest);
+  const body=paired(key,name,dest),title=identity.formalName;
+  const lines=body.split('\n').filter(line=>line.startsWith('後継スレ　'));
+  need(hash(raw)===identity.declarationHash&&
+   (lines.length===1&&lines[0]==='後継スレ　'+title||
+    !lines.length&&body.includes(from)&&body.includes('から「'+title+'」へ')),'identity proof mismatch');
+  const db=new DatabaseSync(proofs.get(dest).path,{readOnly:true});
+  try{need(db.prepare('select 1 from receipts where key=? and recipient=?').get(key,dest),'declaration receipt missing')}
+  finally{db.close()}
+ }
+ if(h.kind==='direct-links'){
+  // An independently delivered, version-bound publication notice is mandatory.
+  const notice=paired(h.notice,board,lead);
+  assert.deepEqual(notice.split('\n').filter(l=>l.startsWith('直通形式照合　')),[proposal.notice],'direct notice mismatch');
+ }
+ if(h.kind==='repositories'||h.kind==='direct-links'){
   const body=paired(h.change.key,lead,board);
-  assert.deepEqual(body.split('\n').filter(l=>l.startsWith('担当リポジトリ掲載　')),['担当リポジトリ掲載　'+proposal.digest]);
+  const line=h.kind==='direct-links'?'直通形式対応　'+h.change.project:'担当リポジトリ掲載　'+proposal.digest;
+  assert.deepEqual(body.split('\n').filter(l=>l.startsWith(line.split('　')[0]+'　')),[line]);
   const cx=new DatabaseSync(proofs.get(board).path,{readOnly:true});
   try{need(cx.prepare('select 1 from receipts where key=? and recipient=?').get(h.change.key,board),'receive notice first')}
   finally{cx.close()}
   return;
  }
  if(h.kind==='batch'){
-  for(const g of proposal.groups)checkChain(g,paired,proofs);
+  for(const g of proposal.groups){checkChain(g,paired,proofs);verifyIdentity(g,g.steps.at(-1).key)}
   for(const [side,lines] of Object.entries(proposal.lines)){
    const source=side==='board'?board:lead;
    const body=paired(h.notices[side],source,source===board?lead:board);
@@ -240,6 +260,7 @@ function verifyDirectoryProofs(h,proposal,proofs){
     need(!cx.prepare('select 1 from '+table+' limit 1').get(),'nonempty new ledger');
   }finally{cx.close()}
  }else{
+  verifyIdentity(h.change,key);
   const fresh=newDeclaration(declaration);
   if(fresh){
    need(!h.change.to||fresh.url===h.change.to,'successor URL mismatch');
@@ -303,6 +324,10 @@ export function directoryStep(s,write=false){
  if(h){
   need((op?.owner??who)===board&&target===v+1,'unauthorized change');
   proposal=directoryProposal(ix,old,h);
+  if(h.kind==='direct-links'&&proposal.status==='current'){
+   need(!op&&before,'unexpected reservation');
+   return {status:'current',version:v};
+  }
   if(h.kind==='registration')need(![pins.idx,pins.org].includes(h.change.id),'protected target');
   next=proposal.tree;expected=proposal.index;
  }else{

@@ -20,7 +20,7 @@ const reviewer=owner=>owner==='取締役会'?'開発統括':'取締役会';
 // slug is immaterial. Recents and a direct /c/ URL cannot establish membership.
 export function identify({project,successor,from,observation:o},index,tree){
  if(!o||o.available===false)return pending('unavailable');
- if(!pid.test(project)||!title(successor)||o.project!==project)return pending('project');
+ if(!pid.test(project)||(index.org_project&&index.org_project!==project)||!title(successor)||o.project!==project)return pending('project');
  if(o.complete!==true||!Array.isArray(o.rows)||!o.rows.every(r=>title(r?.name)))return pending('incomplete');
  const hits=o.rows.filter(r=>r.name===successor);
  if(hits.length!==1)return pending(hits.length?'duplicate':'missing');
@@ -40,6 +40,28 @@ export function identify({project,successor,from,observation:o},index,tree){
  return {status:'matched',url};
 }
 
+// A display-name exception is local to independent review of a paired
+// declaration. It cannot grant office, send mail, or match on similarity.
+function reviewAlternate(index,tree,input,normal,verified){
+ const {observation:o,owner,ownerId,project,from,successor,declaration:m}=input;
+ if(normal.reason!=='missing'||!verified||input.mode!=='review'||!o?.alternates)return normal;
+ const a=o.alternates,x=o.opened;
+ if(a.complete!==true||!Array.isArray(a.matches)||a.matches.length!==1||
+    !x||!title(x.name)||!title(successor)||[x.name,successor].some(n=>/(?:…|\.\.\.)$/u.test(n))||
+    x.author!=='user'||x.source!=='original'||x.formalName!==successor||
+    x.successorRequested!==true||x.userMatched!==true||x.quoted||x.forwarded)
+  return pending('identity');
+ const hits=o.rows.filter(r=>r.name===x.name);
+ if(hits.length!==1||hits[0].href!==a.matches[0])return pending('duplicate');
+ const match=identify({...input,successor:x.name},index,tree);
+ if(match.status!=='matched')return match;
+ const d=index.departments.find(d=>d.name===owner);
+ if(d.handoverPending&&d.handoverPending.key!==m.key&&!input.chainChecked)return pending('history');
+ const identity={method:'user-succession',project,ownerId,formalName:successor,
+  displayHash:hash(x.name),declarationHash:m.digest};
+ return {...match,identity};
+}
+
 // Bind the identity and old address to the calling department, never to UI
 // text or a supplied envelope. Caller must use a freshly checked snapshot.
 function checkInput(index,tree,input){
@@ -50,8 +72,8 @@ function checkInput(index,tree,input){
  assert(d&&owner!=='ThreadDeck'&&d.library_file_id===ownerId&&ownerId&&d.url===from,'owner mismatch');
  assert(['start','review','supplement'].includes(mode)&&who===(mode==='review'?reviewer(owner):owner),'invalid role');
  assert(title(successor)&&(previous==null||title(previous)&&bareTitle(previous)!==bareTitle(successor)),'titles required');
- const refs=[...tree.matchAll(/^\s*-\s+\[[^\]\n]+\]\(https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9-]+)?\/c\//gm)];
- assert(typeof project==='string'&&pid.test(project)&&refs.every(r=>r[1]===project),'project mismatch');
+ const refs=[...tree.split(/^## +(?:更新履歴|変更履歴|履歴)\s*$/m,1)[0].matchAll(/^\s*-\s+\[[^\]\n]+\]\(https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})(?:-[a-z0-9-]+)?\/c\//gm)];
+ assert(typeof project==='string'&&pid.test(project)&&(!index.org_project||index.org_project===project)&&refs.every(r=>r[1]===project),'project mismatch');
 }
 
 // Only the host can supply the live conversation and the independently
@@ -119,9 +141,12 @@ export function prepareLink(index,tree,input){
   assert(m.original===['案件 DEV-033 ／ 便 '+m.key.slice(8).padStart(2,'0')+' ／ 未処理','送信元　'+owner,
    '宛先　'+wanted.to[0],'件名　'+wanted.subject,wanted.body].join('\n'),'declaration mismatch');
   if(mode==='supplement')return {status:'already_reported',request:null};
+  result=reviewAlternate(index,tree,input,result,true);
   return {...(result.url&&result.url!==compact.url?pending('conflict'):result),key:m.key};
  }
- const expected=handoverRequest({owner,number:Number(m.key.slice(8)),from,previous,successor}).data;
+ const recorded=body.split('\n')[0].match(/^旧スレ　(.+)$/)?.[1];
+ const priorTitle=recorded&&previous&&bareTitle(recorded)===bareTitle(previous)?recorded:previous;
+ const expected=handoverRequest({owner,number:Number(m.key.slice(8)),from,previous:priorTitle,successor}).data;
  const seq=m.key.slice(8);
  assert(lines[0]==='案件 DEV-033 ／ 便 '+seq.padStart(2,'0')+' ／ 未処理'&&lines[1]==='送信元　'+owner&&
   lines[2]?.startsWith('宛先　')&&lines[2].slice(3).split('、').includes(reviewer(owner)),'declaration identity');
@@ -131,6 +156,7 @@ export function prepareLink(index,tree,input){
    (handoverClaim(body)&&extra==='\n後継直通URL　'+handoverClaim(body)));
  assert(standard||(mode==='review'&&m.legacyChecked===true&&body.includes(from)&&
   (body.includes('「'+previous+'」から「'+successor+'」へ')||inlineHandover(body,previous,from,successor))),'declaration mismatch');
+ result=reviewAlternate(index,tree,input,result,standard||m.legacyChecked===true&&m.continuityChecked===true);
  const declared=handoverClaim(body);
  assert(!declared||declared!==from,'old URL');
  if(declared&&declared!==result.url)result=pending(result.url?'conflict':result.reason);
@@ -164,6 +190,18 @@ export async function lookup(index,tree,input,browser){
      const row=rows.find(x=>x.name===successor);
      const {name,href,userMatched}=await browser.open(row.href,successor);
      observation.opened={name,href,userMatched};
+    }else if(candidate.reason==='missing'&&input.mode==='review'&&browser.reviewAlternates){
+     // The screen reader returns only the positively identified project
+     // rows. Re-open the sole candidate by its original scoped link.
+     const alt=await browser.reviewAlternates(project,rows.map(r=>({...r})),successor);
+     const hits=rows.filter(r=>r.href===alt?.matches?.[0]);
+     if(alt?.complete===true&&alt.matches?.length===1&&hits.length===1){
+      const check=identify({...input,successor:hits[0].name,observation},index,tree);
+      if(check.reason==='identity'){
+       observation.alternates=alt;
+       observation.opened=await browser.open(hits[0].href,successor);
+      }
+     }
     }
     break;
    }

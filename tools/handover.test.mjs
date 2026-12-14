@@ -769,3 +769,126 @@ test('旧URLを括弧で併記した既受領の交代便は、両原文と登�
  for(const bad of [body+body,body.replace('試験11','試験10'),body.replace('10','12'),body.replace(from,url(9))+' '+from])
   assert.throws(()=>review(bad));
 });
+
+import {directLinkPlan} from './ledger-overview.mjs';
+function rebase(ix,tree){
+ return {...ix,org_sha256:hash(tree),org_directory_sha256:directoryDigest(tree,ix.departments)};
+}
+function publishTest(source,ix,old,h,actors,prior){
+ const {spec,path}=source;
+ writeFileSync(spec.tree.path,old);spec.tree.version=Number(ix.org_version);
+ for(const d of ix.departments)d.sha256=hash(readFileSync(path(d.file)));
+ const audited=audit(ix,path());writeFileSync(spec.base.path,JSON.stringify(audited));
+ const stamp=r=>({...r,sha256:hash(readFileSync(r.path))});
+ const proofs=actors.map(n=>stamp({id:n,path:path(filename(n)),version:2}));
+ const state=()=>({base:stamp(spec.base),tree:stamp(spec.tree),pins:spec.pins,who:board,ownerId:board,url:url(2),publish:true,handover:h,proofs});
+ assert.throws(()=>directoryStep({...state(),who:lead,ownerId:lead,url:url(1)}));
+ assert.throws(()=>directoryStep({...state(),proofs:proofs.slice(1)}));
+ if(prior)prior(state());
+ for(const phase of ['reserve','publishDirectory','confirmDirectory']){
+  const s=state();
+  const ready=directoryStep(s);assert.equal(ready.phase,phase);
+  const dst=phase==='publishDirectory'?spec.tree:spec.base;
+  const request={...s,intent:{action:'syncDirectory',id:ready.id},phase,remote:stamp(dst)};
+  assert.throws(()=>prepare({...request,remote:{...request.remote,version:dst.version+1}}));
+  const saved=prepare(request);
+  assert.equal(saved.request.expected_current_version,dst.version);
+  writeFileSync(dst.path,readFileSync(saved.request.file));dst.version++;
+ }
+ const index=JSON.parse(read(spec.base.path)),tree=read(spec.tree.path);
+ assert.equal(index.operation,undefined);
+ assert.equal(index.org_sha256,hash(tree));assert.equal(+index.org_version,spec.tree.version);
+ verifyPublishedLinks(index,tree);
+ return {index,tree,state,audited};
+}
+function fixtureMail(path,sender,to,no,body,subject='事前通知'){
+ const a=bind(sender,path(filename(sender))),dest=bind(to,path(filename(to)));
+ const key=a.send({caseId:'DEV-033',number:no,to:[to],body,subject});
+ a.deliver(key,to,path(filename(to)));
+ const result={...a.read(key),recipient:to,paired:dest.read(key).original};
+ dest.receive(key,'照合済',result.digest);
+ return result;
+}
+test('現行AとB混在を一括変換し履歴を保存。両台帳・事前通知・版を照合し再公開しない',t=>{
+ const src=setup(t),{path}=src;
+ const old=src.original.replace(url(1),pageUrl(1,'-old')).replace(url(3),pageUrl(3))
+  .replace('## 作業フォルダ','## 更新履歴\n\n- [旧記録]('+pageUrl(91)+')\n\n## 作業フォルダ');
+ const ix=rebase(src.ix,old),plan=directLinkPlan(ix,old,project);
+ assert.deepEqual(plan.counts,{scoped:2,direct:1,pending:0});
+ assert(plan.tree.includes(pageUrl(91))&&plan.tree.includes(url(1))&&!plan.tree.includes(pageUrl(3)));
+ assert.throws(()=>directLinkPlan(ix,old,'g-p-'+'b'.repeat(32)));
+ assert.throws(()=>directLinkPlan(ix,old+' ',project));
+ const key=fixtureMail(path,lead,board,8,'直通形式対応　'+project).key;
+ const h={kind:'direct-links',change:{name:lead,project,key},notice:fixtureMail(path,board,lead,9,plan.notice).key};
+ const r=publishTest(src,ix,old,h,[board,lead],s=>assert.throws(()=>directoryStep({...s,handover:{...h,notice:'DEV-033/10'}})));
+ assert.deepEqual(r.index.departments,r.audited.departments);
+ assert.equal(r.index.org_project,project);assert.equal(r.tree,plan.tree);
+ assert.equal(directoryStep(r.state()).status,'current');
+ assert.throws(()=>directLinkPlan(r.index,r.tree,'g-p-'+'b'.repeat(32)));
+});
+test('プロジェクト経由の旧リンクや旧テンプレートを交代や確認中からの復帰に引き継がない',t=>{
+ const src=setup(t,app),old=src.original.replace(url(3),pageUrl(3)).replace(url(2),pageUrl(2));
+ const ix=rebase(src.ix,old);
+ const moved=handoverPlan(ix,old,src.change);
+ assert(moved.tree.includes(url(4))&&!moved.tree.includes(pageUrl(4)));
+ const pause=handoverPlan(ix,old,{...src.change,to:null});
+ const d=pause.index.departments.find(d=>d.name===app);
+ assert(d.handoverPending.template.endsWith('](https://chatgpt.com/c/'));
+ d.handoverPending.template='['+app+'](https://chatgpt.com/g/'+project+'/c/';
+ const converted=directLinkPlan(rebase(pause.index,pause.tree),pause.tree,project);
+ assert.deepEqual(converted.counts,{scoped:1,direct:1,pending:1});
+ assert(converted.tree.includes(app+'（後継URL確認中）'));
+ const resumed=handoverPlan(converted.index,converted.tree,src.change);
+ assert(resumed.tree.includes(url(4))&&!resumed.tree.includes(pageUrl(4)));
+});
+function alternateFixture(t){
+ const src=setup(t,app,url(4),true),owner=app,from=url(3),previous='【研究部会】マルチプラットフォーム開発1';
+ const successor='❍【研究部会】マルチプラットフォーム開発2',name='マルチプラットフォーム開発引継ぎ';
+ const {body,subject}=handoverRequest({owner,number:58,from,previous,successor,link:{status:'pending',url:null}}).data;
+ const declaration=fixtureMail(src.path,owner,board,58,body,subject);
+ const change={name:owner,key:declaration.key,from,to:null,date:'2026-12-15'};
+ const paused=handoverPlan(src.ix,src.original,change);
+ const opened={name,href:url(8),userMatched:true,author:'user',source:'original',formalName:successor,successorRequested:true};
+ const observation={project,complete:true,rows:[{name,href:pageUrl(8)}],opened,prior:[],alternates:{complete:true,matches:[pageUrl(8)]}};
+ const input={mode:'review',owner,ownerId:owner,who:board,previous,successor,project,from,declaration,observation};
+ const review=x=>prepareLink(paused.index,paused.tree,x??input);
+ return {src,paused,change,input,review};
+}
+test('便58相当の受領済み確認中案件を独立再照合して反映。発言本文や表示名を保存しない',async t=>{
+ const {src,paused,change,input,review}=alternateFixture(t);
+ const r=review();assert.equal(r.status,'matched');assert.equal(r.url,url(8));
+ assert.deepEqual(review({...input,previous:'❍'+input.previous}),r);
+ const o=input.observation;
+ const browser={list:()=>o,reviewAlternates:()=>o.alternates,open:()=>o.opened};
+ assert.deepEqual(await lookup(paused.index,paused.tree,{...input,prior:[]},browser),r);
+ assert(!JSON.stringify(r).includes(o.opened.name));
+ const next={...change,to:r.url,identity:r.identity},plan=handoverPlan(paused.index,paused.tree,next);
+ const notice=fixtureMail(src.path,board,lead,59,plan.notice).key;
+ const h={change:next,notice};
+ const done=publishTest(src,paused.index,paused.tree,h,[board,lead,app],s=>{
+  const altered={...next,identity:{...r.identity,declarationHash:'a'.repeat(64)}};
+  assert.throws(()=>directoryStep({...s,handover:{...h,change:altered}}),/identity proof/);
+ });
+ assert.equal(done.tree,plan.tree);assert(plan.notice.includes('本人指定照合'));
+ assert(!done.tree.includes(o.opened.name));assert(done.tree.includes(url(8)));
+});
+test('表示名例外は候補の一意性・本人の明示・両原文・所属・旧履歴・届出URLのどれが欠けても不採用',t=>{
+ const {input,review}=alternateFixture(t);
+ for(const mutate of [
+  o=>o.complete=false,o=>o.alternates.complete=false,o=>o.alternates.matches.push(pageUrl(7)),
+  o=>o.rows.push({...o.rows[0],href:pageUrl(9)}),o=>o.rows.push({name:'別名',href:pageUrl(8)}),
+  o=>o.opened.author='assistant',o=>o.opened.source='quote',o=>o.opened.forwarded=true,o=>o.opened.quoted=true,
+  o=>o.opened.formalName+='別',o=>o.opened.successorRequested=false,o=>o.opened.userMatched=false,
+  o=>o.opened.href=url(9),o=>o.prior.push(url(8)),o=>o.opened.name+='…',o=>delete o.alternates,
+  o=>o.alternates.matches[0]=o.rows[0].href=url(8),
+  o=>o.alternates.matches[0]=o.rows[0].href=pageUrl(8).replace(project,'g-p-'+'f'.repeat(32)),
+  o=>{o.alternates.matches[0]=o.rows[0].href=pageUrl(2);o.opened.href=url(2)}
+ ]){
+  const v=structuredClone(input);mutate(v.observation);
+  assert.equal(review(v).status,'pending');
+ }
+ const v=structuredClone(input);v.declaration.paired+='別';assert.throws(()=>review(v));
+ const m=structuredClone(input.declaration);
+ m.original=m.paired=m.original.replace(/後継URL確認中　.*$/,'後継直通URL　'+url(9));m.digest=hash(m.original);
+ assert.equal(review({...input,declaration:m}).reason,'conflict');
+});

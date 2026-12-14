@@ -151,7 +151,7 @@ export function handoverClaim(body){
  assert(lines.length===1&&directLink.test(url),'invalid successor link');
  return url;
 }
-export const bareTitle=t=>t.replace(/^[○◯〇●◎■□◆◇★☆]+/u,'');
+export const bareTitle=t=>t.replace(/^[○◯〇●◎❍■□◆◇★☆]+/u,'');
 const continuity='本人指定に基づき、同じ担当・責任範囲・宛名・既存台帳を継承します。';
 export function inlineHandover(body,previous,from,successor){
  const all=[...body.matchAll(/「([^「」\n]+)」（旧URL ([^）\s]+)）から「([^「」\n]+)」へ/g)];
