@@ -114,3 +114,25 @@ test('設定完了で担当確定。自動タイトル・候補の表示だけ�
  assert.match(guide,/自動タイトルや候補表示だけでは確定しない/);
  assert.match(guide,/権限・URL・受領状況は別途照合/);
 });
+test('後継名の確認を最終回答の一問にまとめ、二択の回答で台帳操作を始めない',()=>{
+ const guide=p.cards['着任'];
+ const payloads=[...guide.matchAll(/設定確認用アンケートの入力データは (\{.*\}) 。/gu)];
+ assert.equal(payloads.length,1);
+ const widget=JSON.parse(payloads[0][1]);
+ assert.equal(widget.ask_user_input.questions.length,1);
+ const [q]=widget.ask_user_input.questions;
+ assert.equal(q.type,'single_select');
+ assert.equal(q.question,'この名前に設定しましたか？');
+ assert.deepEqual(q.options,['はい','いいえ']);
+ assert.ok(q.free_text_placeholder.trim());
+ assert.match(guide,/最終回答にまとめ、末尾に.*単一選択アンケート.*文字入力は不要/);
+ assert.match(guide,/使えない環境でのみ、.*request_user_input_async/);
+ assert.match(guide,/未回答・初期選択・時間経過では開始しない/);
+ assert.match(guide,/旧名の表示差異.*どの質問への回答かを区別/);
+ assert.doesNotMatch(p.prompt,/ask_user_input|request_user_input_async/);
+ for(const input of [...q.options,'','はい、設定しました。']){
+  for(const options of [{},{awaitingNumber:true},{quoted:true},{inEnvelope:true}]){
+   assert.equal(policy.classify(p,input,options),'other');
+  }
+ }
+});
