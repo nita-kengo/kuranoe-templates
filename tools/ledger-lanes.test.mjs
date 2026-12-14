@@ -368,12 +368,13 @@ test('便47 設定印・番号選択・一覧・別担当・再起動・直前�
  assert.equal((await k.begin('２',{...settings,stamp:'a'.repeat(64)})).status,'unconfirmed');
  assert.equal((await k.record([])).status,'stopped');
  assert.equal((await k.begin('２',{...settings,binding:{...settings.binding,ownerId:board}})).status,'unconfirmed');
- for(const [word,options,command] of [['２',{awaitingNumber:true},'selection'],['1',{},'overview'],['次',{quoted:true},'other']]){
+ for(const [word,options,command] of [['２',{awaitingNumber:true},'selection'],['1',{},'overview'],['次',{quoted:true},'other'],
+  ['２。',{awaitingNumber:true},'selection'],['一覧。',{},'overview'],['次。',{inEnvelope:true},'other'],['次。。',{},'other']]){
   const s=await k.begin(word,{...settings,...options});assert.equal(s.command,command);
   assert.equal((await k.send('DEV-701',board,'不可','不可')).status,'stopped');
   assert.equal((await k.record(record('DEV-950').data.records)).status,'stopped');
   assert.equal((await k.receive({})).status,'stopped');
-  const end=await k.end();assert.equal(end.pending,0);if(word==='1')assert.ok(end.overview);
+  const end=await k.end();assert.equal(end.pending,0);if(command==='overview')assert.ok(end.overview);
  }
  assert.equal(x.writes.length,0);
  assert.equal((await k.begin('次',settings)).pending,0);
@@ -385,7 +386,7 @@ test('便47 設定印・番号選択・一覧・別担当・再起動・直前�
  assert.equal(x.writes.length,4);
  f.cache.clear();const fresh=await f.make();
  assert.equal((await fresh.receive({[mail.key]:'確認'})).status,'stopped');
- const view=await fresh.begin('次',settings);assert.deepEqual(view.letters,changed.check.letters);
+ const view=await fresh.begin('　次。 ',settings);assert.equal(view.command,'next');assert.deepEqual(view.letters,changed.check.letters);
  assert.equal((await fresh.receive({[mail.key]:'確認'})).status,'verified');
  const late=await x.mail.send('DEV-701',app,'追加2','最後の新着');
  const latest=await fresh.end();assert.equal(latest.letters[0].key,late.key);

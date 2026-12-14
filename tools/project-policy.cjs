@@ -49,10 +49,12 @@ function compile(source){
    (!/[1１2２]/.test(token)||['1','１','2','２','次の1件'].includes(token)),id+' 曖昧な合図 '+token);
   check(!/^(?:はい|いいえ|承認|承認します|凍結|停止|中止|保留|解除|送信|実行|取消|いち|に|[〇零一二三四五六七八九十百]+番?)$/u.test(token)||selection,id+' 非対応の合図');
   check(selection||!/[一二1１2２]/u.test(token)||['一覧','次の一件','次の1件'].includes(token),id+' 番号衝突');
-  routes[token]={command,selection,id};
+  // Register the exact dictation form once. Never strip arbitrary punctuation
+  // or whitespace inside a message. Numeric replies keep selection priority.
+  for(const word of [token,token+'。'])routes[word]={command,selection,id};
  }
  function parse(id,kind,suffix){
-  const body=rules[id],p='前後空白を除く単独の';
+  const body=rules[id],p='前後の空白を除き、合図の末尾に「。」が1つ付いていても同じ扱いとする。単独の';
   const pattern=/^((?:「[^「」]+」)+)は(一覧照会|処理指示)。直前に番号回答を求めた場合は((?:「[^「」]+」)+)を選択として優先する。$/u;
   const m=pattern.exec(body.split(p)[1]?.split(suffix)[0]||'');
   check(m&&body.split(p).length===2&&m[2]===(kind==='overview'?'一覧照会':'処理指示'),id+' 合図');
@@ -97,10 +99,10 @@ function compile(source){
 }
 const GRAMMAR={
  "R08": "4c948096f58e7e8cb9d318904ea62a32ed0da80c8d8c65f64f39769f17764db0",
- "R09": "15d5606cbcebada254852c65174b16d866c913b27bd1a734d087727f12d1f595",
+ "R09": "513989fb42c0a06e0502b55f23c7c99ef470c01e89e2e22dee0cc92e9ee27a72",
  "R10": "db49eff1a0d0f36f607fd4bc77163e42807c0cd5deac3553eee4baccf983d330",
  "R12": "8ca8410dfd232e11a3d433329bf6efd2b5881b1a96ecd8722e9eef04762d06bb",
- "R13": "06d7fde92447bc4dafe6cffc3b0dabc366c760c0631cdb2c38dc89922be81d9c",
+ "R13": "bfa813d897d98dda7944de52b8a82422577b863eb9e40f19b3baed4e47b14a55",
  "R14": "d14235c96ebba798b19a4907f6900d8809907c2c07ddb30c6c426ab47ae4919e",
  "R15": "e12dc460730adbcd64af614f51f8bb5f6da4cf9a71a092bd6885207ce8b2ab2c",
  "R16": "36473fb1066ebf408cdcd9cacd1a6c5dc6ab262a766e0a469ec59aafe08b5515",

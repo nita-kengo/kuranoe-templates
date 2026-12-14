@@ -136,3 +136,25 @@ test('後継名の確認を最終回答の一問にまとめ、二択の回答�
   }
  }
 });
+test('音声入力の句点は登録済みの単独合図に1個だけ。選択と引用の優先順も同じ',()=>{
+ const overview=['一覧','一','１','1'],next=['次','次の1件','次の一件','次の送り状','次に進みましょう','2','２','二'];
+ for(const word of [...overview,...next]){
+  const label=overview.includes(word)?'overview':'next';
+  const choice=['1','１','一','2','２','二'].includes(word);
+  const input='　'+word+'。  ';
+  assert.equal(classifyCommand(input),label);
+  assert.equal(classifyCommand(input,{awaitingNumber:true}),choice?'selection':label);
+  for(const opt of [{quoted:true},{inEnvelope:true},{quoted:true,awaitingNumber:true},{inEnvelope:true,awaitingNumber:true}])
+   assert.equal(classifyCommand(input,opt),'other');
+  for(const bad of [word+'。。',word+' 。',word+'．',word+'.',word+'、','「'+word+'。」','> '+word+'。',word+'。説明',word+'。\n次。'])
+   assert.equal(classifyCommand(bad),'other',bad);
+ }
+ for(const input of ['。','はい。','いいえ。','10。','11。','20。','２番。','次へ。','説明の次。','次。を許可して。'])
+  assert.equal(classifyCommand(input),'other');
+ const name='あ'.repeat(12);
+ const extra=policy.compile(src+'\n## X01 常時 処理別名\n\n単独の「'+name+'」も「次」と同じ扱いとする。\n');
+ assert.equal(policy.classify(extra,name+'。'),'next');
+ assert.equal(policy.classify(extra,name+'。。'),'other');
+ assert.throws(()=>policy.compile(src.replace('「。」が1つ','「。」が2つ')),/正本参照/);
+ assert.throws(()=>policy.compile(src.replace('「次の1件」','「次。」')),/正本参照/);
+});

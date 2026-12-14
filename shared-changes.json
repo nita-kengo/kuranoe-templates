@@ -341,5 +341,11 @@
     "title": "同一担当の交代届で新旧の会話を個別に照合",
     "details": "本人が確認した交代で、新しい発言元と旧登録を照合し、下見どおりの通常交代届一通だけを直接配信する。通常の発言元確認、受領、定期処理は維持。ledger-lanes.test.mjs で誤宛先・本文変更・再送の拒否と配信後の再読を検査。アプリの変更なし。",
     "repositories": ["kuranoe-templates"]
+  },
+  {
+    "id": "dev047-dictation-stop-20261214",
+    "title": "音声入力で合図の末尾に付く句点に対応",
+    "details": "全スレ共通の単独合図で末尾の「。」を1つ許す。番号選択、引用、送り状、照会の扱いは維持。project-policy.test.mjs と ledger-lanes.test.mjs で分類と受領範囲を検査し、プロジェクト指示を同版に更新する。",
+    "repositories": ["kuranoe-templates"]
   }
 ]

@@ -163,7 +163,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  // cannot match. Do not transfer their contents to the local classifier.
  function forMessage(input,{awaitingNumber=false,quoted=false,inEnvelope=false}={},cursor,previous=[],stamp,memo){
   const text=typeof input==='string'?input.trim():'';
-  return inspect('check',cursor,previous,{stamp,text:text.length<=12?text:'',
+  return inspect('check',cursor,previous,{stamp,text:(text.length<=12||(text.length===13&&text.endsWith('。')))?text:'',
    options:{awaitingNumber:!!awaitingNumber,quoted:!!quoted,inEnvelope:!!inEnvelope}},memo);
  }
  async function begin(message,{stamp,...context}={},cursor,previous=[]){
