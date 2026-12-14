@@ -1246,7 +1246,10 @@ test('新スレは3便の原文から開始。確認済みだけ省略、同時�
  const a=store(t),input=simulatedInbox(a,3),{host,stats}=measuredHost(a);
  const get=async cursor=>JSON.parse(readFileSync((await host.inspectTurn({...input,purpose:'resume',cursor})).path));
  const r=await get();assert.equal(r.letters.length,3);
- assert.deepEqual((await get(r.cursor)).letters,[]);assert.equal(stats.files,3);
+ assert.equal(r.repositorySelection.status,'directory_unverified');
+ const resumed=await get(r.cursor);
+ assert.deepEqual(resumed.letters,[]);assert.equal(stats.files,3);
+ assert.equal(resumed.repositorySelection.status,'directory_unverified');
  assert.equal((await get('0'.repeat(64))).letters.length,3);
  const b=store(t,{race:true}),run=measuredHost(b);
  const result=await run.host.runWhenFree(b.input);

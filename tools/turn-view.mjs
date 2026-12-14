@@ -251,6 +251,10 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     [s.base,s.tree,s.ledger]=rows;
    }
    const value=await view(s);
+   // The inbox, directory and index have already passed the full check.
+   // Carry those verified rows to the supplement read instead of fetching
+   // all three files again. The renderer rechecks them before returning.
+   if(value.needCatalog&&process.argv[2]==='reuse')return {missing:true,rows:[s.base,s.tree,s.ledger]};
    if(value.required||value.lanes||value.needCatalog)return value;
    const data=JSON.stringify(value);
    if(s.inline&&Buffer.byteLength(data)<1400)return {inline:value};
