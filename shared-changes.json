@@ -311,5 +311,11 @@
     "title": "前スレが次スレ名と担当名を一緒に準備",
     "details": "同じ担当の後継では名前の設定と同時に担当も確定。旧記録の読み取りと別部署・古い候補の拒否を handover.test.mjs、受信確認時の候補を save-check.test.mjs で検証。アプリの改修は不要。",
     "repositories": ["kuranoe-templates"]
+  },
+  {
+    "id": "dev033-current-link-20261214",
+    "title": "交代後の現行リンクを部署共通で照合",
+    "details": "一覧・担当照合・通常更新で現行欄を優先し、旧リンクと確認中を保護。交代ごとに現行IDと一覧を自動照合。handover.test.mjs で連続・一括・再交代と欠落を確認。組織図点検は各12時間。アプリの変更なし。",
+    "repositories": ["kuranoe-templates"]
   }
 ]

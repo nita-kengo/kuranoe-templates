@@ -4,7 +4,7 @@ import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {filename,hash} from './work-ledger.mjs';
 import assert from 'node:assert/strict';
-import {sameDirectory,directoryDigest,split,render,waitingForBoard} from './workspace.mjs';
+import {sameDirectory,directoryDigest,split,render,waitingForBoard,currentRows,retiredUrl} from './workspace.mjs';
 import {aliases} from './thread-inbox.mjs';
 import {summary,deadline,attentionDigest,directoryReservation} from './direct-ledger.mjs';
 const job=k=>k.split('/')[0],unique=a=>[...new Set(a)];
@@ -18,18 +18,11 @@ const hints=r=>r.attention?.schema===1&&r.attention.digest===attentionDigest(r,r
 const day=86400000;
 const clock=(t,now)=>!t?0:t<=now?3:t<=now+day?2:1;
 const names=(s,ds)=>ds.filter(x=>x.name===s).length;
-function linkMap(index,tree){
- const links=new Map(),norm=s=>s.normalize('NFKC').replace(/^[★●◎■]/,'').replace(/\s/g,'').toLowerCase();
- const labels=new Map();
- for(const [name,list] of Object.entries(aliases))for(const label of [name,...list]){
-  const key=norm(label);
-  labels.set(key,labels.has(key)&&labels.get(key)!==name?null:name);
- }
+function linkMap(index,tree,rows){
+ const links=new Map();
  if(!tree||hash(tree)!==index.org_sha256&&!sameDirectory(index,tree))return links;
- for(const [,label,id] of tree.matchAll(/^\s*-\s+\[([^\]\n]+)\]\(https:\/\/chatgpt\.com\/(?:g\/g-[^/\s]+\/)?c\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\)/gmi)){
-  const u='https://chatgpt.com/c/'+id;
-  const key=norm(label.split('（')[0]),name=labels.has(key)?labels.get(key):label;
-  links.set(u,links.has(u)?null:name);
+ for(const [name,u] of rows??currentRows(tree)){
+  if(u)links.set(u,links.has(u)?null:name);
  }
  return links;
 }
@@ -74,6 +67,16 @@ export function syncAppendix(index,oldTree,tree,version,expectedHash,owner){
 // DEV-033. One confirmed conversation replacement, same office and ledger.
 // The board publishes a fingerprint to the coordinator before changing the
 // roster. Both sides independently reproduce exactly the same bytes.
+// Compare the actual overview with the intended post-cutover registry.
+export function verifyPublishedLinks(ix,tree,shown=overview(ix,tree).links){
+ verifyRoster(ix,tree);
+ assert.equal(shown.size,ix.departments.length,'link count mismatch');
+ for(const d of ix.departments){
+  const expected=d.handoverPending||retiredUrl(d.url)?null:d.url;
+  assert.equal(shown.get(d.name),expected,'confirmed link mismatch: '+d.name);
+ }
+ return true;
+}
 export function handoverPlan(index,oldTree,change){
  return applyHandover(index,oldTree,change);
 }
@@ -82,7 +85,7 @@ function applyHandover(index,oldTree,{name,from,to,key,date},steps){
  const pause=to===null,a=id(from),b=id(to),ds=index.departments,d=ds.find(x=>x.name===name);
  const version=Number(index.org_version)+1,links=linkMap(index,oldTree);
  if(index.operation||index.mode!=='direct'||!index.cutover?.at||!Number.isSafeInteger(version)||version<1||
-    hash(oldTree)!==index.org_sha256||!sameDirectory(index,oldTree)||!a||(!pause&&!b)||a===b||d?.url!==from||
+    hash(oldTree)!==index.org_sha256||!sameDirectory(index,oldTree)||!a||(!pause&&(!b||retiredUrl(to)))||a===b||d?.url!==from||
     (d?.handoverPending&&((pause&&!(steps?.length>1))||d.handoverPending.key!==(steps?.[0].key??key)))||
     !d?.library_file_id||name==='ThreadDeck'||!Object.hasOwn(aliases,name)||
     !/^DEV-033\/[1-9]\d*$/.test(key)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||
@@ -132,6 +135,7 @@ function applyHandover(index,oldTree,{name,from,to,key,date},steps){
  const current=linkMap(next,tree);
  if(!matchesRoster(departments,tree,current)||
     split(tree).rows.some(r=>r[2]===a&&r[0]!=='旧'))throw Error('ambiguous successor');
+ verifyPublishedLinks(next,tree);
  const notice='交代照合　'+[name,key,from,to??'確認中',version,index.org_sha256,next.org_sha256].join('　');
  return {tree,index:next,notice};
 }
@@ -290,7 +294,9 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
   try{({index,tree,held}=directoryView(index,tree,stamp))}
   catch{index={...index,operation:{changes:[]}};tree=''}
  }
- const ds=index.departments,links=linkMap(index,tree),warnings=[],affected=new Set(),changes=new Set();
+ let roster=[];
+ try{if(tree)roster=currentRows(tree)}catch{tree=''}
+ const ds=index.departments,links=linkMap(index,tree,roster),warnings=[],affected=new Set(),changes=new Set();
  const inFlight=index.operation?.changes;
  const updating=new Set(index.operation&&(!Array.isArray(inFlight)||!inFlight.length||inFlight.some(x=>!ds.some(d=>d.name===x?.name)))
   ?ds.map(x=>x.name):(inFlight||[]).map(x=>x.name));
@@ -299,7 +305,7 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
  for(const d of ds){
   const n=d.name,meta=live[n],busy=updating.has(n);
   const ambiguous=names(n,ds)!==1||ds.filter(x=>x.library_file_id===d.library_file_id).length!==1;
-  const link=!(Array.isArray(held)?held.includes(n):n===held)&&!waitingForBoard(tree,n)&&!d.handoverPending&&!ambiguous&&links.get(d.url)===n&&[...links.values()].filter(v=>v===n).length===1&&ds.filter(x=>x.url===d.url).length===1?d.url:null;
+  const link=!(Array.isArray(held)?held.includes(n):n===held)&&!waitingForBoard(tree,n,index,roster)&&!ambiguous&&links.get(d.url)===n?d.url:null;
   if(!link)issue(n,'リンク未確認');
   linksByName.set(n,link);
   const mismatch=Object.hasOwn(live,n)&&(!meta||meta.id!==d.library_file_id||meta.version!==d.version||

@@ -282,11 +282,38 @@ test('不正な組織図予約・取得版は照会に使用しない',async t=>
   assert.equal(overview(get(),read(tree.path),{stamp}).report.total,null);
  }
 });
-test('旧リンクの保留解除は部署別に行う',()=>{
+test('旧履歴の番号・文面や古いリンクは現行欄を変更しない。再交代の保留と復旧は部署単位',t=>{
+ const {ix,original,change}=setup(t);
  const old='DEV-033便05と代表の交代指定';
- const next=old+'\n2026-12-11　DEV-033/7　開発統括の担当スレを交代。';
- assert.ok(waitingForBoard(old,lead)&&waitingForBoard(old,app));
- assert.ok(!waitingForBoard(next,lead)&&waitingForBoard(next,app)&&!waitingForBoard(old,board));
+ const base=original.replace('## 作業フォルダ照合','## 更新履歴\n'+old+'\n\n## 作業フォルダ照合');
+ const initial={...ix,org_sha256:hash(base),org_directory_sha256:directoryDigest(base,ix.departments)};
+ const first=handoverPlan(initial,base,{...change,key:'DEV-033/35',to:url(11)});
+ const second=handoverPlan(first.index,first.tree,{...change,key:'DEV-033/41',from:url(11),to:url(12)});
+ for(const entry of [first,second]){
+  assert.equal(waitingForBoard(entry.tree,lead,entry.index),false);
+  assert.equal(verifyPublishedLinks(entry.index,entry.tree),true);
+ }
+ const text=second.tree.replace(old,'履歴形式変更').replace('担当スレを交代','更新');
+ const index={...second.index,org_sha256:hash(text),org_directory_sha256:directoryDigest(text,second.index.departments)};
+ assert.equal(overview(index,text).links.get(lead),url(12));
+ const wrong=overview(index,text).links;
+ wrong.set(lead,null);
+ assert.throws(()=>verifyPublishedLinks(index,text,wrong),/confirmed link mismatch/);
+ const paused=handoverPlan(index,text,{...change,key:'DEV-033/50',from:url(12),to:null});
+ assert.equal(overview(paused.index,paused.tree).links.get(lead),null);
+ assert.equal(overview(paused.index,paused.tree).links.get(app),url(3));
+ const ready=handoverPlan(paused.index,paused.tree,{...change,key:'DEV-033/50',from:url(12),to:url(13)});
+ assert.equal(overview(ready.index,ready.tree).links.get(lead),url(13));
+ assert.equal(overview(ready.index,ready.tree).links.get(board),url(2));
+});
+test('別部署も同じ判定。旧形式の現行欄欠落・重複・索引不一致は照合不可',t=>{
+ const {ix,original}=setup(t,board);
+ assert.ok(waitingForBoard('過去の交代履歴だけ',board));
+ assert.ok(waitingForBoard(original.replace(url(2),url(1)),board,ix));
+ assert.ok(waitingForBoard(original.replace(url(2),url(19)),board,ix));
+ assert.ok(waitingForBoard(original.replace('- [取締役会]('+url(2)+')','- 取締役会（後継URL確認中）'),board,ix));
+ assert.ok(waitingForBoard(original.replace('[開発統括]','[取締役会]'),board,ix));
+ assert.equal(waitingForBoard(original,board,ix),false);
 });
 
 test('取締役会の交代は統括の事前通知と両台帳を必要とする',async t=>{
@@ -427,7 +454,7 @@ test('組織図の一括読取と照合。変更なし、照合欄のみ、交�
  }
 });
 
-import {batchPlan,verifyRoster} from './ledger-overview.mjs';
+import {batchPlan,verifyRoster,verifyPublishedLinks} from './ledger-overview.mjs';
 function multi(t,{badNotice=false,extra=false,latest=url(8),reported,supplement}={}){
  const folder=mkdtempSync(join(tmpdir(),'grouped-'));
  t.after(()=>rmSync(folder,{recursive:true,force:true}));

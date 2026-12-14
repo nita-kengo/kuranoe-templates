@@ -3,6 +3,7 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
+import {aliases} from './thread-inbox.mjs';
 const digest=s=>createHash('sha256').update(s).digest('hex');
 const marker='## 作業フォルダ照合（DEV-049）';
 const intro=marker+'\n\n先頭から、状態、当時の担当名、会話ID、作業フォルダの照合値、確認方法、初回記録、引継ぎ先の内部名。未登録は省略。同じ会話の複数値は併存。旧記録は引継ぎ用。\n\n~~~jsonl\n';
@@ -24,7 +25,10 @@ export function split(tree){
  for(const r of rows)assert(Array.isArray(r)&&r.length===7&&['現行','旧','保留'].includes(r[0])&&r[1]&&uuid.test(r[2])&&valid(r[3])&&['registry','direct'].includes(r[4])&&r[5]&&r[6]);
  return {base,rows};
 }
-const links=t=>Array.from(t.matchAll(/^\s*- \[([^\]\n]+)\]\((https:\/\/chatgpt\.com\/[^)\s]+)\)/gm),m=>[m[1],cid(m[2])]);
+// Only roster entries can identify a current conversation. Never parse a
+// past declaration as proof that a later cutover has or has not happened.
+const roster=t=>t.split(/^## +(?:更新履歴|変更履歴|履歴)\s*$/m,1)[0];
+const links=t=>Array.from(roster(t).matchAll(/^\s*-\s+\[([^\]\n]+)\]\((https:\/\/chatgpt\.com\/[^)\s]+)\)/gm),m=>[m[1],cid(m[2])]);
 // Keep the entire roster and its approved name/URL binding, excluding ONLY
 // the validated DEV-049 appendix. Whitespace at EOF is normalized by render().
 export function directoryDigest(tree,departments){
@@ -38,11 +42,37 @@ export function sameDirectory(index,tree){
    directoryDigest(tree,index.departments)===index.org_directory_sha256;
  }catch{return false}
 }
-// Board-confirmed cutovers retire these two outstanding predecessor links.
-export function waitingForBoard(tree,owner){
- const key=owner==='開発統括'?'DEV-033/7':owner==='WalkHeading'?'DEV-033/6':null;
- if(!key||!tree?.includes('DEV-033便05と代表の交代指定'))return false;
- return !split(tree).base.includes('　'+key+'　'+owner+'の担当スレを交代。');
+// Prior to structured pending markers, two retired conversation IDs still
+// appeared as live URLs. Deny those IDs alone, independent of owner or wording.
+const retired=new Set([
+ 'b553008bb586c543b2686708d820d23392eacce867d9b38e7ccfa85d68283386',
+ '0e6a3694713613a1120f68a870679230c36d93498ed45d03af990686e94f4967'
+]);
+export const retiredUrl=u=>retired.has(digest(cid(u)??''));
+const norm=s=>s.normalize('NFKC').replace(/^[★●◎■]/,'').replace(/\s/g,'').toLowerCase();
+const labels=new Map();
+for(const [name,list] of Object.entries(aliases))for(const label of [name,...list]){
+ const key=norm(label);
+ labels.set(key,labels.has(key)&&labels.get(key)!==name?null:name);
+}
+const canonicalLabel=label=>{
+ const key=norm(label.split('（')[0]);
+ return labels.has(key)?labels.get(key):label;
+};
+export function currentRows(tree){
+ const base=roster(split(tree).base);
+ const rows=links(base).map(([label,id])=>[canonicalLabel(label),uuid.test(id)?url(id):null]);
+ for(const [,name] of base.matchAll(/^\s*-\s+([^\n]+?)（後継URL確認中）/gm))rows.push([name,null]);
+ return rows;
+}
+export function waitingForBoard(tree,owner,index,rows=currentRows(tree)){
+ const found=rows.filter(([name])=>name===owner);
+ if(found.length!==1)return true;
+ const u=found[0][1];
+ if(!u||retiredUrl(u)||rows.filter(r=>r[1]===u).length!==1)return true;
+ if(!index)return false;
+ const hits=index.departments.filter(d=>d.name===owner||d.url===u);
+ return hits.length!==1||hits[0].name!==owner||hits[0].url!==u||!!hits[0].handoverPending;
 }
 export function lookup(tree,cwd=process.cwd()){
  const key=folder(cwd);
@@ -52,13 +82,14 @@ export function lookup(tree,cwd=process.cwd()){
  if(!hits.length)return {status:'not-observed'};
  if(hits.length!==1||hits[0][0]==='保留')return {status:'ambiguous'};
  const [state,owner,id,,source,,successor]=hits[0];
+ if(state==='現行'&&!items.some(x=>x[1]===id)&&!currentRows(base).some(([name,u])=>name===successor&&!u))return {status:'ambiguous'};
  if(waitingForBoard(tree,successor))return {status:'history-only',owner,successor,current:null};
  const matches=items.filter(x=>x[1]===id);
  if(state==='旧'){
-  const next=[...new Set(rows.filter(r=>r[0]==='現行'&&r[6]===successor&&items.filter(x=>x[1]===r[2]).length===1).map(r=>r[2]))];
+  const next=[...new Set(rows.filter(r=>r[0]==='現行'&&r[6]===successor&&items.filter(x=>x[1]===r[2]&&canonicalLabel(x[0])===successor).length===1).map(r=>r[2]))];
   return {status:'history-only',owner,former:url(id),successor,current:next.length===1?url(next[0]):null};
  }
- if(matches.length!==1||rows.some(r=>r[0]==='現行'&&((r[2]===id)!==(r[6]===successor))))return {status:'ambiguous'};
+ if(matches.length!==1||canonicalLabel(matches[0][0])!==successor||rows.some(r=>r[0]==='現行'&&((r[2]===id)!==(r[6]===successor))))return {status:'ambiguous'};
  return {status:'unique-'+source,owner:successor,title:matches[0][0],url:url(id)};
 }
 export function render(tree,index){
