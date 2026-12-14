@@ -341,14 +341,31 @@ export function takeOffice(s){
  assert(!counters.some(c=>Object.values(c.pending).some(lock=>lock.who===who)),'resolve pending send first');
  let notice=null;
  if(sent.length){
-  const {seq,original,key}=sent[0];
-  const legacy=original.split('\n')[4]?.startsWith('旧スレ　');
-  const {data}=handoverRequest({appointed:find(ix,who).appointed,owner:who,from:url,number:seq,previous,successor,link,legacy});
-  assert.equal(original,['案件 DEV-033 ／ 便 '+String(seq).padStart(2,'0')+' ／ 未処理','送信元　'+who,
-   '宛先　'+reviewer,'件名　'+data.subject,data.body].join('\n'),'different handover notice');
-  assert(key==='DEV-033/'+seq&&counters[slot(ix.lanes,'DEV-033')].next['DEV-033']>seq,'incomplete notice');
+  const {original,key}=sent[0];
+  // verifySuccession above binds the live conversation independently.
+  // Rebuild the historical letter as sent, never with a retrofitted URL.
+  const old=original.split('\n')[4]?.match(/^旧スレ　(.+)$/u)?.[1];
+  const pending=!!old&&handoverClaim(original)===null;
+  if(pending){
+   assert(bareTitle(old)&&bareTitle(old)!==bareTitle(successor)&&
+    (previous==null||bareTitle(old)===bareTitle(previous)),'different predecessor');
+  }
   hydrate(ix,find(ix,reviewer),s.paired);
-  assert(proof(r,who,who,key,original,[reviewer])&&proof(s.paired,reviewer,who,key,original,[reviewer]),'unpaired handover');
+  function paired(m,options){
+   const {seq,original,key}=m;
+   const {data}=handoverRequest({appointed:d.appointed,owner:who,from:url,number:seq,successor,...options});
+   assert.equal(original,['案件 DEV-033 ／ 便 '+String(seq).padStart(2,'0')+' ／ 未処理','送信元　'+who,
+    '宛先　'+reviewer,'件名　'+data.subject,data.body].join('\n'),'different handover notice');
+   assert(key==='DEV-033/'+seq&&counters[slot(ix.lanes,'DEV-033')].next['DEV-033']>seq,'incomplete notice');
+   assert(proof(r,who,who,key,original,[reviewer])&&proof(s.paired,reviewer,who,key,original,[reviewer]),'unpaired handover');
+  }
+  paired(sent[0],{previous:pending?old:previous,link:pending?{status:'pending',url:null}:link,legacy:!!old});
+  if(pending){
+   const extra=readDb(r.path,db=>db.prepare("SELECT key,seq,original FROM sent WHERE sender=? AND recipient=? AND job='DEV-033' AND subject=?")
+    .all(who,reviewer,'件名　後継URL補足　'+key));
+   assert(extra.length<=1,'ambiguous handover supplement');
+   if(extra.length)paired(extra[0],{previous:old,link,parent:key});
+  }
   notice=key;
  }
  const operation=hash(json(['takeOffice',ix.lanes.epoch,r.sha256,expected,notice]));

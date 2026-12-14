@@ -989,3 +989,70 @@ test('依頼済みの空台帳の新設では照合通知の発信担当と、�
  assert(prior.boardAction.includes('「'+name+'スレ、新規着任いたします。更新願います。」'));
  assert(!prior.boardAction.includes('引継'));
 });
+
+async function pendingDeclaration(t,change=()=>{}){
+ const x=await setup(t),binding=x.user(app),{origin}=verifiedMove(binding);
+ const {previous,successor}=origin.succession;
+ const req=handoverRequest({owner:app,from:binding.url,previous,successor,number:1,link:{status:'pending',url:null}});
+ change(req.data,origin);
+ const sent=await x.apply(app,req);
+ assert.equal(sent.status,'verified');
+ const key=sent.delivery.key;
+ assert.equal(key,'DEV-033/1');
+ return {x,origin,key,args:{...binding,stamp:currentStamp()}};
+}
+test('DEV-033 受領済みのURL確認中の旧届から本人照合済みの後継だけに交代。再送・再受領なし',async t=>{
+ const {x,origin,key,args}=await pendingDeclaration(t);
+ const original=bind(board,x.map.get(board).path).read(key);
+ assert.equal((await x.apply(board,{action:'receiveMany',data:{items:[...x.items,{key,digest:original.digest,summary:'直通先を確認中'}]}})).status,'verified');
+ const ix=x.map.get('idx'),org=x.map.get('org');
+ const plan=handoverPlan(read(ix.path),readFileSync(org.path,'utf8'),{name:app,from:args.url,to:null,key,date:'2026-12-14'});
+ for(const [v,body] of [[org,plan.tree],[ix,JSON.stringify(plan.index)]]){
+  v.path=join(mkdtempSync(join(x.dir,'pending-')),basename(v.path));writeFileSync(v.path,body);v.version++;v.sha256=hash(body);v.backing=v.id+v.version;
+ }
+ const before=x.writes.length;
+ const bad=structuredClone(origin);bad.succession.observation.opened.userMatched=false;
+ await assert.rejects(x.as(bad).takeOffice(args));
+ const host=x.as(origin),result=await host.takeOffice(args);
+ assert.equal(result.status,'verified');assert.equal(result.notice,key);
+ assert.equal((await host.takeOffice(args)).status,'active');
+ assert.deepEqual(x.writes.slice(before),[app]);
+ assert.deepEqual(bind(board,x.map.get(board).path).read(key),original);
+ await assert.rejects(x.apply(app,record('DEV-955')));
+ assert.equal((await x.as(asOffice(origin)).runWhenFree({...args,request:record('DEV-955')})).status,'verified');
+});
+test('DEV-033 旧名を再取得しなくても確認中の旧届の登録URLと両原文を照合できる',async t=>{
+ const {x,origin,args,key}=await pendingDeclaration(t);
+ const h=origin.succession;
+ delete h.previous;h.observation.rows.shift();h.expectedOffice=null;
+ const result=await x.as(origin).takeOffice(args);
+ assert.equal(result.status,'verified');assert.equal(result.notice,key);
+});
+test('DEV-033 URL確認中と異なる確定先、追記、旧URL違いは区別し交代を拒否',async t=>{
+ for(const edit of [
+  data=>data.body=data.body.replace(/後継URL確認中　.+$/,'後継直通URL　https://chatgpt.com/c/00000000-0000-0000-0000-000000000099'),
+  data=>data.body+='追記',
+  data=>data.body=data.body.replace(/登録済み旧URL　.+/,'登録済み旧URL　https://chatgpt.com/c/00000000-0000-0000-0000-000000000099'),
+  data=>data.body=data.body.replace('旧スレ　【担当】12','旧スレ　【別担当】12')
+ ]){
+  const {x,origin,args}=await pendingDeclaration(t,edit),n=x.writes.length;
+  await assert.rejects(x.as(origin).takeOffice(args));
+  assert.equal(x.writes.length,n);
+ }
+});
+test('DEV-033 URL確認中の旧届に補足があれば同じ直通先の配達済み原文だけを認める',async t=>{
+ for(const conflict of [true,false]){
+  const {x,origin,args,key}=await pendingDeclaration(t);
+  const {previous,successor}=origin.succession;
+  const url=conflict?origin.conversationUrl.replace(/13$/,'99'):origin.conversationUrl;
+  const req=handoverRequest({owner:app,from:args.url,previous,successor,number:2,link:{status:'matched',url},parent:key});
+  assert.equal((await x.apply(app,req)).status,'verified');
+  const n=x.writes.length,host=x.as(origin);
+  if(conflict){
+   await assert.rejects(host.takeOffice(args));assert.equal(x.writes.length,n);
+  }else{
+   assert.equal((await host.takeOffice(args)).notice,key);
+   assert.deepEqual(x.writes.slice(n),[app]);
+  }
+ }
+});
