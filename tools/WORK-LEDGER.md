@@ -530,6 +530,12 @@ node tools/project-policy.cjs show 台帳 送信
 
 後継・新設を含む各部署は、本人の指定に基づいて既存手順で確定した binding（who、url、ownerId、pins、必要時 pending）を使う。以下は Work で公式リポジトリを templates に取得済みの場合。新しい環境では先に nita-kengo/kuranoe-templates を一括取得する。privateDir はこの担当が使う永続可能な非公開作業ディレクトリの絶対パス。共用の定期設定欄へ台帳情報を書かない。
 
+#### 発言元と予約の照合（DEV-049）
+
+手動操作では、この会話で最後に本人が指定した担当を台帳上の正式名で designatedOwner に入れる。会話を直接確認できた場合はその URL を conversationUrl に渡す。例は `const origin={kind:'manual',designatedOwner,conversationUrl}`。直接確認できない URL は省略する。登録候補の binding、予約文、便、別会話の名乗りからこれらを補わない。本人指定が不明なら着任の規則に戻る。確定した指定を同じ本人に繰り返し尋ねない。組織図の作業フォルダの現行一意一致が担当や会話と矛盾する場合も処理を止める。フォルダの一致だけで着任しない。
+
+監視予約は手動の turn.begin を呼ばない。監視室とシステム管理部門の接続では、発言元を bridge の origin（connect 直接利用時は第7引数）に渡す。定期実行は `{kind:'scheduled',plan:{taskId,owner,targetUrl,ownerId},run:{taskId,runId,owner,conversationUrl}}` を使用。承認済み予約の対象と固定台帳、実行時に確認した予約ID・実行ID・所有者・実行会話、登録一式を別々に照合する。結果の表示先だけでは実行会話の証明にならない。定期からは手動の受信、受領、完了判断の代行をしない。記録・送信の対象は従来の承認範囲に限る。照合できないときは台帳更新と部署配信を保留し、観測と既定の本人通知を続ける。保存結果不明時は再実行せず履歴を確認する。
+
 #### 通常の呼出し（便47）
 
 [便49の照合範囲と結果の読み方](REUSE.md)を適用する。compact:true では jobColumns と jobRows で初回の全案件を返す場合がある。一覧の同一表示は sameOverview で示す。
@@ -541,7 +547,7 @@ const r=await tools.exec_command({cmd:'git -C templates fetch -q origin main && 
 if(r.exit_code!==0)throw Error('確定版の取得を確認')
 store('K',r.output)
 const k=eval(load('K'))
-text(await k.begin(userText,{binding,privateDir,stamp,awaitingNumber,quoted,inEnvelope,previous,compact:true}))
+text(await k.begin(userText,{binding,origin,privateDir,stamp,awaitingNumber,quoted,inEnvelope,previous,compact:true}))
 ```
 
 - 内部で turn.begin を実行する。detail の規則を適用し、作業ごとの正本の詳細も従来どおり確認する。処理指示かつ自部署に限り、受信原文をすべて読み、登録順に判断後 `text(await k.receive(summaries,records))`。summaries は便キーごとの自分の要約、records は今回決めた記録の配列で省略可。受領後に自動で after を行う。check の新着を見落とさない。処理が続いた場合は終了時に `text(await k.after())`。not_due は再確認の時期に達していない意味。
@@ -561,7 +567,7 @@ if (r.exit_code !== 0) throw Error('共通入口の取得を確認してくだ�
 const [revision, ...source] = r.output.split('\n')
 const m = {exports: {}}
 Function('module', source.join('\n'))(m)
-const turn = await m.exports({tools, repo: 'templates', revision, privateDir, binding})
+const turn = await m.exports({tools, repo: 'templates', revision, privateDir, binding, origin})
 // userText は本人の発言全体。番号回答を求めた直後、引用、送り状はそれぞれ該当するフラグを立てる。
 // stamp はこの会話に実際に設定された末尾の設定印。検査先からの自動補充は禁止。
 const session = await turn.begin(userText, {stamp, awaitingNumber, quoted, inEnvelope}, undefined, previous)

@@ -8,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {hydrate,observe} from './ledger-lanes.mjs';
 import {hash,filename,inspect,bind,handoverClaim} from './work-ledger.mjs';
 import {reconcile,summary,stage,directoryReservation} from './direct-ledger.mjs';
-import {sameDirectory,render,split} from './workspace.mjs';
+import {sameDirectory,render,split,rejectConflict} from './workspace.mjs';
 import {syncAppendix,handoverPlan,directoryProposal} from './ledger-overview.mjs';
 const names={idx:'Kuranoe-Work-Index.json',org:'Kuranoe-Organization-Tree.md'};
 const sha=p=>hash(readFileSync(p)),json=p=>JSON.parse(readFileSync(p,'utf8'));
@@ -35,6 +35,7 @@ function registry(ix,who,url,pins,tree){
  for(const field of ['name','url','library_file_id','file'])need(ds.length===new Set(ds.map(d=>d[field])).size,'duplicate registration');
  for(const d of ds)need(d.library_file_id&&![pins.idx,pins.org].includes(d.library_file_id)&&d.file===filename(d.name),'protected target');
  need(ds.some(d=>d.name===who&&d.url===url)&&sameDirectory(ix,tree),'owner or directory');
+ rejectConflict(tree,{who,url});
 }
 function operation(ix,op,who,url,intent){
  need(op&&op.owner===who&&op.url===url&&op.action===intent.action&&op.id===intent.id&&

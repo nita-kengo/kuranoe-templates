@@ -92,6 +92,12 @@ export function lookup(tree,cwd=process.cwd()){
  if(matches.length!==1||canonicalLabel(matches[0][0])!==successor||rows.some(r=>r[0]==='現行'&&((r[2]===id)!==(r[6]===successor))))return {status:'ambiguous'};
  return {status:'unique-'+source,owner:successor,title:matches[0][0],url:url(id)};
 }
+// Negative evidence only. A matching or unknown folder never grants access.
+export function rejectConflict(tree,{who,url},cwd=process.cwd()){
+ const hit=lookup(tree,cwd);
+ if(hit.status==='unique-direct'||hit.status==='unique-registry')
+  assert(hit.owner===who&&hit.url===url,'workspace conflicts with conversation');
+}
 export function render(tree,index){
  assert(!index.operation,'unconfirmed');
  const {base,rows}=split(tree),items=links(base),deps=index.departments.filter(d=>!d.handoverPending);

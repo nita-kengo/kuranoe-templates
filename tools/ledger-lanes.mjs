@@ -9,6 +9,7 @@ import {join,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {hash,bind,filename} from './work-ledger.mjs';
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
+import {rejectConflict} from './workspace.mjs';
 import {verifyRoster} from './ledger-overview.mjs';
 
 const json=JSON.stringify,parse=p=>JSON.parse(readFileSync(p,'utf8'));
@@ -91,7 +92,9 @@ function registry(s){
  const ix=parse(base.path),d=find(ix,who);
  assert(ix.mode==='direct'&&ix.cutover?.at&&!ix.operation&&who!=='ThreadDeck'&&d.url===url&&d.library_file_id===ownerId,'owner or operation');
  assert(ix.org_sha256===tree.sha256&&Number(ix.org_version)===tree.version,'directory changed');
- verifyRoster(ix,readFileSync(tree.path,'utf8'));
+ const roster=readFileSync(tree.path,'utf8');
+ verifyRoster(ix,roster);
+ rejectConflict(roster,s);
  const ids=[pins.idx,pins.org,...ix.departments.map(d=>d.library_file_id)];
  if(ix.lanes){
   assert(ix.lanes.schema===1&&hex(ix.lanes.epoch)&&ix.lanes.counters.length>=2);

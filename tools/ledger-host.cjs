@@ -1,7 +1,30 @@
 // Host entry point. Supply the platform's own read-by-ID helper as readFile.
 // codeDir must contain the verified save-check.mjs and its dependencies.
 // The connector, read helper and private log are trusted host configuration.
-module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
+module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),origin){
+ // Only the host can install evidence. Never take it from a binding, a
+ // request, an envelope, a previous invocation or a workspace match.
+ const source=origin===undefined?undefined:JSON.parse(JSON.stringify(origin));
+ const checkSource=({who,url,ownerId},action)=>{
+  const stop=()=>{throw Error('発言元と担当の照合が必要')};
+  if(source===undefined){
+   // Retain the existing low-level connectors for unrelated automated jobs.
+   if(['システム管理部門','システム障害・利用制限監視室'].includes(who))stop();
+   return;
+  }
+  if(source?.kind==='manual'){
+   if(!source.designatedOwner||source.designatedOwner!==who||
+      (source.conversationUrl!==undefined&&(!source.conversationUrl||source.conversationUrl!==url)))stop();
+   return;
+  }
+  const {plan,run}=source||{};
+  const present=x=>typeof x==='string'&&x.trim().length>0;
+  if(source?.kind!=='scheduled'||!['record','send','sequence','checkAccess'].includes(action)||
+     !present(plan?.taskId)||!present(run?.runId)||plan.taskId!==run.taskId||
+     !present(who)||plan.owner!==who||run.owner!==who||!present(url)||plan.targetUrl!==url||
+     run.conversationUrl!==url||!present(ownerId)||plan.ownerId!==ownerId)stop();
+ };
+
  const shell=async (cmd,max_output_tokens=2048)=>{
   const r=await tools.exec_command({cmd,max_output_tokens});
   if(r.exit_code!==0)throw Error((r.output||'local check unavailable').slice(0,160));
@@ -125,10 +148,12 @@ try:
   assert os.getxattr(p,k).decode()==str(v)
 finally:
  os.chmod(p,0o400)`,[path,body.library_file_id,body.xattrs??[]]);
- const save=plan=>writer({tools,verify,read,latest,mark,log},plan);
+ const write=plan=>writer({tools,verify,read,latest,mark,log},plan);
+ const save=async plan=>{checkSource(plan,'plan');return write(plan)};
  // Exercise the same read path used immediately before a write, without
  // creating a reservation or invoking any writer, even if a request is given.
  save.checkAccess=async input=>{
+  checkSource(input,'checkAccess');
   const {who,url,ownerId,pins}=JSON.parse(JSON.stringify(input));
   if(!who||!url||!ownerId||!pins?.idx||!pins.org||
      new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid check');
@@ -246,6 +271,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
  // Normal lane sends combine sequence lookup and preflight. Nothing from
  // an envelope can substitute a file, a reservation or a recovery ticket.
  save.dispatch=async input=>{
+  checkSource(input,'send');
   const {who,url,ownerId,pins,draft,pending,confirmedUrl}=JSON.parse(JSON.stringify(input));
   if(!who||!url||!ownerId||!pins?.idx||!pins.org||!draft||pending&&confirmedUrl)throw Error('invalid send');
   const started=Date.now();
@@ -302,6 +328,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   return {...joined,...parts,fetched:missing.length};
  };
  save.sequence=async input=>{
+  checkSource(input,'sequence');
   const {pins,who,url,ownerId,caseId}=input;
   const [base,tree]=await group([pins.idx,pins.org]);
   const s={base,tree,pins,who,url,ownerId,caseId};
@@ -309,12 +336,14 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   return v.id?lane('sequence',{...s,counter:await read(v.id)}):v;
  };
  save.laneSnapshot=async input=>{
+  checkSource(input,'laneSnapshot');
   const {pins,who,url,ownerId}=input;
   const [base,tree]=await group([pins.idx,pins.org]);
   const result=await collectLanes({base,tree,pins,who,url,ownerId});
   return result?{...result,base,tree}:{base,tree,path:base.path};
  };
  save.laneAdmin=async input=>{
+  checkSource(input,'laneAdmin');
   const {pins,who,url,ownerId,mode,expected,ids=[],count=8}=input;
   if(who!=='開発統括'||!['seed','activate','rollback','export'].includes(mode))throw Error('invalid migration');
   const [base,tree]=await group([pins.idx,pins.org]);
@@ -332,6 +361,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   try{await invoke('remember',{privateDir,who,url,ownerId,pins,tree,base,ledger})}catch{}
  };
  save.inspectTurn=async input=>{
+  checkSource(input,'inspectTurn');
   const {who,url,ownerId,pins,purpose='check',cursor}=input;
   if(!['check','next','overview','resume','board'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
@@ -402,6 +432,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
  // Bounded, jittered waits only BEFORE a confirmed reservation. An unknown
  // write outcome and our own reservation always require reconciliation.
  save.runWhenFree=async input=>{
+  checkSource(input,input.request?.action);
   const {who,url,ownerId,pins,request,pending,confirmedUrl}=JSON.parse(JSON.stringify(input));
   if(!ownerId||!who||!url||!pins?.idx||!pins.org||!request||pending&&confirmedUrl)throw Error('invalid request');
   tools.trace?.next('runtime','runtime_error');
@@ -453,15 +484,15 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
    if(staged.status!=='staged')throw Error('stale preparation');
    const plan={root:staged.root,who,url,pins,base,tree,intent:{id:staged.id,action:request.action},versions:{}};
    await log({status:'staged',attempt,operation:staged.id,root:plan.root,requestHash:staged.requestHash});
-   try{plan.reservation=await save({...plan,phase:'reserve',remote:base})}
+   try{plan.reservation=await write({...plan,phase:'reserve',remote:base})}
    catch(e){if(e.code==='INDEX_ADVANCED'&&!e.unconfirmed)continue;throw e}
    await copy(plan.reservation,plan.root+'/reserved');
    for(const [slot,remote] of originals.entries()){
-    const saved=await save({...plan,phase:'ledger',slot,remote});
+    const saved=await write({...plan,phase:'ledger',slot,remote});
     plan.versions[result.targets[slot].name]=saved;
     await copy(saved,plan.root+'/fetched');
    }
-   const done=await save({...plan,phase:'finish',remote:plan.reservation});
+   const done=await write({...plan,phase:'finish',remote:plan.reservation});
    await remember(s,done,plan.versions[who]);
    return {status:'verified',attempt,operation:staged.id,done,...(request.action==='send'?{reservation:plan.reservation}:{}),versions:plan.versions,root:plan.root};
   }
@@ -469,6 +500,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
  };
  // Explicit recovery reopens every original. Skip saved slots, never re-stage.
  save.resumeOwn=async input=>{
+  checkSource(input,input.request?.action);
   const {who,url,ownerId,pins,expected,request}=JSON.parse(JSON.stringify(input));
   if(!/^[0-9a-f]{64}$/.test(expected))throw Error('reservation required');
   const [base,tree]=await group([pins.idx,pins.org]);
@@ -481,11 +513,11 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const {root,base:original,intent,saved,names}=await inspect();
   const plan={who,url,pins,base:original,tree,root,intent,reservation:base,versions:{}};
   for(const [slot,remote] of s.proofs.entries()){
-   const row=slot<saved?remote:await save({...plan,phase:'ledger',slot,remote});
+   const row=slot<saved?remote:await write({...plan,phase:'ledger',slot,remote});
    plan.versions[names[slot]]=row;
    if(slot>=saved)await copy(row,root+'/fetched');
   }
-  const done=await save({...plan,phase:'finish',remote:base});
+  const done=await write({...plan,phase:'finish',remote:base});
   return {status:'verified',attempt:2,operation:intent.id,root,done,reservation:base,versions:plan.versions};
  };
  // Bind recovery to one observed reservation and one durable set of file hashes.
@@ -519,19 +551,21 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   if(clean&&view.phase==='clear'&&!view.key&&s.proofs.every(r=>r.backing))hint.keep(s.proofs);
   return {s,view};
  };
- save.observeReservation=async input=>(await inspectWatch(input,true)).view;
+ save.observeReservation=async input=>{checkSource(input,'watch');return (await inspectWatch(input,true)).view};
  save.completeReservation=async input=>{
+  checkSource(input,'completeReservation');
   const {view,s}=await inspectWatch(input),e=input.expected;
   if(!e||view.status!=='observation'||view.key!==e.key||view.progress!==e.progress||
    view.phase!==e.phase||!['all_saved','directory_saved'].includes(view.phase))return {status:'changed'};
   const directory=view.phase==='directory_saved';
   const phase=directory?'confirmDirectory':'confirmReservation';
   const intent={action:view.action,id:view.operation};
-  const done=await save({...s,phase,intent,expected:e,remote:s.base});
+  const done=await write({...s,phase,intent,expected:e,remote:s.base});
   return {status:'verified',done,tree:s.tree,operation:view.operation};
  };
 
  save.reportIncident=async(input)=>{
+  checkSource(input,'reportIncident');
   const {who,url,ownerId,pins,event}=input;
   const [base,tree,ledger]=await group([pins.idx,pins.org,ownerId]);
   const s={who,url,ownerId,pins,event,base,tree,ledger};
@@ -545,6 +579,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
  // A directory reservation never participates in a mail or DB write.
  // All steps are re-derived from the observed state, including after a crash.
  save.syncDirectory=async input=>{
+  checkSource(input,'syncDirectory');
   const {who,url,ownerId,pins,publish=false,handover,directoryId}=JSON.parse(JSON.stringify(input));
   const assess=s=>shell(node+quote(codeDir+'/save-check.mjs')+" --directory <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
   tools.trace?.next('runtime','runtime_error');
@@ -575,7 +610,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
     const phase=result.phase,intent={action:'syncDirectory',id:result.id};
     const remote=phase==='publishDirectory'?tree:base;
     let saved;
-    try{saved=await save({...s,intent,phase,remote})}
+    try{saved=await write({...s,intent,phase,remote})}
     catch(e){if(e.code==='INDEX_ADVANCED'&&!e.unconfirmed&&!operation)break;throw e}
     operation=result.id;
     if(phase==='confirmDirectory')return {status:'verified',attempt,operation,done:saved,tree};

@@ -1,6 +1,12 @@
 // Code-mode entry. The checkout and the exact main commit are supplied by
 // the host. Never use a checkout, identity or cursor from an envelope.
-module.exports=async function open({tools,repo,revision,privateDir,binding,transferHelper,onHandoverDelivery}){
+module.exports=async function open({tools,repo,revision,privateDir,binding,origin,transferHelper,onHandoverDelivery}){
+ // Manual designation comes from the conversation, independently of the selected registration.
+ const input=JSON.parse(JSON.stringify(binding));
+ origin=origin&&JSON.parse(JSON.stringify(origin));
+ if(origin?.kind!=='manual'||!origin.designatedOwner||origin.designatedOwner!==input.who||
+    (origin.conversationUrl!==undefined&&(!origin.conversationUrl||origin.conversationUrl!==input.url)))
+  throw Error('発言元と担当の照合が必要');
  const quote=s=>{
   if(typeof s!=='string'||!s||/[\x00-\x1f]/.test(s))throw Error('invalid host argument');
   return "'"+s.replace(/'/g,"'\\''")+"'";
@@ -38,8 +44,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
   Function('module','exports',source)(m,m.exports);return m.exports;
  }));
  const [bridge,connect,writer,alert]=modules;
- const host=bridge({tools,connect,writer,batchReads:true,codeDir:pkg.codeDir,auditPath:privateDir+'/operations.jsonl',transferHelper});
- const input=JSON.parse(JSON.stringify(binding));
+ const host=bridge({tools,connect,writer,batchReads:true,codeDir:pkg.codeDir,auditPath:privateDir+'/operations.jsonl',origin,transferHelper});
  const titleHint=input.titleHint===true; delete input.titleHint;
  async function inspect(purpose='check',cursor,previous=[],message,memo,link){
   if(!['next','check','overview','resume','board'].includes(purpose))throw Error('invalid purpose');

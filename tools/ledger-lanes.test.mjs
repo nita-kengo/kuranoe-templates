@@ -9,7 +9,7 @@ import writer from './ledger-writer.cjs';
 import turn from './turn.cjs';
 import {audit} from './direct-ledger.mjs';
 import {hash,init,filename,bind} from './work-ledger.mjs';
-import {render,directoryDigest} from './workspace.mjs';
+import {render,directoryDigest,folder,rejectConflict} from './workspace.mjs';
 import {hydrate} from './ledger-lanes.mjs';
 import {preflight} from './save-check.mjs';
 const [lead,board,app,office]=['開発統括','取締役会','WalkHeading','業務改善室'];
@@ -70,7 +70,8 @@ async function setup(t){
   return {status:'succeeded',library_file_id:id,current_version_number:r.version,workspace_path:r.path,backing:r.backing,local_metadata_applied:true};
  };
  reader.many=async ids=>{events.push('batch');return Promise.all(ids.map(reader))};
- const host=connect(service,reader,writer,import.meta.dirname,join(dir,'log'));
+ const as=origin=>connect(service,reader,writer,import.meta.dirname,join(dir,'log'),undefined,origin);
+ const host=as();
  const op=mode=>({...user(lead),mode,expected:map.get('idx').version,count:2});
  const seed=await host.laneAdmin(op('seed'));
  const ids=seed.files.map((p,i)=>{insert('seq'+i,p,0);return 'seq'+i});
@@ -79,7 +80,7 @@ async function setup(t){
  const snapshot=()=>host.laneSnapshot(user(lead)),rollback=()=>host.laneAdmin(op('rollback'));
  const apply=(who,request)=>host.runWhenFree({...user(who),request});
  events.length=reads.length=0;
- return {dir,items,map,host,writes,reads,user,service,snapshot,rollback,apply,op,events,mail:turn.outbox(host,user(lead))};
+ return {dir,items,map,host,writes,reads,user,service,as,snapshot,rollback,apply,op,events,mail:turn.outbox(host,user(lead))};
 }
 test('独立した二部署が各3便を受領・記録。版の一括照合は変更部署だけ再取得し、切戻しで履歴を維持',async t=>{
  const x=await setup(t);
@@ -332,7 +333,7 @@ async function callFixture(t,mode){
  assert.equal((await x.apply(binding.who,{action:'record',data:{records:seed}})).status,'verified');
  x.writes.length=0;
  const cache=new Map(),store=(k,v)=>cache.set(k,structuredClone(v)),load=k=>structuredClone(cache.get(k));
- const settings={privateDir,binding,stamp};
+ const settings={privateDir,binding,stamp,origin:{kind:'manual',designatedOwner:binding.who,conversationUrl:binding.url}};
  const cmd='git -C '+repo+' fetch -q origin main && git -C '+repo+' show FETCH_HEAD:tools/turn-bundle.py | python3 -I - '+repo;
  const make=async()=>{
   const r=await tools.exec_command({cmd});assert.equal(r.exit_code,0);
@@ -622,4 +623,55 @@ for(const stop of [1,2,3])test('DEV-033 予約・公開・索引確定の応答�
  assert.equal(x.writes.filter(n=>n==='org').length,1);
  assert.equal(x.writes.filter(n=>n==='idx').length,2);
  assert.equal((await x.start().resume(d.key)).status,'duplicate');
+});
+
+test('DEV-049 手動の本人指定と別部署の整合した一式を照合し、読取・受領前に停止',async t=>{
+ const f=await callFixture(t,'new'),{x,settings}=f,k=await f.make();
+ const other=x.user(board);
+ for(const o of [{binding:other},{origin:undefined},{origin:{kind:'manual',designatedOwner:office,conversationUrl:other.url}},
+   {origin:{kind:'scheduled',designatedOwner:office}},{binding:{...other,origin:{kind:'manual',designatedOwner:board}}}]){
+  const r=await k.begin('２',{...settings,...o});
+  assert.equal(r.status,'unconfirmed');assert.match(r.diagnostic,/発言元/);
+  assert.equal(r.letters,undefined);
+ }
+ assert.equal(x.writes.length,0);
+ const ok=await k.begin('２',settings);
+ assert.equal(ok.pending,3);
+});
+test('DEV-049 定期の対象・所有者・実行会話・固定先を独立確認し、手動受信と分離',async t=>{
+ const {as,user,reads,writes}=await setup(t);
+ const self=user(office),other=user(board),request=record('DEV-980');
+ const source={kind:'manual',designatedOwner:office},manual=as(source);
+ source.designatedOwner=board;
+ await assert.rejects(manual.inspectTurn(other),/発言元/);
+ await assert.rejects(manual.runWhenFree({...other,request}),/発言元/);
+ await assert.rejects(manual.resumeOwn({...other,request}),/発言元/);
+ await assert.rejects(manual.dispatch({...other,draft:send.data}),/発言元/);
+ for(const who of ['システム管理部門','システム障害・利用制限監視室'])
+  await assert.rejects(as().runWhenFree({...self,who,request,origin:source}),/発言元/);
+ const plan={taskId:'monitor',owner:office,targetUrl:self.url,ownerId:office};
+ const run={taskId:plan.taskId,runId:'run1',owner:office,conversationUrl:self.url};
+ const scheduled=(p={},r={})=>as({kind:'scheduled',plan:{...plan,...p},run:{...run,...r}});
+ for(const instance of [scheduled({owner:board}),scheduled({targetUrl:other.url}),scheduled({ownerId:board}),
+    scheduled({}, {taskId:'else'}),scheduled({}, {owner:board}),scheduled({}, {runId:''}),
+    scheduled({}, {conversationUrl:other.url}),scheduled({}, {conversationUrl:undefined})])
+  await assert.rejects(instance.runWhenFree({...self,request}),/発言元/);
+ const host=scheduled();
+ await assert.rejects(host.inspectTurn({...self,purpose:'next'}),/発言元/);
+ for(const action of ['receive','receiveMany'])
+  await assert.rejects(host.runWhenFree({...self,request:{action}}),/発言元/);
+ assert.deepEqual([reads,writes],[[],[]]);
+ assert.equal((await host.runWhenFree({...self,request})).status,'verified');
+ assert.deepEqual(writes,[office]);
+});
+test('DEV-049 フォルダは現行一意の矛盾だけを検出し、担当を付与しない',async t=>{
+ const {map,user}=await setup(t),cwd='/workspace/scratch/example/child',other=user(board),self=user(office);
+ const ix=read(map.get('idx').path),tree=readFileSync(map.get('org').path,'utf8');
+ const item=b=>({owner:b.who,workspace:folder(cwd),url:b.url,registered:b.url,source:'registry',event:'test',at:'t'});
+ const roster=render(tree,{...ix,urlIdPairs:[item(self)]});
+ assert.throws(()=>rejectConflict(roster,other,cwd),/conflicts/);
+ assert.throws(()=>rejectConflict(roster,{...self,url:other.url},cwd),/conflicts/);
+ assert.equal(rejectConflict(roster,self,cwd),undefined);
+ assert.equal(rejectConflict(roster,other,'/workspace/scratch/unknown'),undefined);
+ assert.equal(rejectConflict(render(roster,{...ix,urlIdPairs:[item(other)]}),other,cwd),undefined);
 });

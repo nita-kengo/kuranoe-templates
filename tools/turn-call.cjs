@@ -72,8 +72,8 @@ module.exports=function shortEntry({tools,store,load,open,repo,revision}){
   return out;
  }
  async function connect(){
-  const {binding,privateDir,transferHelper,message,context}=state.options;
-  turn=await open({tools,repo,revision,privateDir,binding,transferHelper});
+  const {binding,origin,privateDir,transferHelper,message,context}=state.options;
+  turn=await open({tools,repo,revision,privateDir,binding,origin,transferHelper});
   session=await turn.begin(message,context,undefined,state.seen);
   if(!session.version||!session.proof().cursor||state.version&&session.version!==state.version||
      state.command&&state.command!==session.view.command)throw Error('適用版・分類の不一致');
@@ -87,9 +87,9 @@ module.exports=function shortEntry({tools,store,load,open,repo,revision}){
   try{
    if(step==='begin'){
     turn=session=state=null;active=true;
-    const [input,{binding,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted,inEnvelope,compact=false}]=data;
+    const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted,inEnvelope,compact=false}]=data;
     const msg=typeof input==='string'?input.trim():'';
-    state=copy({revision,compact:compact===true,options:{binding,privateDir,transferHelper,message:msg.length<=12?msg:'',
+    state=copy({revision,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:msg.length<=12?msg:'',
      context:{stamp,awaitingNumber,quoted,inEnvelope}},seen:previous,receipts:[]});
     await connect();
     return inspect(session.view,true);
@@ -145,7 +145,7 @@ module.exports=function shortEntry({tools,store,load,open,repo,revision}){
   }catch(e){
    if(!state)state={revision};
    // Never serialize transport objects, stack traces or arbitrary errors.
-   const safe=/^(正本参照|保護中|記録対象|受信結果|受信原文|適用版|自部署の処理指示|未処理便あり|受領未確認|再照合が必要)/u;
+   const safe=/^(発言元|正本参照|保護中|記録対象|受信結果|受信原文|適用版|自部署の処理指示|未処理便あり|受領未確認|再照合が必要)/u;
    const diagnostic=e?.diagnostic??(safe.test(e?.message)?e.message.slice(0,100):'検査または接続を確認');
    return fault(step,{status:writing?'reconcile':step==='receive'&&state.accepted?'partial':'unconfirmed',
     diagnostic,...(step==='receive'&&state.accepted?{committed:true}:{})});

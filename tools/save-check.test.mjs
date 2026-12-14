@@ -1119,7 +1119,7 @@ test('短い入口で初回一括取得、再利用、破損修復、改版と�
   }));return {structuredContent:{transfers:transfers.reverse()}};
  }};
  const privateDir=a.file('private'),binding={...a.input,who:to,ownerId:to,url:JSON.parse(readFileSync(a.file(idx))).departments.find(d=>d.name===to).url};
- const open=()=>openTurn({tools:api,repo,revision,privateDir,binding});
+ const open=()=>openTurn({tools:api,repo,revision,privateDir,binding,origin:{kind:'manual',designatedOwner:binding.who,conversationUrl:binding.url}});
  const first=await open();assert(first.installed);
  const start=await first.inspect('next');assert.equal(start.pending,0);assert.deepEqual(calls,[3]);
  const warm=await open();assert.equal(warm.installed,false);
@@ -1333,7 +1333,7 @@ test('一括起動と短い受領入力。確定版の再利用、原文改変�
    return {library_file_id:id,current_version_number:r.current_version_number,file_id:id+'-'+r.current_version_number,file_name:name,workspace_path:p};
   }));return {structuredContent:{transfers:transfers.reverse()}};
  }};
- const open=(binding=input)=>openTurn({tools:api,repo,revision,privateDir,binding});
+ const open=(binding=input)=>openTurn({tools:api,repo,revision,privateDir,binding,origin:{kind:'manual',designatedOwner:binding.who,conversationUrl:binding.url}});
  const turn=await open(),r=await turn.inspect('next'),cold=counts.exec;
  assert.equal(r.pending,3);assert.deepEqual(calls,[3]);
  const warmStart=counts.exec;

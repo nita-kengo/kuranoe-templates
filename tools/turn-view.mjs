@@ -12,6 +12,7 @@ import policyCompiler from './project-policy.cjs';
 import {classifyCommand} from './thread-inbox.mjs';
 import {resumeStep} from './save-check.mjs';
 import {overview,formatOverview,verifyRoster} from './ledger-overview.mjs';
+import {rejectConflict} from './workspace.mjs';
 import {checkOriginals} from './inbox-check.mjs';
 
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
@@ -118,6 +119,7 @@ function boardReview(s,cx,prior,history){
 export async function view(s){
  assert(['next','check','overview','resume','board'].includes(s.purpose));
  const d=directory(s),{base,tree,ledger}=s,stamp=[base,tree,ledger];
+ rejectConflict(readFileSync(tree.path,'utf8'),s);
  if(s.purpose==='resume'){
   const recovery=resumeStep(s);
   if(recovery)return recovery.required?recovery:{status:'reconcile',recovery,owner:s.who,versions:stamp.map(r=>r.version)};
