@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import chatPost from './chat-post.cjs';
+const base='https://chatgpt.com/g/g-p-'+'a'.repeat(32);
+const path=n=>base+'/c/00000000-0000-0000-0000-'+String(n).padStart(12,'0');
+const permit={key:'sample/1',body:'担当スレです。更新願います。',source:path(1),url:path(2),title:'試験先',authorized:true};
+function fixture(){
+ let wake,started;
+ const waiting=new Promise(r=>started=r);
+ const pending=new Promise(r=>wake=r);
+ const x={waiting,wake,history:[],calls:0,opens:0,busy:false,draft:'',title:permit.title};
+ const box={waitFor:async()=>{},innerText:async()=>x.draft,fill:async text=>{x.draft=text;x.onFill?.()},isEnabled:async()=>true};
+ const stop={isVisible:async()=>x.busy,waitFor:async()=>{started();if(x.timeout)throw Error();await pending;x.busy=false}};
+ const send={waitFor:async()=>{},isEnabled:async()=>true,click:async()=>{
+  assert(!x.busy);x.calls++;
+  if(!x.noPost)x.history.push(x.draft);
+  x.draft='';
+  if(x.lost)throw Error('response lost');
+ }};
+ const tab={url:async()=>x.url,title:async()=>x.title,goto:async url=>{x.url=url.replace('/c/','-example/c/')},
+  playwright:{getByRole:(role,{name})=>role==='textbox'?box:name==='Stop'?stop:send,
+   domSnapshot:async()=>x.history.map(s=>'- heading "You said:" [level=4]\n    - generic: '+s+'\n    - heading "ChatGPT said:" [level=4]\n    - paragraph: '+permit.body).join('\n'),
+   getByText:()=>({waitFor:async()=>{}})}};
+ x.submit=chatPost({tabs:{new:async()=>{x.opens++;return tab}}});
+ return x;
+}
+test('送信待ちを呼出元から切り離し、待機後だけ一度投稿。既存投稿の本文も照合する',async()=>{
+ const x=fixture();x.busy=true;x.history.push('以前の別件');
+ const a=x.submit(permit);await x.waiting;
+ assert.equal(a.state,'waiting');assert.equal(x.calls,0);
+ assert.equal(x.submit(permit),a);
+ assert.throws(()=>x.submit({...permit,key:'two'}),/busy/);
+ assert.throws(()=>x.submit({...permit,body:'別の文'}),/conflict/);
+ x.wake();assert.equal(await a.done,'posted');
+ assert.deepEqual(a.events.map(r=>r[0]),['opening','waiting','ready','sending','posted']);
+ assert.equal(await x.submit({...permit,key:'dupe'}).done,'already_visible');assert.equal(x.calls,1);
+});
+test('異なるプロジェクト、自己宛て、改行、権限欠落、送信先違い、下書き、再度処理中を保護',async()=>{
+ const x=fixture();
+ for(const bad of [{authorized:false},{url:path(1)},{source:path(1).replace('aaaa','bbbb')},{body:'a\nb'},{url:'http://example.invalid/'}])
+  assert.throws(()=>x.submit({...permit,...bad}));
+ assert.equal(x.opens,0);
+ for(const [change,want] of [[{title:'別のスレ'},'wrong_target'],[{draft:'書きかけ'},'draft'],[{timeout:true,busy:true},'wait_stopped']]){
+  const f=Object.assign(fixture(),change);assert.equal(await f.submit(permit).done,want);assert.equal(f.calls,0);
+ }
+ for(const edit of [f=>f.title='改称',f=>f.draft='変更',f=>f.busy=true]){
+  const f=fixture();f.onFill=()=>edit(f);assert.equal(await f.submit(permit).done,'review_draft');assert.equal(f.calls,0);
+ }
+});
+test('送信結果不明は再送せず、別のブラウザ担当でも逆方向に受信確認できる',async()=>{
+ for(const mode of ['lost','noPost']){
+  const x=fixture();x[mode]=true;
+  assert.equal(await x.submit(permit).done,'uncertain');
+  assert.equal(await x.submit(permit).done,'uncertain');assert.equal(x.calls,1);
+ }
+ const a=fixture(),b=fixture();
+ assert.equal(await b.submit(permit).done,'posted');
+ a.title='試験元';
+ const response={...permit,key:'sample/2',source:permit.url,url:permit.source,title:a.title,body:'完了せり'};
+ assert.equal(await a.submit(response).done,'posted');
+ assert.deepEqual(b.history,[permit.body]);assert.deepEqual(a.history,[response.body]);
+});
