@@ -98,7 +98,7 @@ function compile(source){
  return {version:sha(JSON.stringify(hashes)),hashes,stamp,prompt,cards,program,trace};
 }
 const GRAMMAR={
- "R08": "4c948096f58e7e8cb9d318904ea62a32ed0da80c8d8c65f64f39769f17764db0",
+ "R08": "453e9fff83803a42be7e9127028dd806d029e31aff03dd953f8312d10e5bf92d",
  "R09": "513989fb42c0a06e0502b55f23c7c99ef470c01e89e2e22dee0cc92e9ee27a72",
  "R10": "db49eff1a0d0f36f607fd4bc77163e42807c0cd5deac3553eee4baccf983d330",
  "R12": "8ca8410dfd232e11a3d433329bf6efd2b5881b1a96ecd8722e9eef04762d06bb",

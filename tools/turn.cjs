@@ -4,10 +4,11 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  // Manual designation comes from the conversation, independently of the selected registration.
  const input=JSON.parse(JSON.stringify(binding));
  origin=origin&&JSON.parse(JSON.stringify(origin));
- const transition=origin?.succession!==undefined;
+ const transition=origin?.succession!==undefined,acting=origin?.acting===true;
  let preview;
  if(origin?.kind!=='manual'||!origin.designatedOwner||origin.designatedOwner!==input.who||
-    (transition?input.pending!==true||!origin.conversationUrl||origin.conversationUrl===input.url||
+    (acting?transition||input.pending!==true||!origin.conversationUrl||origin.conversationUrl===input.url||input.confirmedUrl!==undefined:
+     transition?input.pending!==true||!origin.conversationUrl||origin.conversationUrl===input.url||
       origin.succession?.from!==input.url||origin.succession?.ownerId!==input.ownerId:
       origin.conversationUrl!==undefined&&(!origin.conversationUrl||origin.conversationUrl!==input.url)))
   throw Error('発言元と担当の照合が必要');
@@ -185,6 +186,10 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  }
  return {revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
   ...module.exports.outbox(host,input,onHandoverDelivery),
+  async takeOffice(stamp){
+   if(!transition||!pkg.guides||!/^[a-f0-9]{64}$/.test(stamp))throw Error('verified handover only');
+   return host.takeOffice({...input,stamp});
+  },
   async resumeOwn(expected,request){
    if(typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected)||!request?.action)throw Error('original operation required');
    return execute(request,expected);

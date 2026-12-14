@@ -14,6 +14,7 @@ import {resumeStep} from './save-check.mjs';
 import {overview,formatOverview,verifyRoster} from './ledger-overview.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {checkOriginals} from './inbox-check.mjs';
+import {checkOffice} from './ledger-lanes.mjs';
 
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
@@ -125,6 +126,7 @@ export async function view(s){
   if(recovery)return recovery.required?recovery:{status:'reconcile',recovery,owner:s.who,versions:stamp.map(r=>r.version)};
  }
  const inspected=await checkOriginals(s);
+ if(s.purpose==='next')checkOffice(s,ledger);
  // The owner, monthly receipts and current contents are always checked.
  // Only the pure, already delivered empty-inbox projection can be reused.
  let token;

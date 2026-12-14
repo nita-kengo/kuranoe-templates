@@ -15,7 +15,7 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,con
  const restrict=host=>{
   if(!missing.length)return host;
   const blocked=async()=>{throw Error('read only: missing '+missing.join(','))};
-  return Object.assign(blocked,{sequence:input=>host.sequence(input),dispatch:blocked,laneAdmin:blocked,laneSnapshot:input=>host.laneSnapshot(input),runWhenFree:blocked,resumeOwn:blocked,syncDirectory:blocked,completeReservation:blocked,reportIncident:blocked,observeReservation:input=>host.observeReservation(input),inspectTurn:input=>host.inspectTurn(input),
+  return Object.assign(blocked,{sequence:input=>host.sequence(input),dispatch:blocked,takeOffice:blocked,laneAdmin:blocked,laneSnapshot:input=>host.laneSnapshot(input),runWhenFree:blocked,resumeOwn:blocked,syncDirectory:blocked,completeReservation:blocked,reportIncident:blocked,observeReservation:input=>host.observeReservation(input),inspectTurn:input=>host.inspectTurn(input),
    checkAccess:async input=>{
     const result=await host.checkAccess(input);
     return {...result,status:'checked_read_only',missing:[...missing]};
@@ -144,7 +144,7 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,con
     throw error;
    }
   };
-  return Object.assign(run('save'),{sequence:run('sequence'),dispatch:run('dispatch'),laneAdmin:run('laneAdmin'),laneSnapshot:run('laneSnapshot'),checkAccess:run('checkAccess'),inspectTurn:run('inspectTurn'),runWhenFree:run('runWhenFree'),resumeOwn:run('resumeOwn'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
+  return Object.assign(run('save'),{sequence:run('sequence'),dispatch:run('dispatch'),takeOffice:run('takeOffice'),laneAdmin:run('laneAdmin'),laneSnapshot:run('laneSnapshot'),checkAccess:run('checkAccess'),inspectTurn:run('inspectTurn'),runWhenFree:run('runWhenFree'),resumeOwn:run('resumeOwn'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
  }
  // Select private storage before fetching any originals. Only the disposable
  // probe carries a test attribute. Never write identity attributes here.

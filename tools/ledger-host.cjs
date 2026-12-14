@@ -5,12 +5,18 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms
  // Only the host can install evidence. Never take it from a binding, a
  // request, an envelope, a previous invocation or a workspace match.
  const source=origin===undefined?undefined:JSON.parse(JSON.stringify(origin));
- const transition=source?.succession!==undefined;
+ const transition=source?.succession!==undefined,acting=source?.acting===true;
  const checkSource=({who,url,ownerId,pending,confirmedUrl},action,allowTransition=false)=>{
   const stop=()=>{throw Error('発言元と担当の照合が必要')};
+  if(acting){
+   // This is a request to check a previously installed office, never a grant.
+   if(transition||source.kind!=='manual'||!who||who!==source.designatedOwner||!ownerId||
+      !source.conversationUrl||!url||source.conversationUrl===url||pending!==true||confirmedUrl!==undefined||
+      !['record','send','receive','receiveMany','sequence','inspectTurn'].includes(action))stop();
+   return;
+  }
   if(transition){
-   // Only three explicitly marked call sites revalidate both URLs on pinned
-   // originals. In particular dispatch, recovery, raw plans and jobs cannot opt in.
+   // A verified transition may install the office, or deliver the exact notice.
    if(!allowTransition||source.kind!=='manual'||!who||who!==source.designatedOwner||
       !url||url!==source.succession?.from||!ownerId||ownerId!==source.succession.ownerId||
       !source.conversationUrl||source.conversationUrl===url||pending!==true||confirmedUrl!==undefined)stop();
@@ -226,7 +232,7 @@ finally:
   const {base,tree,request}=s,{ids,numberId,id,names}=route;
   const rows=prepared??await many(numberId?[...ids,numberId]:ids);
   const counter=numberId?rows.pop():undefined;
-  const getPlan=(step,r,expected)=>timed(stats,'verify',()=>lane('build',{...s,rows,counter:r,step,expected}));
+  const getPlan=(step,r,expected)=>timed(stats,'verify',()=>lane('build',{...s,rows,counter:r,step,expected,source}));
   const build=await getPlan('start',counter,expected);
   if(build.status==='pending')return {status:'reconcile',operation:build.operation,key:build.key,owner:build.owner};
   const result=delivery=>({status:'verified',operation:id,attempt:expected?2:1,done:base,
@@ -245,7 +251,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const guards=[base,tree];
   try{
    if(numberId){
-    const lock=build.claim?await replaceLane(build.claim,counter,guards,id,stats):counter;
+    const lock=build.claim?await replaceLane(build.claim,counter,[...guards,rows[0]],id,stats):counter;
     guards.push(lock);
    }
    if(build.plans[0])rows[0]=await replaceLane(build.plans[0],rows[0],guards,id,stats);
@@ -277,6 +283,35 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
    return {status:'reconcile',operation:id,retry:false};
   }
  }
+ // Installing the successor changes just the owning ledger, once. A lost
+ // acknowledgement is resolved from the same sealed row, never by replay.
+ save.takeOffice=async input=>{
+  if(!transition||acting)throw Error('verified succession required');
+  checkSource(input,'takeOffice',true);
+  const {who,url,ownerId,pins,pending,stamp}=JSON.parse(JSON.stringify(input));
+  await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
+  const [base,tree,ledger]=await group([pins.idx,pins.org,ownerId]);
+  const s={who,url,ownerId,pins,pending,stamp,source,base,tree,ledger};
+  const start=await lane('takeOffice',s);
+  if(start.status==='active'){await current([base,tree,ledger]);return start}
+  if(start.status!=='inspect')throw Error('unexpected succession check');
+  const counters=await many(start.reviewer?[...start.ids,start.reviewer]:start.ids);
+  const paired=start.reviewer?counters.pop():undefined;
+  const plan=await lane('takeOffice',{...s,counters,paired});
+  if(plan.status!=='prepared')throw Error('office not prepared');
+  const {operation,notice}=plan;
+  const guards=[base,tree,...counters,...(paired?[paired]:[])];
+  await log({phase:'lane',action:'takeOffice',status:'staged',operation});
+  try{
+   const saved=await replaceLane(plan.plan,ledger,guards,operation);
+   const checked=await lane('takeOffice',{...s,ledger:saved});
+   if(checked.status!=='active'||checked.operation!==operation)throw Error('check active office');
+   return {status:'verified',operation,version:saved.version,notice};
+  }catch(e){
+   await log({status:'reconcile',operation,phase:'lane',action:'takeOffice',unconfirmed:!!e.unconfirmed});
+   return {status:'reconcile',operation,retry:false};
+  }
+ };
  // Normal lane sends combine sequence lookup and preflight. Nothing from
  // an envelope can substitute a file, a reservation or a recovery ticket.
  save.dispatch=async input=>{
@@ -342,6 +377,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const [base,tree]=await group([pins.idx,pins.org]);
   const s={base,tree,pins,who,url,ownerId,caseId};
   if(transition)await lane('succession',{...s,pending:true,source});
+  if(acting)await lane('verifyOffice',{...s,pending:true,ledger:await read(ownerId),source});
   const v=await lane('sequence',s);
   return v.id?lane('sequence',{...s,counter:await read(v.id)}):v;
  };
@@ -376,6 +412,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   if(!['check','next','overview','resume','board'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
   const cfg={who,url,ownerId,pins,purpose,cursor,privateDir,policy:input.policy,inline:input.inline===true,local:input.local};
+  if(!transition){cfg.source=source;cfg.pending=input.pending;cfg.confirmedUrl=input.confirmedUrl}
   if(input.link!==undefined){
    if(purpose!=='resume'||input.message!==undefined||cursor)throw Error('separate resume inspection required');
    cfg.link=input.link;
@@ -394,7 +431,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   };
   const ids=[pins.idx,pins.org,ownerId],prior=route?route.prior:await invoke('cache',cfg);
   let cached=[];
-  if(!transition&&prior&&!['overview','board'].includes(cfg.purpose)&&tools.mcp__codex_apps__library_search){
+  if(!acting&&!transition&&prior&&!['overview','board'].includes(cfg.purpose)&&tools.mcp__codex_apps__library_search){
    try{
     const names=prior.map(r=>r.path.split('/').pop());
     const res=await tools.mcp__codex_apps__library_search({search_query:names.map(n=>({q:'"'+n+'"',search_title_only:true})),result_format:'metadata_only',top_k:20});
@@ -416,6 +453,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const render=async([base,tree,ledger])=>{
    const s={...cfg,base,tree,ledger,local:cfg.local?{...cfg.local,reuse:undefined}:undefined};
    if(transition)await lane('succession',{who,url,ownerId,pins,base,tree,source,pending:true,link:cfg.link});
+   if(acting&&cfg.purpose!=='next')await lane('verifyOffice',{who,url,ownerId,pins,base,tree,ledger,source,pending:true});
    const res=await invoke('view',s);
    if(typeof res==='string'||res?.inline)return res;
    if(res.lanes){
@@ -469,12 +507,13 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
    const base=await read(pins.idx);
    // While another writer holds the index, acquire only that index. Once it is
    // free the normal full directory, ownership and CAS gates still apply.
-   if(tools.compactTurn){
+   if(acting||tools.compactTurn){
     const queue=JSON.parse(await shell(node+quote(codeDir+'/save-check.mjs')+" --queue <<'Q'\n"+JSON.stringify({who,url,ownerId,pins,base})+"\nQ"));
     if(queue.status==='lanes'){
      const tree=await read(pins.org),s={who,url,ownerId,pins,base,tree,request,pending,confirmedUrl};
      return runLanes(s,await lane('routes',s));
     }
+    if(acting)throw Error('office requires lanes');
     if(queue.status==='busy'){busy=base;await log({status:'busy',attempt});continue}
     if(queue.status==='reconcile')return {status:'reconcile',attempt};
    }
@@ -525,6 +564,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const s={who,url,ownerId,pins,expected,request,base,tree,auditPath};
   const split=await check({...s,request:{action:'record',data:{}},detectLanes:true});
   if(split.status==='lanes')return runLanes({...s,pending:input.pending,confirmedUrl:input.confirmedUrl},await lane('routes',s),expected);
+  if(acting)throw Error('office requires lanes');
   const inspect=()=>shell(node+quote(codeDir+'/save-check.mjs')+" --recover <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
   const {required}=await inspect();
   s.proofs=await group([ownerId,...required]);

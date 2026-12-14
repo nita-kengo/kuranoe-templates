@@ -7,11 +7,12 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,existsSync} from 'node:fs';
 import {join,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {hash,bind,filename} from './work-ledger.mjs';
+import {hash,bind,filename,handoverRequest} from './work-ledger.mjs';
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {verifyRoster} from './ledger-overview.mjs';
 import {verifySuccession} from './handover-link.mjs';
+import policy from './project-policy.cjs';
 
 const json=JSON.stringify,parse=p=>JSON.parse(readFileSync(p,'utf8'));
 const name='Kuranoe-Work-Index.json',org='Kuranoe-Organization-Tree.md';
@@ -124,6 +125,10 @@ export function migrate(s){
   const joined=collect(s);
   assert(!joined.pending.length,'delivery incomplete');
   const flat=parse(joined.path);
+  if(mode==='rollback')for(const [i,d] of ix.departments.entries()){
+   const active=office(rows[i]);
+   assert(!active||active.to===d.url,'unpublished office');
+  }
   for(const r of rows)copy(r,dir);
   for(const d of flat.departments)delete d.anchor;
   delete flat.lanes;
@@ -207,6 +212,93 @@ export function collect(s){
   else {memo={path:join(dir,'verified-rows.json'),digest};put(memo.path,raw)}
  }
  return {path,pending,memo,reused};
+}
+// A department has a single office. Its verified switch lives inside the
+// owner's sealed SQLite file, not the directory, a title, or a user's message.
+// Copying the database on delivery preserves this fence for incoming mail.
+function office(r){
+ return readDb(r.path,db=>{
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='lane_office'").get())return null;
+  const rows=db.prepare('SELECT body FROM lane_office WHERE id=1').all();
+  assert(rows.length===1,'missing office');
+  const v=JSON.parse(rows[0].body);
+  assert(v.ownerId===r.id&&pos(v.version)&&v.version<=r.version&&v.from!==v.to&&
+   [v.from,v.to].every(x=>/^https:\/\/chatgpt\.com\/c\/[a-f0-9-]{36}$/.test(x))&&hex(v.operation),'invalid office');
+  return v;
+ });
+}
+export function checkOffice(s,r){
+ const a=office(r),o=s.source;
+ if(!a){assert(!o?.acting,'unconfirmed office');return}
+ assert(a.who===s.who&&a.ownerId===s.ownerId,'different office');
+ if(a.to===s.url){
+  // Directory caught up. Require actual current origin, never an anonymous
+  // invocation of a retired binding. Allow the next verified handover.
+  assert(!o?.acting&&(o?.succession||o?.conversationUrl===a.to||
+    o?.kind==='scheduled'&&o.run?.conversationUrl===a.to),'current origin required');
+  return;
+ }
+ assert(a.from===s.url&&o?.kind==='manual'&&o.designatedOwner===a.who&&
+  o.conversationUrl===a.to&&s.pending===true&&!s.confirmedUrl,'retired or unconfirmed conversation');
+ if(o.succession){
+  const h=o.succession;
+  assert(h.previous===a.previous&&h.successor===a.successor&&h.project===a.project,'different handover');
+ }else assert(o.acting===true,'active successor required');
+ rejectConflict(readFileSync(s.tree.path,'utf8'),{who:s.who,url:a.to});
+}
+// Never let an ordinary draft install a new holder. Names, user match and
+// both project URLs are checked independently of any prior declaration.
+export function takeOffice(s){
+ const ix=registry(s),{who,url,ownerId,source,ledger:r}=s,d=find(ix,who);
+ assert(ix.lanes&&s.pending===true&&!d.handoverPending&&!s.confirmedUrl,'verified lanes required');
+ assert(s.stamp===policy.current().stamp,'stale policy');
+ const link=verifySuccession(ix,readFileSync(s.tree.path,'utf8'),{who,url,ownerId,source});
+ const {project,previous,successor}=source.succession;
+ const expected={who,ownerId,project,previous,successor,from:url,to:link.url};
+ const {pairs}=hydrate(ix,d,r),prior=office(r);
+ if(prior&&prior.to!==url){
+  for(const k of Object.keys(expected))assert.equal(prior[k],expected[k],'competing successor');
+  return {status:'active',operation:prior.operation,version:r.version};
+ }
+ const reviewer=who==='取締役会'?'開発統括':'取締役会';
+ const sent=readDb(r.path,db=>db.prepare("SELECT key,seq,original FROM sent WHERE sender=? AND job='DEV-033' AND subject LIKE '件名　通常交代届　%' AND (instr(original,?)>0 OR subject=?)")
+  .all(who,'登録済み旧URL　'+url+'\n','件名　通常交代届　'+successor));
+ assert(sent.length<=1,'ambiguous handover');
+ if(!s.counters)return {status:'inspect',ids:ix.lanes.counters.map(v=>v.id),reviewer:sent.length?find(ix,reviewer).library_file_id:null};
+ assert.equal(s.counters.length,ix.lanes.counters.length);
+ const counters=s.counters.map((v,i)=>counter(ix,i,v));
+ assert(!counters.some(c=>Object.values(c.pending).some(lock=>lock.who===who)),'resolve pending send first');
+ let notice=null;
+ if(sent.length){
+  const {seq,original,key}=sent[0];
+  const {data}=handoverRequest({owner:who,from:url,number:seq,previous,successor,link});
+  assert.equal(original,['案件 DEV-033 ／ 便 '+String(seq).padStart(2,'0')+' ／ 未処理','送信元　'+who,
+   '宛先　'+reviewer,'件名　'+data.subject,data.body].join('\n'),'different handover notice');
+  assert(key==='DEV-033/'+seq&&counters[slot(ix.lanes,'DEV-033')].next['DEV-033']>seq,'incomplete notice');
+  hydrate(ix,find(ix,reviewer),s.paired);
+  assert(proof(r,who,who,key,original,[reviewer])&&proof(s.paired,reviewer,who,key,original,[reviewer]),'unpaired handover');
+  notice=key;
+ }
+ const operation=hash(json(['takeOffice',ix.lanes.epoch,r.sha256,expected,notice]));
+ const path=copy(r,work(r.path)),version=r.version+1;
+ const db=new DatabaseSync(path);
+ try{
+  db.exec('PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS lane_office (id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL)');
+  db.prepare('INSERT OR REPLACE INTO lane_office VALUES (1,?)').run(json({...expected,operation,version,notice}));
+  db.exec('COMMIT');
+ }finally{db.close()}
+ seal(path,{epoch:ix.lanes.epoch,owner:who,id:ownerId,version,previous:r.sha256,operation,pairs});
+ const candidate={id:ownerId,path,sha256:sha(path),version};
+ hydrate(ix,d,candidate);
+ assert.equal(office(candidate).operation,operation);
+ return {status:'prepared',operation,notice,plan:proposal(r,path,'takeOffice')};
+}
+export function verifyOffice(s){
+ const ix=registry(s);
+ assert(ix.lanes&&s.source?.acting===true);
+ hydrate(ix,find(ix,s.who),s.ledger);
+ checkOffice(s,s.ledger);
+ return {status:'active'};
 }
 // Use the same live, pinned registry for the origin check and the send plan.
 export function succession(s){
@@ -313,7 +405,12 @@ export function build(s){
   Object.assign(d,local.row);pairs.push(local.pairs);sources.push(copy(r,dir));
  }
  copy(s.tree,dir);
+ // Validate the actual hydrated owner version on every path, including
+ // recovery and the final counter advance. A read or a preview grants nothing.
+ checkOffice(s,rows[0]);
  const send=action==='send',plans=names.map(()=>null);
+ if(s.source?.acting&&send&&data.caseId==='DEV-033')
+  assert(!/^(通常交代届|後継URL補足)/u.test(data.subject),'use verified handover');
  assert(send||step==='start');
  // Unknown owner-only outcomes can be confirmed from the exact saved revision.
  // Do not execute the original request again under a recovery ticket.
@@ -397,7 +494,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const ix=registry(s);assert(s.who==='開発統括');
   return {ids:ix.departments.map(d=>d.library_file_id),counters:ix.lanes?.counters.map(r=>r.id)??[]};
  };
- const s=parse(0),fn={routes,targets,assign,collect,build,migrate,validate,inventory,sequence,succession}[process.argv[2]];
+ const s=parse(0),fn={routes,targets,assign,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice}[process.argv[2]];
  const result=fn(s);
  const body=json(result);
  if(body.length<2800)console.log(body);
