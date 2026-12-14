@@ -545,7 +545,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
  // A directory reservation never participates in a mail or DB write.
  // All steps are re-derived from the observed state, including after a crash.
  save.syncDirectory=async input=>{
-  const {who,url,ownerId,pins,publish=false,handover}=JSON.parse(JSON.stringify(input));
+  const {who,url,ownerId,pins,publish=false,handover,directoryId}=JSON.parse(JSON.stringify(input));
   const assess=s=>shell(node+quote(codeDir+'/save-check.mjs')+" --directory <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
   tools.trace?.next('runtime','runtime_error');
   await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
@@ -560,7 +560,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
    let [base,tree]=await group([pins.idx,pins.org]),operation;
    const evidence=new Map();
    for(let step=0;step<3;step++){
-    const s={who,url,ownerId,pins,publish,handover,base,tree};
+    const s={who,url,ownerId,pins,publish,handover,directoryId,base,tree};
     let result=await assess(s);
     if(result.status==='busy'){busy=base;await log({status:'busy',attempt});break}
     if(result.status!=='evidence')return {...result,attempt};

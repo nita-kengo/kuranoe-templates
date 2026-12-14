@@ -694,3 +694,13 @@ const result = await turn.previewHandover({mode:'start', confirmedTitle, project
 - 移行時は name を hint に替え、末尾に取得原本パスを渡す。本人指定の後継名が最優先、次いで検証済み hint の previous と successor、該当なしなら titleHint。R17 で設定確認済みの名前が hint の successor と一致すれば、hint を confirm に替えて原本パスの後にその正式名を渡す。role-only の owner を担当に引き継ぐ。本人が別の名前を指定した場合は古い候補を使わず、直接指定と現行登録を照合する。titleHint を使う場合も owner と successor を一組で扱う。名前だけをコピーする表示は維持し、担当名の入力を求めない。旧名の差異は設定確認後の既存一覧で検出する。previous-title-changed または ambiguous-previous では発便せず、表示名を本人に確認。訂正があれば previous と提案名を更新し、変更後の提案名は再提示・再確認する。表示名からの自動改名は禁止。旧行が見えない場合は追加巡回せず照合できなかった旨を示す。
 
 新規会話には PROJECT-RULES.md R01 を最初に適用。担当なしの相談では担当照合・復元・台帳処理を起動しない。新設時は指定名を使用。既存担当の探索は本人が後継と明示した場合のみ。同じ会話で着任済みの復元と区別する。
+
+## DEV-033便52　署名付き交代の隔離実装
+
+本番では無効。対象部署・責任範囲を限定する事前承認、取得担当の鍵管理と失効手順、取締役会管理の専用実行権限と起動経路は未設定。これらの決定までは従来の事前通知と照合を使う。予約、定期点検、正式受領、完了処理には変更なし。
+
+- 配信後の入口は turn.cjs の open にホストが渡す onHandoverDelivery。通常送信、番号指定、復旧後の確定配信を対象とし、引数は便キーだけ。送り状や binding に設定は置けない。発便が確定していれば通知に失敗しても再送しない。
+- handover-auto.mjs の acquisitionSink を信頼済みの取得環境で構成する。source(key) はその環境で記録した index、tree、observed、delivery を返す。observed は prepareLink の照合資料に本人の正式名 confirmedTitle、同一責任の審査結果 sameResponsibility、観測時刻 at（ミリ秒）を加えたもの。部署から任意の観測入力や鍵を受け取らない。issuer は固定の who、ownerId、project、scope、Ed25519秘密鍵。署名は観測後5分以内の試験値。putOnce で非公開の追記専用領域に一度だけ保存・再読し、一致後に専用処理へ便キーだけを通知する。
+- 取締役会の専用処理は boardWorker に binding、project、非公開の永続SQLite接続 db、失効を反映する grantFor、証跡の packetFor、固定IDから版・ハッシュと実体を検証する read、取締役会の turn を渡す。grantFor は承認済み部署ごとに enabled、ownerId、scope、from、previous、publicKey を返す。起動入口は signal(key) のみ。取締役会自身は独立確認、URLなしは通常探索、権限変更・失効・証跡不足・競合は個別照合に戻す。review は未確定であり再送禁止。発行元と実行側で鍵や書込み権限を共有しない。
+- moves に記録された処理の復旧は取締役会が同じキーの resume(key) を使用。通知済みなら両原文を照合し、照合した予約IDだけを継続する。再計算が必要な競合、未配信の通知、担当範囲や権限の変更は通常審査へ戻す。過去版を上書きしない。署名済み証跡や再利用防止記録を失った場合は起動を停止し12時間点検で漏れを確認する。
+- 隔離試験は node --experimental-sqlite --test --test-name-pattern=DEV-033 tools/ledger-lanes.test.mjs 。試験用鍵と使い捨て台帳だけを使う。

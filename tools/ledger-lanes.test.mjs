@@ -504,3 +504,122 @@ test('便49 一覧の再表示だけを省略し、時刻や件数の変化・�
  const last=await k.end();assert.equal(last.pending,1);assert(!last.sameOverview);
  assert.match(last.overview,/追加/);assert.equal(x.writes.length,4);
 });
+
+import {generateKeyPairSync} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {handoverRequest} from './work-ledger.mjs';
+import {acquisitionSink,attest,boardWorker} from './handover-auto.mjs';
+
+async function automatic(t){
+ const x=await setup(t),{host,user,map,dir}=x;
+ const keys=generateKeyPairSync('ed25519'),project='g-p-'+'a'.repeat(32),at=Date.now();
+ const db=new DatabaseSync(join(dir,'board.sqlite'));t.after(()=>db.close());
+ const packets=new Map(),binding=user(board),box=turn.outbox(host,binding);
+ const grant={enabled:true,publicKey:keys.publicKey,scope:'app-v1',ownerId:app,from:user(app).url,previous:'ナビ1'};
+ const issuer={privateKey:keys.privateKey,who:app,scope:grant.scope,ownerId:app,project};
+ const target=i=>'https://chatgpt.com/c/00000000-0000-0000-0000-'+String(100+i).padStart(12,'0');
+ const config={db,project,binding,grantFor:n=>n===app?grant:null,now:()=>at,read:async id=>map.get(id),
+  packetFor:k=>packets.get(k),turn:{send:box.send,syncDirectory:plan=>host.syncDirectory({...binding,...plan})}};
+ const start=()=>boardWorker(config);
+ async function send(i,{pending=false,parent}={}){
+  const previous='ナビ'+i,successor='ナビ'+(i+1),from=grant.from,url=target(i);
+  const link=pending?{status:'pending',url:null}:{status:'matched',url};
+  const index=read(map.get('idx').path),tree=readFileSync(map.get('org').path,'utf8');
+  const number=(await host.sequence({...user(app),caseId:'DEV-033'})).number;
+  const data=handoverRequest({owner:app,number,previous,successor,from,link,parent:parent?.key}).data;
+  const receipt=await x.apply(app,{action:'send',data});
+  assert.equal(receipt.status,'verified');
+  const d=receipt.delivery;
+  if(pending)return {...d,sender:app,recipient:board,paired:d.original};
+  const observation={project,prior:[],complete:true,
+   rows:[{name:successor,href:url.replace('/c/','/g/'+project+'/c/')}],
+   opened:{name:successor,userMatched:true,href:url}};
+  const observed={at,previous,successor,from,observation,declaration:parent,confirmedTitle:successor,sameResponsibility:true};
+  const proof=attest(issuer,index,tree,observed,d,at);
+  packets.set(d.key,proof);
+  return {d,proof,observed,index,tree};
+ }
+ return {...x,config,issuer,grant,at,send,start,target};
+}
+test('DEV-033 配信確定でのみ起動。署名、期限、権限、重複、正式受領との分離',async t=>{
+ const x=await automatic(t),{d,proof,observed,index,tree}=await x.send(1);
+ const origin=x.writes.length,k=d.key,win=x.start();
+ assert.throws(()=>attest(x.issuer,index,tree,{...observed,sameResponsibility:false},d,x.at));
+ const ok=proof.signature;
+ proof.signature='0'.repeat(128);
+ assert.equal((await win.signal(k)).status,'review');
+ proof.signature=ok;x.grant.enabled=false;
+ assert.equal((await win.signal(k)).status,'review');
+ x.grant.enabled=true;
+ assert.equal((await boardWorker({...x.config,now:()=>x.at+300001}).signal(k)).status,'review');
+ let result;
+ const sink=acquisitionSink({issuer:x.issuer,source:async()=>({index,tree,observed,delivery:d}),now:()=>x.at,
+  putOnce:async(key,packet)=>{x.config.packetFor=async()=>packet;return packet},
+  signal:async key=>{result=await x.start().signal(key)}});
+ const signal=r=>turn.signal(sink,app,r);
+ await signal({...d,rechecked:false});await signal({...d,state:'pending'});
+ await turn.signal(assert.fail,board,d);
+ assert.equal(x.writes.length,origin);assert.equal(result,undefined);
+ await signal(d);
+ assert.equal(result?.status,'published');
+ assert.equal((await x.start().signal(k)).status,'duplicate');
+ assert.equal(read(x.map.get('idx').path).departments.find(d=>d.name===app).url,x.target(1));
+ assert.equal(hydrate(read(x.map.get('idx').path),read(x.map.get('idx').path).departments.find(d=>d.name===board),x.map.get(board)).row.pendingKeys.includes(k),true);
+});
+test('DEV-033 URL補足の元便と両原文、通知後の応答喪失を再照合',async t=>{
+ const x=await automatic(t),parent=await x.send(1,{pending:true});
+ await turn.signal(assert.fail,app,parent);
+ const {d}=await x.send(1,{parent});
+ const real=x.config.turn.send;
+ let sends=0;
+ x.config.turn.send=async(...args)=>{sends++;await real(...args);throw Error('lost')};
+ assert.equal((await x.start().signal(d.key)).status,'review');
+ assert.equal((await x.start().resume(d.key)).status,'published');
+ assert.equal(sends,1);
+});
+test('DEV-033 連続交代をまとめ、遅着した旧届を拒否。並行通知でも一回だけ発便',async t=>{
+ const x=await automatic(t),a=await x.send(1),b=await x.send(2);
+ const w=x.start(),k=b.d.key;
+ assert.equal((await w.signal(a.d.key)).status,'review');
+ const results=await Promise.all([w.signal(k),x.start().signal(k)]);
+ assert.deepEqual(results.map(r=>r.status).sort(),['duplicate','published']);
+ assert.equal(read(x.map.get('idx').path).departments.find(d=>d.name===app).url,x.target(2));
+ assert.equal(x.map.get('org').version,2);
+});
+test('DEV-033 署名発行元・照合先・競合を検査し、別の予約や承認に流用しない',async t=>{
+ const x=await automatic(t),{d,proof}=await x.send(1);
+ for(const patch of [{scope:'other'},{ownerId:lead},{previous:'旧'},{from:'wrong'},
+   {publicKey:generateKeyPairSync('ed25519').publicKey}]){
+  const worker=boardWorker({...x.config,grantFor:()=>({...x.grant,...patch})});
+  assert.equal((await worker.signal(d.key)).status,'review');
+ }
+ const n=x.writes.length;
+ const wrong={...proof,claim:{...proof.claim,who:board}};
+ assert.equal((await boardWorker({...x.config,packetFor:()=>wrong}).signal(d.key)).status,'review');
+ assert.equal(x.writes.length,n);
+ const sync=x.config.turn.syncDirectory;
+ x.config.turn.syncDirectory=async opts=>sync({...opts,directoryId:'0'.repeat(64)});
+ assert.equal((await x.start().signal(d.key)).status,'review');
+ assert.equal(x.map.get('org').version,1);
+ assert(!read(x.map.get('idx').path).operation);
+ x.config.turn.syncDirectory=sync;
+ x.map.get('idx').version++; // different CAS baseline, even with identical content
+ assert.equal((await x.start().resume(d.key)).status,'review');
+ assert.equal(x.map.get('org').version,1);
+});
+for(const stop of [1,2,3])test('DEV-033 予約・公開・索引確定の応答喪失から復旧 '+stop,async t=>{
+ const x=await automatic(t),{d}=await x.send(1);
+ const sync=x.config.turn.syncDirectory;
+ x.config.turn.syncDirectory=async plan=>{
+  x.service.loseAt=x.writes.length+stop;
+  return sync(plan);
+ };
+ assert.equal((await x.start().signal(d.key)).status,'review');
+ x.config.turn.syncDirectory=sync;
+ x.service.loseAt=undefined;
+ assert.equal((await x.start().resume(d.key)).status,'published');
+ assert.equal(x.map.get('org').version,2);
+ assert.equal(x.writes.filter(n=>n==='org').length,1);
+ assert.equal(x.writes.filter(n=>n==='idx').length,2);
+ assert.equal((await x.start().resume(d.key)).status,'duplicate');
+});

@@ -317,5 +317,11 @@
     "title": "交代後の現行リンクを部署共通で照合",
     "details": "一覧・担当照合・通常更新で現行欄を優先し、旧リンクと確認中を保護。交代ごとに現行IDと一覧を自動照合。handover.test.mjs で連続・一括・再交代と欠落を確認。組織図点検は各12時間。アプリの変更なし。",
     "repositories": ["kuranoe-templates"]
+  },
+  {
+    "id": "dev033-signed-handover-20261214",
+    "title": "URL付き交代届の条件付き同期を隔離実装",
+    "details": "配信確定後の任意の通知、署名検証、取締役会側の事前通知と予約ID固定、復旧を隔離試験。本番の自動起動と権限は無効のまま。アプリの変更なし。",
+    "repositories": ["kuranoe-templates"]
   }
 ]

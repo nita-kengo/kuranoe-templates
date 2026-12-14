@@ -1,6 +1,6 @@
 // Code-mode entry. The checkout and the exact main commit are supplied by
 // the host. Never use a checkout, identity or cursor from an envelope.
-module.exports=async function open({tools,repo,revision,privateDir,binding,transferHelper}){
+module.exports=async function open({tools,repo,revision,privateDir,binding,transferHelper,onHandoverDelivery}){
  const quote=s=>{
   if(typeof s!=='string'||!s||/[\x00-\x1f]/.test(s))throw Error('invalid host argument');
   return "'"+s.replace(/'/g,"'\\''")+"'";
@@ -79,6 +79,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
        delivery.original.split('\n').slice(4).join('\n')!==request.data.body)throw Error('delivery changed');
    }catch{return {status:'reconcile',operation:r.operation,committed:true,retry:false}}
   }
+  if(delivery)await module.exports.signal(onHandoverDelivery,input.who,delivery);
   return {status:r.status,attempt:r.attempt,...(delivery?{delivery}:{}),operation:r.operation,indexVersion:r.done.version,
    ownerVersion:r.versions[input.who].version};
  }
@@ -169,7 +170,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
   return module.exports.session({first,started,next,plan,review});
  }
  return {revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
-  ...module.exports.outbox(host,input),
+  ...module.exports.outbox(host,input,onHandoverDelivery),
   async resumeOwn(expected,request){
    if(typeof expected!=='string'||!/^[a-f0-9]{64}$/.test(expected)||!request?.action)throw Error('original operation required');
    return execute(request,expected);
@@ -191,9 +192,9 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
   },
   snapshot:()=>host.laneSnapshot(input),
   sequence:caseId=>host.sequence({...input,caseId}),
-  async syncDirectory({publish=false,handover}={}){
+  async syncDirectory({publish=false,handover,directoryId}={}){
    if(typeof publish!=='boolean'||Array.isArray(handover)||handover&&!publish)throw Error('verified handover object required');
-   const r=await host.syncDirectory({...input,publish,handover});
+   const r=await host.syncDirectory({...input,publish,handover,directoryId});
    return {status:r.status,attempt:r.attempt,version:r.tree?.version??r.version,operation:r.operation};
   },
   finish:(cursor,previous)=>inspect('check',cursor,previous)};
@@ -201,7 +202,17 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,trans
 
 // Keep the entire verified receipt for private follow-up, and emit just
 // the key on the normal path. Explicit recipients are always required.
-module.exports.outbox=function outbox(host,input){
+// The host may supply a private event sink. No mail field can install it.
+// A missing signal leaves manual review intact. Never retry the delivery.
+module.exports.signal=async function signal(notify,owner,d){
+ if(typeof notify!=='function'||owner==='取締役会'||d?.state!=='delivered'||!d.rechecked||
+    !/^DEV-033\/[1-9]\d*$/.test(d.key)||d.stamps?.length!==2)return;
+ const lines=d.original.split('\n');
+ if(lines[1]!=='送信元　'+owner||lines[2]!=='宛先　取締役会'||
+    !/^件名　(通常交代届|後継URL補足)　/.test(lines[3])||!lines.at(-1).startsWith('後継直通URL　'))return;
+ try{await notify(d.key)}catch{/* Board reconciliation handles missed events. */}
+};
+module.exports.outbox=function outbox(host,input,notify){
  const receipts=new Map();
  async function send(ref,to,subject,body){
   if(typeof ref!=='string'||!/^([A-Z][A-Z0-9-]*-\d+)(?:\/[1-9]\d*)?$/.test(ref)||
@@ -217,6 +228,7 @@ module.exports.outbox=function outbox(host,input){
      d.stamps.length!==draft.to.length+1)
    return {status:'reconcile',operation:r.operation,retry:false};
   receipts.set(d.key,{...d,operation:r.operation,stats:r.stats});
+  await module.exports.signal(notify,input.who,d);
   return {status:r.status,key:d.key};
  }
  return {send,sent:key=>receipts.get(key)};

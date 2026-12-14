@@ -290,6 +290,8 @@ export function directoryStep(s,write=false){
  }
  need(before?target===v+1:tree.version===target&&text===next,'unrecognized directory change');
  const reservation=directoryReservation(ix,pins,op?base.version-1:base.version,op?.owner??who,old,target,next,h);
+ // An automated worker can only continue the precise plan it verified.
+ if(s.directoryId!==undefined)need(h&&publish&&reservation.id===s.directoryId,'unexpected directory reservation');
  if(op)assert.deepEqual(op,reservation,'foreign or modified reservation');
  if(op&&before&&who!==board)return {status:'awaiting-board'};
  const offices=h?.kind==='batch'?proposal.groups.map(g=>g.name):[h?.change.name];
