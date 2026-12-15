@@ -93,3 +93,15 @@ test('一操作の上限を越える待機を分割し、解除時の一回だ�
   assert.equal(x.calls,mode==='free'?1:0);assert.equal(x.draft,'');
  }
 });
+test('交代の一行は配達済みの提案と別途確認した宛先・許可・原文がそろうときだけ一度送る',async()=>{
+ const x=fixture(),key='DEV-033/12',post={...permit,key:key+':handover-to-board'};
+ delete post.authorized;delete post.title;
+ const r={status:'delivered',key,post};
+ for(const bad of [{authorized:false},{url:path(3)},{source:path(3)},{body:'別の文'}])
+  assert.throws(()=>x.submit.handover(r,{...permit,...bad}));
+ for(const bad of [{status:'existing'},{post:null},{key:'DEV-033/2'}])
+  assert.throws(()=>x.submit.handover({...r,...bad},permit));
+ assert.equal(x.opens,0);
+ const first=x.submit.handover(r,permit);
+ assert.equal(await first.done,'posted');assert.equal(x.submit.handover(r,permit),first);assert.equal(x.calls,1);
+});

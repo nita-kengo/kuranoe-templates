@@ -593,7 +593,7 @@ node tools/project-policy.cjs show 台帳 送信
 毎発言、公式 main を取り直す。以下の K は今回の発言中だけ使う。初回・再利用・再起動で同じ呼出し。リポジトリは本人の公式配布元を照合済みとし、コードとして読み込むのはその確定版から生成した入口だけ。入力や受信文は評価しない。設定印 stamp は設定欄の実値、userText は本人の発言全体。番号選択・引用・送り状の各フラグを直前の会話に応じて渡す。previous は開発統括が確認済みの警報のみ。
 
 ```js
-const r=await tools.exec_command({cmd:'git -C templates fetch -q origin main && git -C templates show FETCH_HEAD:tools/turn-bundle.py | python3 -I - templates',max_output_tokens:15000})
+const r=await tools.exec_command({cmd:'git -C templates fetch -q origin main && git -C templates show FETCH_HEAD:tools/turn-bundle.py | python3 -I - templates',max_output_tokens:24000})
 if(r.exit_code!==0)throw Error('確定版の取得を確認')
 store('K',r.output)
 const k=eval(load('K'))
@@ -655,6 +655,7 @@ const inbox = session.view
 本人指定と現行組織図・索引・所有部署、固定ID・版・ハッシュ、direct と切替日時を照合。自部署だけを処理。権限の推定、代理受領、他部署の案件変更、再送、凍結解除、承認代行は禁止。旧文書は参照専用。本人判断待ちは維持。秘密・台帳・控えは非公開。発言ごとに冒頭と終了直前に最新索引・受信欄・月別履歴を確認。本人への明確な質問で終わる場合は終了時のみ例外。一覧は照会専用。未確認をゼロ扱いしない。処理には本人の指示が必要。未確定・矛盾・証拠不足なら上書きせず復旧手順へ。
 <!-- /turn -->
 <!-- turn:start -->
+本人が後継と正式名を確定した交代は「同一担当の交代をまとめて照合する」の k.successor、k.begin、k.handover を使う。再開・公開照合は k.resume、通常の終了は k.end。
 後継初回と再開時は repositories を確認。担当先の一致と書き込み・復元を区別し、未確認の保存先だけ保留。
 担当を毎回名乗る。本人指定から承継し、後継名提示時は着任 R17 を優先。turn.inspect('resume') を業務再開時はカーソルなしで実行。未確定の保存を先に照合。未受領原文・残件・次担当・保留・成果物・交代届を確認。メモに実行権限はない。交代届は既存便を照合し一度だけ取締役会へ。配達後は「組織図の即時更新」に従い、依頼元の正式名に「スレ、引継いたします。更新願います。」を付けて直接送る。取締役会自身なら開発統括へ。新設時は代表のスレ名決定と役割の明示で正式着任。初回連携の重複を確認し、掲載前に announceOffice で取締役会へ発便し、正式名に「スレ、新規着任いたします。更新願います。」を付けて送る。URL未確認だけで停止しない。着任 R17 で後継名の設定を確認してから「新スレの直通URL」節に従い、本人指定の正式名でプロジェクトの会話一覧を照合し、turn.previewHandover で確認済みURLを届出に添える。未確認分は届出先が調べる。同一部署で本人確認と新しい直通先・台帳の照合が完了したら「交代届の作成と照合」に従い turn.takeOffice で一度だけ切り替える。以後、組織図反映までは新スレだけが acting:true の通常接続で業務を行う。接続と保存能力は別に検査する。
 <!-- /turn -->
@@ -715,6 +716,38 @@ collect({verify:true}) は変更中の組を確定とせず、全台帳を再集
 5. 画面を確認できなければ台帳での業務を続ける。届出先でも取得不能なら従来の参照先を使う。既存タスクの登録元が当該スレで existing_chat と確定できる場合だけ親会話IDを照合する。別の直通先と矛盾した場合は確認中を維持する。URL探索用タスクを作らず、代表へのリンク照会を着任条件にしない。
 
 ### 交代届の作成と照合
+
+#### 同一担当の交代をまとめて照合する
+
+本人が後継を明示し、R17 の最新の正式名を本人が設定済みと確定した通常の交代では、下記の個別手順をまとめた短い共通入口を使う。設定完了前、試験、引用、新設、一覧、改名のみのときは使わない。権限の根拠は毎回本人指定と最新の登録から確認する。「着任」「送信」「台帳」の詳細と設定印を同じ確定版で確認する。前任のURLの聞き取りは不要。画面で本人発言とリンク先を照合してから下記の observation を用意する。表示名の例外は届出先の独立照合に限る。
+
+```js
+// K は今回の発言用。options は通常の発言元、設定印、分類情報等。
+const k=eval(load('K'))
+const z=k.successor({binding,origin,project,successor,confirmedTitle,observation})
+if(z.status!=='candidate')throw Error('後継の照合を継続')
+const start=await k.begin(userText,{...options,binding:z.binding,origin:z.origin,compact:true,handover:true})
+text(start)
+if(start.status==='checked'&&start.command==='other'&&!start.alerts)text(await k.handover())
+```
+
+下見は読取専用。受信の headers は便番号・送信元・件名。sameInbox は同じ発言で原文と順序まで一致。件数だけで省略しない。開始時・終了前の照合は省かない。k.resume() で担当、権限、残件、判断待ち、凍結、未確定、リポジトリを再読し、同じ発言内では差分だけを表示する。removed は表示対象から外れた案件。完了とは断定しない。必要時は k.read('resume')、k.read('view') で直近の各原文を確認する。新着・未確認・競合は再照合する。
+
+preview の原要求を確認し、今回の交代を実行してよい場合だけ次へ進む。下見結果や保存済みの状態だけでは実行しない。existing では配達せず、既存届と権限を照合する。下見で確認した要求と本人指定を独立に保持し、上書きや自動再試行をしない。
+
+```js
+const k=eval(load('K'))
+// liveOrigin は今回の本人指定・画面確認から継承した z.origin。reviewed は確認した下見の request。
+const result=await k.handover({mode:'execute',activate:true,origin:liveOrigin,
+  ...(existing?{deliver:false}:{deliver:true,reviewed})})
+text(result)
+```
+
+office の verified または active で業務権限を確認。配達に進めなくても切替結果を別に扱う。既存届・応答不明・review では再送せず、操作IDと原本を照合する。delivered の場合だけ「組織図の即時更新」に進む。画面担当へ渡すのは status、key、post のみ。最新の取締役会の宛先と送信許可を別途確認し、共通投稿関数の submit.handover({status,key,post},permit) を一度呼び、返された done を確認する。permit は source、url、title、body、authorized を独立に確定する。取締役会自身の交代には投稿しない。配達と投稿は別結果。通常の終了時は k.end() を必ず確認する。
+
+公開前の通常業務は手順4の acting 接続を使う。公開後は本人発言の新URLと最新の登録で通常の接続を開き直し、通常文の k.begin に compact:true、handover:true を指定。k.resume({key}) の publication が confirmed の場合だけ、その届の直通先・組織図・索引・担当権限の一致を報告する。受領・完了の証明には使わない。短い入口が使えない場合は未確定操作を確認し、下記の同一版の手順で照合する。
+
+#### 個別の照合と復旧
 
 本人指定の同一担当を継ぐ場合、指定された担当・所有台帳・新スレ正式名・本人の発言・同一プロジェクトの新しい直通先を確認する。旧スレの登録完了・表示名・直通先の取得を条件としない。前任が未掲載でも手続きを進める。旧名の先頭の現行記号は無視し、旧名と旧URLを新しい交代届に含めない。
 

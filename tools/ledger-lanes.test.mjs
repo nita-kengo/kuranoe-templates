@@ -1056,3 +1056,43 @@ test('DEV-033 URL確認中の旧届に補足があれば同じ直通先の配達
   }
  }
 });
+
+test('DEV-033 交代一括入口は再接続でも同じ原文を一度だけ届け、公開を別に検査する',async t=>{
+ const f=await callFixture(t,'new'),{settings,x}=f,k=await f.make();
+ const {succession,...origin}=verifiedMove(settings.binding).origin;
+ const z=k.successor({binding:settings.binding,origin,...succession});
+ assert.equal(z.status,'candidate');
+ const opts={...settings,binding:z.binding,origin:z.origin,compact:true,handover:true};
+ const first=await k.begin('設定しました',opts);
+ assert.equal(first.status,'checked',JSON.stringify(first).slice(0,300));
+ assert.equal(first.headers.length,3);assert.equal(first.letters,undefined);
+ const ready=await k.handover();
+ assert.equal(ready.status,'preview',JSON.stringify(ready).slice(0,450));
+ assert.equal(ready.summary.current,false);assert.equal(ready.summary.sameInbox,true);
+ assert.ok(ready.summary.jobs.length>=4);
+ const same=await k.resume();assert.equal(same.jobs,undefined);assert.equal(same.sameInbox,true);
+ assert.equal(k.read('resume').letters.length,3);
+ assert.equal(x.writes.length,0);
+ const act={mode:'execute',activate:true,origin:z.origin,deliver:true,reviewed:ready.request};
+ assert.equal((await k.handover({...act,reviewed:{}})).reason,'approval');
+ assert.equal(x.writes.length,0);
+ const moved=await f.reopen().handover(act);
+ assert.equal(moved.status,'delivered',JSON.stringify(moved).slice(0,650));
+ assert.equal(moved.key,'DEV-033/1');assert.equal(moved.stamps.length,2);
+ assert.equal(moved.post.body,succession.successor+'スレ、引継いたします。更新願います。');
+ const writes=x.writes.length;
+ assert.notEqual((await f.reopen().handover(act)).status,'delivered');assert.equal(x.writes.length,writes);
+ assert.equal((await f.reopen().end()).pending,3);
+ const ix=x.map.get('idx'),org=x.map.get('org'),to=origin.conversationUrl;
+ const plan=handoverPlan(read(ix.path),readFileSync(org.path,'utf8'),{name:office,from:settings.binding.url,to,key:moved.key,date:'2026-12-14'});
+ for(const [v,body] of [[org,plan.tree],[ix,JSON.stringify(plan.index)]]){
+  v.path=join(mkdtempSync(join(x.dir,'published-')),basename(v.path));writeFileSync(v.path,body);v.version++;v.sha256=hash(body);v.backing=v.id+v.version;
+ }
+ const connected=f.reopen();
+ assert.equal((await connected.begin('確認',{...opts,binding:{...settings.binding,url:to,pending:false},origin})).status,'checked');
+ const resume=await connected.resume({key:moved.key});
+ assert.equal(resume.publication,'confirmed');
+ assert.equal((await connected.resume({key:'DEV-033/2'})).publication,'unconfirmed');
+ assert.equal(resume.current,true,JSON.stringify(resume).slice(0,500));assert.equal(resume.notice.key,moved.key);
+ assert.equal((await connected.end()).pending,3);assert.equal(x.writes.length,writes);
+});

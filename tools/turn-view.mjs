@@ -177,8 +177,19 @@ export async function view(s){
   if(s.purpose==='resume'){
    const ix=get(base.path),owner=ix.departments.find(d=>d.name===s.who);
    const dest=s.who==='取締役会'?'開発統括':'取締役会';
-   const notice=cx.prepare("select key,subject,recipient from sent where job='DEV-033' and sender=? and recipient=? and (subject like '件名　通常交代届　%' or (instr(subject,?)>0 and (subject like '%交代届' or subject like '%着任%'))) order by seq desc limit 1").get(s.who,dest,s.who);
+   const notice=cx.prepare("select key,subject,recipient,original from sent where job='DEV-033' and sender=? and recipient=? and (subject like '件名　通常交代届　%' or (instr(subject,?)>0 and (subject like '%交代届' or subject like '%着任%'))) order by seq desc limit 1").get(s.who,dest,s.who);
+   const original=notice?.original;
+   if(notice)delete notice.original;
+   const reviewer=ix.departments.find(d=>d.name===dest);
+   const registered=owner.url===s.url&&s.source?.conversationUrl===s.url&&!s.source.acting&&!s.source.succession&&
+    !owner.handoverPending&&!ix.operation&&Number(ix.org_version)===tree.version&&ix.org_sha256===tree.sha256;
+   let current=false;
+   if(registered&&ix.lanes){
+    try{verifyRoster(ix,readFileSync(tree.path,'utf8'));checkOffice(s,ledger);current=true}catch{/* A retired office stays read-only. */}
+   }
    result.resume={who:s.who,expectedOffice:office(ledger)?.operation??null,versions:stamp.map(r=>r.version),url:owner.handoverPending?'pending':'registered',
+    current,noticeForCurrent:current&&original?.split('\n').at(-1)==='後継直通URL　'+s.url?notice.key:null,
+    reviewerUrl:reviewer&&!reviewer.handoverPending?reviewer.url:null,
     ...(s.who==='ThreadDeck'?{}:{linkCheck:{tool:'handover-link.mjs',reviewer:dest,prior:owner.handoverPending?.key??null}}),
     ...(s.link?{preview:linkPreview(s,cx,ix,readFileSync(tree.path,'utf8'))}:{}),
     notice:notice??null,frozen:s.who==='ThreadDeck',frozenJobs:jobs.filter(x=>x.state==='凍結').map(x=>x.job),busy:ix.operation?.owner};

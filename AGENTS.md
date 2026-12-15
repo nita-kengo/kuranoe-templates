@@ -3,3 +3,7 @@
 
 ## 台帳の更新
 台帳の共通コード、運用手順、検査の変更は tools/WORK-LEDGER.md「互換性の自動検査と本番反映」に従い、dev048-ledger-compat で検証し ledger-release.cjs の promote を使う。設定と全環境の合格前に main を直接進めない。
+
+## スレ交代手順を改訂するとき
+
+手順変更を担当した作業で、tools/PROJECT-RULES.md の該当規則、tools/WORK-LEDGER.md、開始・共通・復元手順と実装を突き合わせる。変更が必要なプログラムと正常系・拒否系の試験を同じ変更で修正する。tools/handover-check.mjs の対象に新しい参照節も加える。node tools/handover-check.mjs --reviewed で定型文と照合値を同期し、差分、受信側の判定、全互換試験を確認する。照合値だけの差し替えは禁止。反映は上記の台帳の更新手順に従う。

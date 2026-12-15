@@ -205,6 +205,19 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   };
   return module.exports.session({first,started,next,plan,review});
  }
+  // A preview is read-only. The sender explicitly reviews and submits
+  // its request via apply, subject to the usual lease and delivery checks.
+ const prepareHandover=async(link,previous=[])=>{
+   preview=undefined;
+   if(!link||typeof link!=='object'||Array.isArray(link))throw Error('handover details required');
+   const r=await inspect('resume',undefined,previous,undefined,undefined,JSON.parse(JSON.stringify(link)));
+   if(r.status!=='checked'||!r.resume?.preview||r.alerts&&r.alerts.status!=='checked')
+    return {snapshot:r,preview:{status:'unconfirmed',request:null,alerts:r.alerts}};
+   const checked=r.resume.preview;
+   if(transition&&checked.status==='matched'&&checked.url===origin.conversationUrl&&checked.request)
+    preview=JSON.stringify(checked.request);
+   return {snapshot:r,preview:{...checked,alerts:r.alerts,pending:r.pending,repositories:r.repositories}};
+  };
  return {revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
   ...module.exports.outbox(host,input,onHandoverDelivery),
   async announceOffice(){
@@ -233,19 +246,8 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    if(!g)return {status:'manual_required',revision};
    return {revision,source:g.source,hash:g.digest,policy:g.policy,sections:[g.common,...(purpose==='common'?[]:[g[purpose]])]};
   },
-  // A preview is read-only. The sender explicitly reviews and submits
-  // its request via apply, subject to the usual lease and delivery checks.
-  async previewHandover(link,previous=[]){
-   preview=undefined;
-   if(!link||typeof link!=='object'||Array.isArray(link))throw Error('handover details required');
-   const r=await inspect('resume',undefined,previous,undefined,undefined,JSON.parse(JSON.stringify(link)));
-   if(r.status!=='checked'||!r.resume?.preview||r.alerts&&r.alerts.status!=='checked')
-    return {status:'unconfirmed',request:null,alerts:r.alerts};
-   const checked=r.resume.preview;
-   if(transition&&checked.status==='matched'&&checked.url===origin.conversationUrl&&checked.request)
-    preview=JSON.stringify(checked.request);
-   return {...r.resume.preview,alerts:r.alerts,pending:r.pending,repositories:r.repositories};
-  },
+  prepareHandover,
+  async previewHandover(link,previous=[]){return (await prepareHandover(link,previous)).preview},
   snapshot:()=>host.laneSnapshot(input),
   sequence:caseId=>host.sequence({...input,caseId}),
   async publishRepositories(key){

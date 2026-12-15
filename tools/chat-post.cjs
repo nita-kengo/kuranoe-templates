@@ -80,6 +80,15 @@ function chatPost(browser,existingTab) {
   })();
   return ticket;
  }
+ // Require a separate, live host permit for the exact proposed destination
+ // and line. An envelope, a title, or a successful delivery alone never posts.
+ submit.handover=({status,key,post},permit)=>{
+  if(status!=='delivered'||!/^DEV-033\/[1-9]\d*$/.test(key)||!post||
+     post.key!==key+':handover-to-board'||!post.body?.endsWith('スレ、引継いたします。更新願います。')||
+     !['source','url','body'].every(field=>post[field]===permit?.[field])||permit?.authorized!==true)
+   throw Error('invalid handover permit');
+  return submit({key:post.key,url:post.url,source:post.source,body:post.body,title:permit.title,authorized:true});
+ };
  return submit;
 }
 module.exports=chatPost;

@@ -1,6 +1,6 @@
 // Work host only. Code and settings come from the verified checkout and
 // the caller. No envelope, display result or checkpoint is a write permit.
-module.exports=function shortEntry({tools,store,load,open,repo,revision}){
+module.exports=function shortEntry({tools,store,load,open,flow,repo,revision}){
  const slot='kuranoe.turn';
  const copy=x=>JSON.parse(JSON.stringify(x));
  const same=(x,y)=>JSON.stringify(x)===JSON.stringify(y);
@@ -43,6 +43,10 @@ module.exports=function shortEntry({tools,store,load,open,repo,revision}){
   // This conversion is display-only. Never pass a table back as an
   // inspection, a decision, a proof or an authorization.
   if(state.compact&&out.status==='checked'){
+   if(state.brief&&state.command==='other'&&flow){
+    delete out.letters;
+    Object.assign(out,flow.inbox(state,view));
+   }
    if(out.jobs?.length>=4){
     const columns=[...new Set(out.jobs.flatMap(row=>Object.keys(row)))];
     const rows=out.jobs.map(row=>columns.map(c=>row[c]??null));
@@ -87,9 +91,10 @@ module.exports=function shortEntry({tools,store,load,open,repo,revision}){
   try{
    if(step==='begin'){
     turn=session=state=null;active=true;
-    const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted,inEnvelope,compact=false}]=data;
+    const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted,inEnvelope,compact=false,handover=false}]=data;
     const msg=typeof input==='string'?input.trim():'';
-    state=copy({revision,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:(binding?.who==='取締役会'&&msg.length<=360&&(msg.endsWith('スレ、引継いたします。更新願います。')||msg.endsWith('スレ、新規着任いたします。更新願います。'))||msg.length<=12||(msg.length===13&&msg.endsWith('。')))?msg:'',
+    const brief=!!(handover===true||origin?.succession||binding?.titleHint)&&!quoted&&!inEnvelope;
+    state=copy({revision,brief,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:(binding?.who==='取締役会'&&msg.length<=360&&(msg.endsWith('スレ、引継いたします。更新願います。')||msg.endsWith('スレ、新規着任いたします。更新願います。'))||msg.length<=12||(msg.length===13&&msg.endsWith('。')))?msg:'',
      context:{stamp,awaitingNumber,quoted,inEnvelope}},seen:previous,receipts:[]});
     await connect();
     return inspect(session.view,true);
@@ -111,6 +116,17 @@ module.exports=function shortEntry({tools,store,load,open,repo,revision}){
     state.accepted=false;
     if(step==='after')return check;
    }
+   if(step==='resume'||step==='handover'){
+    if(!flow||state.command!=='other'||!state.brief||!state.compact||state.options.origin?.appointment)
+     return {status:'stopped',step,retry:false};
+    const guard=phase=>{
+     if(phase){state.writing=phase;writing=true}
+     else{delete state.writing;writing=false}
+     save();
+    };
+    const reopen=origin=>open({tools,repo,revision,...state.options,origin});
+    return await flow.run({state,turn,step,data:copy(data),reopen,guard});
+   }
    if(step==='after'||step==='end'){
     const v=step==='after'?await session.after():await session.end(data);
     state.closed=session.proof().closed;
@@ -118,6 +134,7 @@ module.exports=function shortEntry({tools,store,load,open,repo,revision}){
     state.accepted=false;
     return inspect(v);
    }
+   if(state.handover?.uncertain)return {status:'stopped',step,retry:false};
    const p=session.proof();
    if(!p.owner||p.closed||state.command==='directory'&&step!=='receive'||step!=='receive'&&state.view.pending&&!p.processed||
       step==='receive'&&(!state.view.pending||p.processed))
@@ -163,8 +180,11 @@ module.exports=function shortEntry({tools,store,load,open,repo,revision}){
   if(key==='view')return s.blocked||s.writing?
    {status:'unconfirmed',step:s.failure?.step??s.writing}:s.view??{status:'unconfirmed'};
   if(key==='alerts')return s.seen;
+  if(key==='resume'||key==='handover')return s[key]??{status:'unconfirmed'};
   throw Error('unknown detail');
  }
  return {begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+  resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
+  successor:options=>flow.successor(options),
   record:records=>run('record',records),send:(...args)=>run('send',args),after:()=>run('after'),end:(options={})=>run('end',options),read};
 };

@@ -4,12 +4,13 @@ import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {spawnSync,execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
+import {checkHandover,checkBase} from './handover-check.mjs';
 import gate from './ledger-release.cjs';
 const dir=import.meta.dirname;
 const text=name=>readFileSync(join(dir,name),'utf8');
 const known=readdirSync(dir).filter(p=>p.endsWith('.test.mjs')).sort();
 const groups=[
- {roles:gate.required.map(r=>r.role),files:['chat-post.cjs','rename.mjs','role.mjs','repository-directory.cjs','handover-link.mjs','handover-auto.mjs','project-policy.cjs','reuse-check.cjs','turn-call.cjs','turn.cjs','turn-view.mjs','turn-bundle.py','ledger-read.py'],all:true},
+ {roles:gate.required.map(r=>r.role),files:['handover-flow.cjs','handover-check.mjs','chat-post.cjs','rename.mjs','role.mjs','repository-directory.cjs','handover-link.mjs','handover-auto.mjs','project-policy.cjs','reuse-check.cjs','turn-call.cjs','turn.cjs','turn-view.mjs','turn-bundle.py','ledger-read.py'],all:true},
  {roles:['signal','poll'],files:['ledger-watch.cjs','ledger-watch-host.cjs'],tests:['ledger-watch','save-check','ledger-alert']},
  {roles:['directory','publisher'],files:['ledger-overview.mjs','workspace.mjs'],tests:['handover','inbox-check','ledger-overview','save-check']},
  {roles:['risk','service','lab','signal','poll'],files:['ledger-host.cjs','ledger-bridge.cjs','ledger-writer.cjs','save-check.mjs'],tests:['handover','save-check','direct-ledger','ledger-alert','ledger-watch','ledger-lanes']},
@@ -33,6 +34,7 @@ export function plan(paths){
  return {all,roles:all?gate.required.map(x=>x.role):[...roles].sort(),tests:all?known:[...tests].sort()};
 }
 export function contracts(){
+ checkHandover();checkBase();
  const names=new Set(gate.required.map(r=>r.role));
  const files=new Set(groups.flatMap(g=>g.files));
  for(const g of groups){
