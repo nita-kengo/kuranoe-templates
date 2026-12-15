@@ -17,7 +17,8 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms
    // This is a request to check a previously installed office, never a grant.
    if(transition||source.kind!=='manual'||!who||who!==source.designatedOwner||!ownerId||
       !source.conversationUrl||!url||source.conversationUrl===url||pending!==true||confirmedUrl!==undefined||
-      !['record','send','receive','receiveMany','sequence','inspectTurn','directoryPermit'].includes(action))stop();
+      !['record','send','receive','receiveMany','sequence','inspectTurn','directoryPermit'].includes(action)&&
+       !(action==='syncDirectory'&&who==='取締役会'))stop();
    return;
   }
   if(transition){
@@ -751,6 +752,10 @@ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
  save.syncDirectory=async input=>{
   checkSource(input,'syncDirectory');
   const {who,url,ownerId,pins,publish=false,handover,directoryId}=JSON.parse(JSON.stringify(input));
+  // The newly installed chair may only finish its own independently reviewed move.
+  if(acting&&(!publish||handover?.kind!==undefined||handover?.change?.name!==who||
+     handover.change.from!==url||handover.change.to!==source.conversationUrl||
+     !handover.notice||directoryId!==undefined))throw Error('verified chair succession only');
   const assess=s=>shell(node+quote(codeDir+'/save-check.mjs')+" --directory <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
   tools.trace?.next('runtime','runtime_error');
   await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
@@ -765,7 +770,8 @@ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
    let [base,tree]=await group([pins.idx,pins.org]),operation;
    const evidence=new Map();
    for(let step=0;step<3;step++){
-    const s={who,url,ownerId,pins,publish,handover,directoryId,base,tree};
+    const s={who,url,ownerId,pins,publish,handover,directoryId,base,tree,
+     ...(acting?{chairSuccessor:source.conversationUrl}:{})};
     let result=await assess(s);
     if(result.status==='busy'){busy=base;await log({status:'busy',attempt});break}
     if(result.status!=='evidence')return {...result,attempt};

@@ -222,6 +222,8 @@ node tools/overview-check.mjs finish "$dir" "$owner" "$url" query-start.json aft
 
 ### 取締役会による廃止の反映
 
+取締役会自身の交代が未掲載の場合、先に下記「取締役会自身のスレ交代」に従う。同じ便に開発統括からの独立した交代照合がある場合も受領は一度だけ。本人指定の単独受領は、照合した自部署の未受領原本の key、digest と要約を使い、通常の turn.apply({action:'receive',data:{key,digest,summary}}) で行う。権限切替済みの取締役会後継は acting 接続で、自己交代に限り await turn.syncDirectory({publish:true,handover:{change,notice:key}}) を実行できる。change は name、from、to、交代届の key、date を事前通知と照合する。旧URLは登録照合にだけ使う。公表後は新URLの通常接続に切り替えてから廃止を処理する。
+
 対象は2026年12月15日付 ThreadDeck 廃止のみ。取締役会の通常業務で行う。開発統括からの DEV-033 廃止届「部門廃止　ThreadDeck　2026-12-15」と代表の決定、正式な宛先、現行名簿、原本を照合し、この便を取締役会が受領する。未受領の他の便は別扱い。旧台帳を変更しない。発便・受領・予約・公開の記録を先に確認し、既に完了した段階は繰り返さない。
 
 1. 取締役会の通常接続 turn で廃止届の便キーを key として、const plan = await turn.previewRetirement(key) を実行。版、掲載内容、保存範囲を確認する。開発統括への事前通知は同じ案件で一度だけ送る。const sent = await turn.send(key,'開発統括','組織図の事前通知　ThreadDeck 部門廃止',plan.notice) とし、verified と両台帳の再読を確認する。既に同じ通知があれば再送せずその便キーを使う。

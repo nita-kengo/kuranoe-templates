@@ -5,7 +5,7 @@ import {basename,join,resolve,dirname} from 'node:path';
 import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,mkdirSync,rmSync,existsSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
-import {hydrate,observe} from './ledger-lanes.mjs';
+import {hydrate,observe,office} from './ledger-lanes.mjs';
 import {hash,filename,inspect,bind,appointmentDraft,handoverClaim,newDeclaration,inlineHandover,bareTitle} from './work-ledger.mjs';
 import {reconcile,summary,stage,directoryReservation} from './direct-ledger.mjs';
 import {sameDirectory,render,split,rejectConflict} from './workspace.mjs';
@@ -331,6 +331,11 @@ export function directoryStep(s,write=false){
  registry(ix,who,url,pins,old);
  need(hash(old)===ix.org_sha256,'unknown baseline');
  const h=op?op.handover:s.handover??null;
+ if(s.chairSuccessor){
+  need(ix.lanes&&who===board&&publish&&h&&h.kind===undefined&&h.change.name===board&&
+   h.change.from===url&&h.change.to===s.chairSuccessor,'chair move only');
+  assert.deepEqual(h,s.handover,'unrelated publication');
+ }
  if(!op&&h)need(publish&&before,'synchronize baseline first');
  if(!op&&before&&!publish)return {status:'current',version:v};
  // Fold newly observed workspace hashes only into an authorized directory
@@ -386,6 +391,17 @@ export function directoryStep(s,write=false){
   confirmed.set(name,r);
  }
  if(h)verifyDirectoryProofs(h,proposal,confirmed);
+ if(s.chairSuccessor){
+  const r=confirmed.get(board),active=office(r);
+  const raw=confirmedLetter(r.path,board,h.change.key,board,lead);
+  const declared=checkedDeclaration(raw,h.change.key,board,lead);
+  need(active&&active.who===board&&active.ownerId===ownerId&&active.from===url&&
+   active.to===s.chairSuccessor&&declared?.url===active.to&&declared.title===active.successor&&
+   (!ix.org_project||ix.org_project===active.project),'unconfirmed chair');
+  const cx=new DatabaseSync(r.path,{readOnly:true});
+  try{need(cx.prepare('select 1 from history where key=? and recipient=?').get(h.notice,board),'receive independent notice first')}
+  finally{cx.close()}
+ }
  if(!op&&h&&!h.kind){
   const later=currentDeclarations(h.change.name,h.change.key,confirmed);
   need(!later.some(k=>k!==h.change.key),'newer declaration requires batch review');

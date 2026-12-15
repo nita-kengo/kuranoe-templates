@@ -37,13 +37,14 @@ test('不明な宛先・同一番号の衝突・受領のない月を推測し�
 });
 test('配信は受信欄のみ。宛先、受領者、原文、追記の一致を検証',t=>{
  const dir=scratch(t),p=n=>join(dir,filename(n));
- for(const n of [a,b,c,'ThreadDeck'])init(p(n),n);
+ for(const n of [a,b,c,'WalkHeading','ThreadDeck'])init(p(n),n);
  const sender=bind(a,p(a)),receiver=bind(b,p(b)),third=bind(c,p(c));
  const msg={caseId:'DEV-888',number:1,subject:'問い',body:'本文',to:[b,c,b]};
  const k=sender.send(msg);
  assert.throws(()=>sender.send({...msg,body:'改変'}),/conflicting/);
  assert.throws(()=>sender.deliver(k,c,p(b)),/owner mismatch/);
- assert.throws(()=>sender.deliver(k,'ThreadDeck',p('ThreadDeck')),/outgoing/);
+ assert.throws(()=>sender.deliver(k,'WalkHeading',p('WalkHeading')),/outgoing/);
+ assert.throws(()=>sender.deliver(k,'ThreadDeck',p('ThreadDeck')),/廃止済み・再配信不可/);
  assert.throws(()=>bind('ThreadDeck',p('ThreadDeck')).send(msg));
  const frozen=hash(readFileSync(p('ThreadDeck')));
  const value={event:'z',job:'DEV-888',kind:'直接指示',text:'確認',state:'進行中',next:'次の作業'};

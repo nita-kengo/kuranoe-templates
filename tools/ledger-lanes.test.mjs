@@ -836,6 +836,27 @@ test('DEV-033 送信途中の採番予約があるときは交代で上書きし
  assert.equal(x.writes.length,n);
 });
 import {handoverPlan} from './ledger-overview.mjs';
+test('取締役会の現任後継は開発統括の独立通知を受領後、自身の交代だけを公開できる',async t=>{
+ const x=await setup(t),binding=x.user(board),{origin,request}=verifiedMove(binding);
+ const next=x.as(origin),office=asOffice(origin),chair=x.as(office);
+ assert.equal((await next.takeOffice({...binding,stamp:currentStamp()})).status,'verified');
+ const d=(await next.runWhenFree({...binding,request})).delivery;
+ const change={name:board,from:binding.url,to:origin.conversationUrl,key:d.key,date:'2026-12-15'};
+ const plan=handoverPlan(read(x.map.get('idx').path),readFileSync(x.map.get('org').path,'utf8'),change);
+ const sent=await x.mail.send('DEV-033',board,'交代の事前通知',plan.notice);
+ assert.equal(sent.status,'verified');
+ const handover={change,notice:sent.key},input={...binding,publish:true,handover};
+ await assert.rejects(chair.syncDirectory(binding));
+ await assert.rejects(chair.syncDirectory({...input,handover:{...handover,kind:'retirement'}}));
+ await assert.rejects(chair.syncDirectory(input));
+ const item={key:sent.key,digest:bind(board,x.map.get(board).path).read(sent.key).digest,summary:'独立通知'};
+ assert.equal((await chair.runWhenFree({...binding,request:{action:'receive',data:item}})).status,'verified');
+ const fake={...office,conversationUrl:change.to.replace(/13$/,'14')};
+ await assert.rejects(x.as(fake).syncDirectory({...input,handover:{...handover,change:{...change,to:fake.conversationUrl}}}));
+ assert.equal((await chair.syncDirectory(input)).status,'verified');
+ assert.equal(readFileSync(x.map.get('org').path,'utf8'),plan.tree);
+ await assert.rejects(chair.syncDirectory(input));
+});
 test('DEV-033 旧版競合時の権限不変、公開後は新URLによる通常経路だけを使用',async t=>{
  const x=await setup(t),binding=x.user(office),{origin,request}=verifiedMove(binding);
  const host=x.as(origin),args={...binding,stamp:currentStamp()},fresh=asOffice(origin);
