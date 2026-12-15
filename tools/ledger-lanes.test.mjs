@@ -853,6 +853,8 @@ test('取締役会の現任後継は開発統括の独立通知を受領後、�
  assert.equal((await chair.runWhenFree({...binding,request:{action:'receive',data:item}})).status,'verified');
  const fake={...office,conversationUrl:change.to.replace(/13$/,'14')};
  await assert.rejects(x.as(fake).syncDirectory({...input,handover:{...handover,change:{...change,to:fake.conversationUrl}}}));
+ for(const flag of ['stopped','test','revoked'])await assert.rejects(x.as({...office,[flag]:true}).syncDirectory(input));
+ await assert.rejects(chair.syncDirectory({...input,publish:'true'}));
  assert.equal((await chair.syncDirectory(input)).status,'verified');
  assert.equal(readFileSync(x.map.get('org').path,'utf8'),plan.tree);
  await assert.rejects(chair.syncDirectory(input));

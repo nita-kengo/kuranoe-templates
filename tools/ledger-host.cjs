@@ -753,7 +753,8 @@ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
   checkSource(input,'syncDirectory');
   const {who,url,ownerId,pins,publish=false,handover,directoryId}=JSON.parse(JSON.stringify(input));
   // The newly installed chair may only finish its own independently reviewed move.
-  if(acting&&(!publish||handover?.kind!==undefined||handover?.change?.name!==who||
+  if(acting&&(source.stopped||source.test||source.revoked||publish!==true||
+     handover?.kind!==undefined||handover?.change?.name!==who||
      handover.change.from!==url||handover.change.to!==source.conversationUrl||
      !handover.notice||directoryId!==undefined))throw Error('verified chair succession only');
   const assess=s=>shell(node+quote(codeDir+'/save-check.mjs')+" --directory <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN").then(JSON.parse);
