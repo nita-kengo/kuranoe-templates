@@ -7,14 +7,14 @@ const sourceName='PROJECT-RULES.md';
 const read=()=>fs.readFileSync(path.join(__dirname,sourceName),'utf8');
 const check=(ok,where)=>{if(!ok)throw Error('正本参照・自動処理停止 '+where)};
 const scopes='常時 着任 常時 着任 設定 実機 一覧 台帳 常時 一覧 送信 常時 常時 次 次 送信 着任 方針 常時 常時 順次進行 コマンド'.split(' ');
-const required=['自スレ名 本人の最新指定 推測で名乗らない','作業フォルダのハッシュ 他の識別値は収集しない 重複値だけ',
+const required=['自スレ名 本人の最新指定 推測で名乗らない 全スレで常時 着手前・作業中・再開時 停止や本人への質問より先に 過去の会話 登録情報を照合 権限を別に確認','作業フォルダのハッシュ 他の識別値は収集しない 重複値だけ',
  '着手前 停止・範囲指定','追加の「次」は不要','設定先ごと 非公開 新規スレ','受付状況 自動デバッガ 返送漏れ',
  '現行URL リンク未確認','版・ハッシュ 代理受領 旧Google文書 未確定','単独 選択','全担当分 読み取り専用 0件扱いしない',
  '3案件 必須返信','回答前 未確認 月別受領履歴','単独 送り状本文','登録順 返信全文 保留','受領履歴 追加分',
  '予約 再読 未送信 下書き','初回 専用スレ 重複登録 会話一覧 会話ID・正式名・本人発言 確認中 既存届は再送しない 独立して照合','未反映 正本','代理受領 本人判断待ち 凍結解除',
  'turn.begin 正本 〈組織図ID〉 〈索引ID〉','単独発言 順次進行 表示順 10分以上 再送せず','単独発言 コマンド --help --? 判定表'];
 const byId=n=>'R'+String(n).padStart(2,'0');
-const stages={R21:'series',R22:'help',R09:'overview',R13:'next',R12:'start/end',R15:'after',R19:'protect',R14:'receive',R16:'send',R10:'read-only',R08:'bind'};
+const stages={R01:'role',R21:'series',R22:'help',R09:'overview',R13:'next',R12:'start/end',R15:'after',R19:'protect',R14:'receive',R16:'send',R10:'read-only',R08:'bind'};
 function compile(source){
  check(typeof source==='string'&&!/[\r\u0000\u202a-\u202e\u2066-\u2069]/u.test(source)&&source.endsWith('\n'),'文字形式');
  const [title,...chunks]=source.trimEnd().split('\n\n## ');
@@ -27,6 +27,7 @@ function compile(source){
   const [,id,scope,name,body]=m;
   check(!rules[id]&&body===body.trim()&&!body.includes('\n\n')&&body.endsWith('。'),id+' 重複または空行');
   let action=stages[id]||'show';
+  if(id==='R01')check(/全スレで常時.*停止や本人への質問より先に.*過去の会話.*登録情報を照合する。.*権限を別に確認して元の依頼を続ける。/u.test(body),'担当確認の順序');
   if(id.startsWith('R')){
    const n=Number(id.slice(1))-1;
    check(scopes[n]===scope&&required[n].split(' ').every(s=>body.includes(s)),id+' 適用先・必須条件');
@@ -40,7 +41,7 @@ function compile(source){
   rules[id]=body;
   const end=line+block.split('\n').length-1;
   trace.push({id,scope,name,lines:[line,end],action,sha256:sha(body),
-   priority:scope==='常時'?0:1,guards:['R03','R08','R12','R19','R20']});
+   priority:scope==='常時'?0:1,guards:['R01','R03','R08','R12','R19','R20']});
   line=end+2;
  }
  for(let i=1;i<=scopes.length;i++)check(rules[byId(i)],byId(i)+' 欠落');
@@ -114,7 +115,7 @@ const GRAMMAR={
  'R22':'744a0a712f9db07dcab207a53ee464d087cc641e590144ea83d99921eb0daa9f',
 
  "R08": "7f6f0bcfee5a79a4ca76fd5f24604ad55a3e98e9a4c47ce609d585f93a79691a",
- "R09": "513989fb42c0a06e0502b55f23c7c99ef470c01e89e2e22dee0cc92e9ee27a72",
+ "R09": "f14e405595277074269551582254fc592e9e762ec86b6f0cc8c8070ce2351bcb",
  "R10": "db49eff1a0d0f36f607fd4bc77163e42807c0cd5deac3553eee4baccf983d330",
  "R12": "8ca8410dfd232e11a3d433329bf6efd2b5881b1a96ecd8722e9eef04762d06bb",
  "R13": "bfa813d897d98dda7944de52b8a82422577b863eb9e40f19b3baed4e47b14a55",

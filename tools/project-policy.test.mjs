@@ -207,3 +207,13 @@ test('業務改善室だけに数字一覧と順次進行を許可。番号回�
  const more=policy.compile(src+'\n## X01 常時 処理別名\n\n単独の「続きを処理」も「次」と同じ扱いとする。\n');
  assert(policy.help(more,who).includes('「続きを処理。」'));
 });
+test('担当確認は作業の前・途中・再開時に共通の常時指示。担当別コマンドの制限も明記',()=>{
+ const role=p.trace.find(x=>x.id==='R01');
+ assert.equal(role.scope,'常時');assert.equal(role.action,'role');
+ assert(p.trace.every(x=>x.guards.includes('R01')));
+ const text=policy.render(p,{org:env.ORG_ID,idx:env.INDEX_ID});
+ assert.match(text,/全スレで常時.*着手前・作業中・再開時.*質問より先に.*過去の会話.*登録情報を照合.*権限を別に確認.*元の依頼を続ける/);
+ assert.match(text,/数字の「１」「1」.*「順次進行」は業務改善室専用/);
+ assert.match(text,/「コマンド」「--help」「--\?」/);
+ assert.throws(()=>policy.compile(src.replace('停止や本人への質問より先に','作業後だけ')),/担当確認|必須条件/);
+});
