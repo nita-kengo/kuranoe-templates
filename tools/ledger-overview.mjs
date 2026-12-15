@@ -139,7 +139,25 @@ function applyHandover(index,oldTree,{name,from,to,key,date,identity},steps){
   throw Error('unconfirmed handover');
  const evidence=checkIdentity(index,oldTree,d,identity,to);
  const {base,rows}=split(oldTree);
- if(rows.some(r=>r[2]===a&&(r[6]!==name||r[0]!== (d.handoverPending?'旧':'現行')))||
+ const prior=rows.filter(r=>r[2]===a);
+ // A held folder never identifies a predecessor. It can follow an independently
+ // verified row into history if another conversation explains the collision.
+ const currentEvidence=prior.filter(r=>r[0]==='現行');
+ const peer=x=>{
+  const url='https://chatgpt.com/c/'+x[2];
+  if(x[0]==='保留')return x[1]===x[6]&&links.get(url)===x[6];
+  // A preceding handover in the same batch may already have retired the peer.
+  return x[0]==='旧'&&!links.has(url)&&(index.urlIdPairs||[]).some(p=>
+   p.event&&p.at&&p.owner===x[1]&&p.url===url&&p.registered===url&&p.workspace===x[3]&&
+   ['registry','direct'].includes(p.source));
+ };
+ const held=prior.filter(r=>r[0]==='保留');
+ const explained=!d.handoverPending&&held.length>0&&currentEvidence.length>0&&
+  prior.every(r=>r[1]===name&&r[6]===name)&&
+  currentEvidence.every(r=>rows.every(x=>x===r||x[3]!==r[3]))&&
+  held.every(r=>rows.some(x=>x[2]!==a&&x[3]===r[3]&&peer(x)));
+ const expected=d.handoverPending?'旧':'現行';
+ if(prior.some(r=>r[6]!==name||(r[0]!==expected&&!(r[0]==='保留'&&explained)))||
     rows.some(r=>r[0]==='現行'&&r[6]===name&&r[2]!==a))
   throw Error('ambiguous predecessor');
  let count=0;
@@ -167,7 +185,7 @@ function applyHandover(index,oldTree,{name,from,to,key,date,identity},steps){
  if(count!==1)throw Error('missing predecessor');
  const line=date+'　'+key+'　'+name+(pause?'の後継URLを確認中。':'の担当スレを交代。')+'旧URL `'+from+'` は履歴専用。台帳と受信宛名は継続。';
  let tail=oldTree.slice(base.length);
- for(const row of rows.filter(r=>r[2]===a)){
+ for(const row of prior){
   const match='\n'+JSON.stringify(row)+'\n';
   if(!tail.includes(match))throw Error('unrecognized history');
   tail=tail.replace(match,'\n'+JSON.stringify(['旧',...row.slice(1)])+'\n');

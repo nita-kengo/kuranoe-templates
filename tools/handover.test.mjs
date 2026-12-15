@@ -7,7 +7,7 @@ import {hash,filename,bind,init,handoverRequest} from './work-ledger.mjs';
 import {buildIndex} from './thread-inbox.mjs';
 import {handoverPlan,overview,syncAppendix,registrationPlan} from './ledger-overview.mjs';
 import {audit,stage} from './direct-ledger.mjs';
-import {directoryDigest,render,split} from './workspace.mjs';
+import {directoryDigest,render,split,folder,lookup as lookupFolder} from './workspace.mjs';
 import {prepare} from './save-check.mjs';
 const lead='開発統括',board='取締役会',app='WalkHeading';
 const url=n=>'https://chatgpt.com/c/00000000-0000-0000-0000-'+String(n).padStart(12,'0');
@@ -921,4 +921,68 @@ test('廃止は指定部門だけ。取締役会の受領・版指定の事前�
  assert.deepEqual(readFileSync(path(file)),raw);
  assert.throws(()=>retirementPlan(r.index,r.tree,key));
  assert.deepEqual(r.index.departments.slice(0,3),r.audited.departments.slice(0,3));
+});
+
+function collisionFixture(t){
+ const {ix,original,change}=setup(t);
+ const path='/workspace/scratch/shared',workspace=folder(path);
+ const pairs=[lead,board].map((owner,i)=>({owner,url:url(i+1),registered:url(i+1),
+  workspace,at:'t',source:'registry',event:'same-'+i}));
+ // One unshared value plus a second value also observed for another conversation.
+ const index={...ix,urlIdPairs:[ix.urlIdPairs[0],...pairs]};
+ const tree=render(split(original).base,index);
+ index.org_sha256=hash(tree);
+ const {name,from,to,date,key}=change;
+ const groups=[{name,from,to,date,steps:[{key,previous:'旧担当1',successor:'後継2'}]}];
+ return {index,tree,change,path,groups};
+}
+test('別会話と重複した値だけ保留。単独・一括で旧対応を保持し、相手の保留と自動照合拒否を維持',t=>{
+ const {index,tree,change,path,groups}=collisionFixture(t);
+ const before=split(tree).rows;
+ assert.deepEqual(before.map(r=>r[0]),['現行','保留','保留']);
+ assert.equal(lookupFolder(tree,path).status,'ambiguous');
+ for(const p of [handoverPlan(index,tree,change),batchPlan(index,tree,groups)]){
+  assert.equal(p.index.departments[0].url,change.to);
+  assert.equal(p.index.departments[0].library_file_id,index.departments[0].library_file_id);
+  assert.deepEqual(split(p.tree).rows,before.map(r=>r[1]===lead?['旧',...r.slice(1)]:r));
+  assert.equal(lookupFolder(p.tree,path).status,'ambiguous');
+  assert.equal(render(p.tree,p.index),p.tree);
+  assert(verifyPublishedLinks(p.index,p.tree));
+ }
+ const held=handoverPlan(index,tree,{...change,to:null});
+ const resumed=handoverPlan(held.index,held.tree,change);
+ assert.equal(lookupFolder(resumed.tree,path).status,'ambiguous');
+ assert.equal(resumed.index.departments[0].url,change.to);
+});
+test('保留だけ・所有者違い・現行の競合・重複根拠のない保留は単独と一括の両方で拒否',t=>{
+ const {index,tree,change,groups}=collisionFixture(t);
+ const mutate=[
+  r=>r.shift(), r=>r[1][1]=app, r=>r[1][6]=app, r=>r[0][6]=board,
+  r=>r.push(['現行',lead,url(3).slice(-36),...r[0].slice(3)]),
+  r=>r.pop(), r=>r[1][3]='e'.repeat(64), r=>r[2][2]=r[1][2],
+  r=>r[2][0]='現行', r=>r[0][3]=r[1][3], r=>r[2][2]=url(8).slice(-36),
+  r=>{r[2][0]='旧';r[2][2]=url(8).slice(-36)}
+ ];
+ for(const edit of mutate){
+  const rows=split(tree).rows;
+  edit(rows);
+  const bad=tree.replace(/~~~jsonl\n[\s\S]*?\n~~~/,'~~~jsonl\n'+rows.map(r=>JSON.stringify(r)).join('\n')+'\n~~~');
+  const ix={...index,org_sha256:hash(bad)};
+  assert.throws(()=>handoverPlan(ix,bad,change),/ambiguous predecessor/);
+  assert.throws(()=>batchPlan(ix,bad,groups),/ambiguous predecessor/);
+ }
+});
+
+test('同じ値を保留した二部署の一括交代は先行分の旧履歴と登録根拠を照合する',t=>{
+ const {index,tree,groups,path}=collisionFixture(t);
+ index.urlIdPairs.push({...index.urlIdPairs[2],workspace:'c'.repeat(64),event:'independent'});
+ const both=render(tree,index);
+ index.org_sha256=hash(both);
+ groups.push({name:board,from:url(2),to:url(5),date:groups[0].date,
+  steps:[{key:'DEV-033/8',previous:'取締役会1',successor:'取締役会2'}]});
+ const result=batchPlan(index,both,groups);
+ assert(split(result.tree).rows.every(r=>r[0]==='旧'));
+ assert.equal(lookupFolder(result.tree,path).status,'ambiguous');
+ const unproven={...index,urlIdPairs:index.urlIdPairs.filter(p=>p.event!=='same-0')};
+ assert.throws(()=>batchPlan(unproven,both,groups),/ambiguous predecessor/);
 });
