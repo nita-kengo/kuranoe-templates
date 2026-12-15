@@ -94,7 +94,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted,inEnvelope,compact=false,handover=false}]=data;
     const msg=typeof input==='string'?input.trim():'';
     const brief=!!(handover===true||origin?.succession||binding?.titleHint)&&!quoted&&!inEnvelope;
-    state=copy({revision,brief,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:(binding?.who==='取締役会'&&msg.length<=360&&(msg.endsWith('スレ、引継いたします。更新願います。')||msg.endsWith('スレ、新規着任いたします。更新願います。'))||msg.length<=12||(msg.length===13&&msg.endsWith('。')))?msg:'',
+    state=copy({revision,brief,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:open.commandInput?open.commandInput(msg,binding?.who):(binding?.who==='取締役会'&&msg.length<=360&&(msg.endsWith('スレ、引継いたします。更新願います。')||msg.endsWith('スレ、新規着任いたします。更新願います。'))||msg.length<=12||(msg.length===13&&msg.endsWith('。')))?msg:'',
      context:{stamp,awaitingNumber,quoted,inEnvelope}},seen:previous,receipts:[]});
     await connect();
     const out=inspect(session.view,true);

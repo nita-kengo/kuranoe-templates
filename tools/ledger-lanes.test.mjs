@@ -1103,18 +1103,18 @@ test('DEV-033 交代一括入口は再接続でも同じ原文を一度だけ届
 
 test('順次進行の短い入口で数値一覧の保存と再利用、ヘルプ、固定後の再集計なしを確認',async t=>{
  const f=await callFixture(t,'new'),{settings,x}=f,k=await f.make();
- const first=await k.begin('１。',settings);
+ const first=await k.begin('１。 // 保存する一覧のための長めのコメント',settings);
  assert.equal(first.command,'overview',JSON.stringify(first).slice(0,200));
  assert(first.savedOne?.complete,JSON.stringify(first.savedOne));assert.equal(first.savedOne.count,4);
  const end=await k.end();assert.equal(end.status,'checked');
- const info=await k.begin('--?',settings);assert.equal(info.command,'help');assert.match(info.detail,/順次進行、/);
+ const info=await k.begin('--?//説明が必要',settings);assert.equal(info.command,'help');assert.match(info.detail,/順次進行、/);
  assert.equal((await k.series()).status,'stopped');await k.end();
- const begin=await k.begin('順次進行、',settings);
+ const begin=await k.begin('順次進行、　// 20261215-090000-12345678',settings);
  assert.equal(begin.command,'series',JSON.stringify(begin).slice(0,200));
  assert.equal(begin.series.source,'saved');assert.equal(begin.series.checked,end.savedOne.at);assert.equal(begin.series.total,2);
  const reads=x.reads.length;
  const action=await f.reopen().series();
- assert.equal(action.task.body,'次');
+ assert.match(action.task.body,/^次 \/\/ \d{8}-\d{6}-[A-F0-9]{8}$/);
  const r=await f.reopen().series({type:'error',token:action.task.token,reason:'draft'});
  assert.equal(r.status,'stopped');assert.equal(r.remaining,2);
  assert.equal(x.reads.length,reads);assert.deepEqual(x.writes,[]);

@@ -99,7 +99,7 @@ function compile(source){
  };
  const header=rulesFor('常時'),stamp=sha(header);
  const prompt=header+'\n設定印 '+stamp;
- const program={routes,seconds,protected:rules.R19.match(/本人判断待ち|凍結/g),
+ const program={routes,seconds,comment:'//',protected:rules.R19.match(/本人判断待ち|凍結/g),
   scopes:Object.fromEntries(trace.map(t=>[t.id,[t.scope,t.action,t.sha256]])),
   priority:['引用・送り状','番号回答','単独合図','通常文'],start:'毎回',end:'明確な質問以外',repeat:'新着あり',
   permissions:{series:'series',help:'read',directory:'directory',overview:'read',next:'owner',other:'notify',selection:'notify'},stop:'正本参照',resume:'検証済み同版一式'};
@@ -111,8 +111,8 @@ function compile(source){
  return {version:sha(JSON.stringify(hashes)),hashes,stamp,prompt,cards,program,trace};
 }
 const GRAMMAR={
- 'R21':'b633f4e3c26c162005440371c0be38bd33841b73f346873af4591b2f99733f9f',
- 'R22':'f374e0babc71847dc6793cb1c97fa22276ebb0ae2aa4f0fc9b87b4e23df6543c',
+ 'R21':'7337b8fd126e7ef0a1f3eff8253a6e16e3d1b134b31ef433d1c16ed630c8d500',
+ 'R22':'1034f409b5f3022903b5ce2bdc608aaa5ea9a1b38752e9b51a2a8005ec48cb2e',
 
  "R08": "7f6f0bcfee5a79a4ca76fd5f24604ad55a3e98e9a4c47ce609d585f93a79691a",
  "R09": "f14e405595277074269551582254fc592e9e762ec86b6f0cc8c8070ce2351bcb",
@@ -136,8 +136,17 @@ function directoryCaller(text){
 }
 function classify(policy,input,{awaitingNumber=false,quoted=false,inEnvelope=false,who}={}){
  if(quoted||inEnvelope||typeof input!=='string')return 'other';
+ const text=input.trim(),{routes,comment}=policy.program;
+ // A single command may have a trailing line comment. Never rewrite prose,
+ // merge separate lines, or treat a numeric choice as a command.
+ const slash=text.indexOf(comment);
+ if(slash>=0&&!/[\r\n\u2028\u2029]/u.test(text)){
+  const key=text.slice(0,slash).replace(/[ \t　]+$/u,'');
+  const route=Object.hasOwn(routes,key)&&routes[key];
+  if(route)return awaitingNumber&&route.selection||route.owner&&route.owner!==who?'other':route.command;
+ }
  if(who==='取締役会'&&directoryCaller(input))return 'directory';
- const token=input.trim(),routes=policy.program.routes;
+ const token=text;
  const r=Object.hasOwn(routes,token)&&routes[token];
  return !r?'other':awaitingNumber&&r.selection?'selection':r.owner&&r.owner!==who?'other':r.command;
 }
@@ -158,7 +167,7 @@ function help(p,who){
   const words=Object.keys(p.program.routes).filter(s=>classify(p,s,{who})===command);
   if(!words.length)return '';
   return label+'　'+words.map(s=>'「'+s+'」').join(' ');
- }).filter(Boolean).join('\n')+'\n単独入力のみ。引用・説明文・送り状は対象外。番号での回答を求められた直後は一・１・1と二・２・2（句点付きも同じ）を選択として優先。';
+ }).filter(Boolean).join('\n')+'\n単独入力のみ。コマンド直後の // から行末まではコメント。例「次 // メモ」。改行後に本文があれば実行しない。引用・説明文・送り状は対象外。番号での回答を求められた直後は一・１・1と二・２・2（句点付きも同じ）を選択として優先。';
 }
 function plan(p,stamp,command,who){
  check(command!=='series'||who==='業務改善室','順次進行は業務改善室専用');

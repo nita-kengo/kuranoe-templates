@@ -10,6 +10,9 @@ const office='業務改善室',interval=600000;
 const direct=/^https:\/\/chatgpt\.com\/c\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const timestamp=t=>new Date(t+32400000).toISOString().slice(0,19).replace('T',' ')+' JST';
+const tagged=t=>'次 // '+new Date(t+32400000).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+
+ '-'+randomUUID().slice(0,8).toUpperCase();
+const cursor=r=>r.sent.length+(r.unconfirmed?.length??0);
 const position=(r,i)=>r.queue[i]?{number:i+1,name:r.queue[i].name}:null;
 const monotonic=()=>Number(process.hrtime.bigint()/1000000n);
 export function identify(s){
@@ -57,29 +60,41 @@ export function saveOne(s,{report,links}){
  return {at:snap.at,complete,count:rows.length};
 }
 function report(r){
- const i=r.sent.length;
+ const i=cursor(r);
  return {status:r.status,run:r.run,source:r.source,checked:r.at,total:r.queue.length,sent:r.sent,
-  remaining:r.queue.length-i,reason:r.reason??null,resume:position(r,i),uncertain:!!r.uncertain};
+  unconfirmed:r.unconfirmed??[],remaining:r.queue.length-i,reason:r.reason??null,resume:position(r,i),
+  uncertain:!!r.uncertain||!!r.unconfirmed?.length};
 }
 function stage(r,kind){
- const target=r.queue[r.sent.length];
+ const i=cursor(r),target=r.queue[i];
  r.pending={kind,token:randomUUID()};
- return {status:'browser',task:{...r.pending,run:r.run,number:r.sent.length+1,source:office,
-  name:target.name,url:target.url,body:'次',...(kind==='open'?{}:{baseline:r.baseline})}};
+ return {status:'browser',task:{...r.pending,run:r.run,number:i+1,source:office,
+  name:target.name,url:target.url,body:r.body,...(kind==='open'?{}:{baseline:r.baseline})}};
 }
 function end(r,reason,uncertain=false){
  r.status=reason?'stopped':'completed';r.reason=reason;r.uncertain=uncertain;r.pending=null;return report(r);
 }
 const waitTime=(r,now,tick)=>r.last==null?0:Math.max(0,r.last+interval-now,r.tick+interval-tick);
+function finishTarget(r,now,tick,confirmed){
+ const item=r.queue[cursor(r)];
+ const row={name:item.name,at:timestamp(now),body:r.body};
+ if(confirmed)r.sent.push({...row,time:r.pending.kind==='history'?'履歴確認時刻':'投稿確認時刻'});
+ else r.unconfirmed.push({...row,reason:'投稿未確認・再送禁止'});
+ // An uncertain click consumes its slot and the entire cooldown as well.
+ r.last=now;r.tick=tick;r.pending=null;r.resets=0;delete r.baseline;delete r.body;
+ return advance(r,{type:'next'},now,tick);
+}
 function advance(r,event,now,tick){
  if(r.status!=='running'||event.type==='report')return report(r);
  if(event.type==='next'){
-  if(r.pending)return {status:'pending',phase:r.pending.kind,token:r.pending.token,...position(r,r.sent.length)};
-  if(r.sent.length===r.queue.length)return end(r,null);
+  const i=cursor(r);
+  if(r.pending)return {status:'pending',phase:r.pending.kind,token:r.pending.token,...position(r,i)};
+  if(i===r.queue.length)return end(r,null);
   const wait=waitTime(r,now,tick);
-  if(wait)return {status:'wait',ms:wait,next:position(r,r.sent.length)};
-  const item=r.queue[r.sent.length];
+  if(wait)return {status:'wait',ms:wait,next:position(r,i)};
+  const item=r.queue[i];
   if(!direct.test(item.url))return end(r,'直通先未確認');
+  r.body??=tagged(now);
   return stage(r,'open');
  }
  if(event.type==='abort'&&!r.pending)return end(r,errorReason(event));
@@ -100,23 +115,17 @@ function advance(r,event,now,tick){
   if(waitTime(r,now,tick))return end(r,'時計変動');
   return stage(r,'send');
  }
- if(p.kind==='send'&&(type==='uncertain'||type==='lost')){
-  if(type==='lost')r.failure='送信エラー';
-  return stage(r,'history');
- }
- if(type!=='posted'||event.before!==r.baseline.digest||event.count!==r.baseline.count+1)
-  return end(r,p.kind==='history'||type==='posted'?'投稿履歴で成否を判別できず・再送禁止':errorReason(event),
-   p.kind==='history'||type==='posted'||p.kind==='send'&&event.reason==='reset_failed');
- const item=r.queue[r.sent.length];
- // A recovered acknowledgement is timed from recovery, never the earlier click.
- r.sent.push({name:item.name,at:timestamp(now),time:p.kind==='history'?'履歴確認時刻':'投稿確認時刻'});
- r.last=now;r.tick=tick;r.pending=null;r.resets=0;delete r.baseline;
- if(r.failure)return end(r,r.failure);
- return advance(r,{type:'next'},now,tick);
+ if(p.kind==='send'&&(type==='uncertain'||type==='lost'))return stage(r,'history');
+ if(p.kind==='history'&&(type==='uncertain'||type==='lost'||type==='error'&&event.reason==='history'))
+  return finishTarget(r,now,tick,false);
+ if(type!=='posted')return end(r,errorReason(event),p.kind==='history'||event.reason==='reset_failed');
+ if(event.before!==r.baseline.digest||event.body!==r.body||event.matches!==1)
+  return end(r,'投稿証跡不一致・再送禁止',true);
+ return finishTarget(r,now,tick,true);
 }
 const validBaseline=x=>x&&Number.isSafeInteger(x.count)&&x.count>=1&&/^[a-f0-9]{16}$/.test(x.digest);
 function errorReason(e){
- return ({wrong_target:'宛先不一致',draft:'下書きあり',busy:'処理中',failed:'送信失敗',history:'履歴不足',
+ return ({wrong_target:'宛先不一致',draft:'下書きあり',busy:'処理中',failed:'送信失敗',history:'履歴不足',duplicate:'同一投稿あり・再送禁止',
   transport:'ブラウザ操作エラー',cancel:'中止',reset_failed:'ブラウザ復旧失敗'})[e.reason]||'操作エラー';
 }
 export function step(s,event,clock=()=>[Date.now(),monotonic()]){
@@ -125,11 +134,12 @@ export function step(s,event,clock=()=>[Date.now(),monotonic()]){
   if(event.type==='start'){
    if(old&&(old.status==='running'||old.uncertain))return {status:'blocked',previous:report(old)};
    const list=read('one');
+   if(old?.unconfirmed?.length&&list?.at===old.at)return {status:'blocked',previous:report(old),reason:'投稿未確認の一覧・再送禁止'};
    if(!list?.complete)return {status:event.fetched?'unavailable':'need_list'};
    const queue=list.rows.filter(x=>x.count>0).sort((a,b)=>b.count-a.count||a.index-b.index);
    const urls=queue.filter(x=>x.url).map(x=>x.url);
    const r={run:randomUUID(),revision:s.revision,at:list.at,source:event.fetched?'1':'saved',status:'running',
-    queue,sent:[],resets:0,last:old?.last??null,tick:old?.tick??null};
+    queue,sent:[],unconfirmed:[],resets:0,last:old?.last??null,tick:old?.tick??null};
    if(new Set(urls).size!==urls.length)end(r,'直通先の重複');
    if(!queue.length)end(r,null);
    write('current',r);

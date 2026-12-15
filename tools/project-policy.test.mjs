@@ -235,3 +235,21 @@ test('定型往復は着任・送信の双方に継続許可を表示し、通�
  assert.equal(policy.classify(p,'完了せり',{who:'取締役会'}),'other');
  assert.equal(policy.classify(p,'完了せり',{who:'開発統括'}),'other');
 });
+
+test('行末の // は使用可能な単独コマンドの直後だけ。本文・URL・別行・選択回答はそのまま',()=>{
+ for(const who of ['開発統括','業務改善室']){
+  const check=(text,want,ctx={})=>{
+   for(const value of [text,turn.commandInput(text,who)])
+    assert.equal(policy.classify(p,value,{who,...ctx}),want,text);
+  };
+  for(const [word,route] of Object.entries(p.program.routes)){
+   const want=route.owner&&route.owner!==who?'other':route.command;
+   for(const gap of ['',' ','　','\t'])check(word+gap+'// 任意のメモ https://example.org/x',want);
+  }
+  check(' 次。 // 20261215-170000-0123ABCD\r\n','next');
+  for(const s of ['https://a','通常文 // 例'])assert.equal(turn.commandInput(s,who),s);
+  check('次//','next');check('2','selection',{awaitingNumber:true});
+  for(const ctx of [{quoted:true},{inEnvelope:true},{awaitingNumber:true}])check('2 // 例','other',ctx);
+  for(const s of ['//次','次 / /','次 ／／例','次を // 例','次の話//続き','説明 次//例','「次//例」','https://example.org/次','次 // 例\n本文','次//例\r次','次 // 例\r\n一覧','次\n//例','次//例\u2028次','次 // x\u2029本文','10//例','--help記録//例'])check(s,'other');
+ }
+});

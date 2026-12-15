@@ -6,6 +6,7 @@ const {createHash,randomUUID}=require('node:crypto');
 const {mkdirSync,readFileSync,lstatSync}=require('node:fs');
 const {join,isAbsolute}=require('node:path');
 const check=require('./chat-post.cjs')(null);
+const policy=require('./project-policy.cjs');
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const direct=id=>'https://chatgpt.com/c/'+id;
 const stop=reason=>({status:'stopped',reason,retry:false});
@@ -43,7 +44,7 @@ function step({scope:s,permit:p,delivery:d,event:e={type:'open'}}){
   // A general permit cannot silently downgrade an office or queue operation.
   if(!['direct','response','appointment'].includes(p.purpose)||!p.key||
      /スレ、引継いたします。更新願います。$/u.test(p.body)||
-     /:handover-to-board$/.test(key)||/^(次|次の1件|次の一件|次の送り状|次に進みましょう|2|２|二)。?$/u.test(p.body)||
+     /:handover-to-board$/.test(key)||['next','series'].includes(policy.classify(policy.current(),p.body,{who:'業務改善室'}))||
      !proof&&!s.founder&&!r.current)return stop('purpose');
   const response=p.body==='完了せり',appointment=p.body.endsWith('スレ、新規着任いたします。更新願います。');
   if(response!== (p.purpose==='response')||appointment!== (p.purpose==='appointment')||

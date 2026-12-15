@@ -108,8 +108,8 @@ test('交代の一行は配達済みの提案と別途確認した宛先・許�
 test('順次進行は古い「次」と区別し、応答消失後は履歴だけを照合する',async()=>{
  const x=fixture(),url='https://chatgpt.com/c/00000000-0000-0000-0000-000000000005';
  x.url=url;x.history.push('直前の指示','次');const submit=chatPost({},x.tab);
- const task={number:5,source:'業務改善室',name:'ThreadDeck',url,body:'次',run:'test',token:'one',kind:'open'};
- for(const bad of [{source:'開発統括'},{body:'次。'},{url:'https://example.invalid/'}])
+ const task={number:5,source:'業務改善室',name:'ThreadDeck',url,body:'次 // 20261215-170000-12AB34CD',run:'test',token:'one',kind:'open'};
+ for(const bad of [{source:'開発統括'},{body:'次'},{body:'次。'},{url:'https://example.invalid/'}])
   assert.equal((await submit.series({...task,...bad})).type,'error');
  const {baseline}=await submit.series(task);
  assert.equal(baseline.count,2);x.lost=true;
@@ -118,9 +118,11 @@ test('順次進行は古い「次」と区別し、応答消失後は履歴だ�
  assert.equal((await submit.series(send)).type,'error');
  const history={...task,token:'three',kind:'history',baseline};
  assert.equal((await chatPost({},x.tab).series(history)).type,'posted');
- x.history.push('次');assert.equal((await chatPost({},x.tab).series(history)).type,'error');
+ x.history.push(task.body);assert.equal((await chatPost({},x.tab).series(history)).type,'error');
  x.history.splice(2,2);assert.equal((await chatPost({},x.tab).series(history)).type,'error');
- x.history.push('説明の次');assert.equal((await chatPost({},x.tab).series(history)).type,'error');
+ x.history.push('説明の'+task.body);assert.equal((await chatPost({},x.tab).series(history)).reason,'history');
+ x.tab.playwright.domSnapshot=async()=>{throw Error('snapshot timeout')};
+ assert.equal((await chatPost({},x.tab).series(history)).reason,'history');
  assert.equal(x.calls,1);
 });
 
@@ -193,7 +195,7 @@ test('分離実行、入力後の変更、古いトークン、同じ宛先へ�
  }
 });
 test('通常の明示許可と返信を区別し、交代届と巡回は汎用の送信許可で代用しない',t=>{
- for(const [body,purpose,allowed] of [['別件','direct',true],['次','direct',false],['完了せり','direct',false],
+ for(const [body,purpose,allowed] of [['別件','direct',true],['次','direct',false],['次 // time','direct',false],['完了せり','direct',false],
    [permit.body,'direct',false],['担当スレ、新規着任いたします。更新願います。','direct',false]]){
   const x=split(t);delete x.input.delivery;Object.assign(x.input.permit,{body,purpose});x.input.scope.resume.current=true;
   assert.equal(x.open().action==='inspect',allowed);
@@ -223,4 +225,29 @@ test('掲載前の定型依頼は照合済みの本人指定名のみ。入力�
  assert.equal(c.action,'click_once');assert(!x.click(fill.token).action);
  assert.equal(x.run('verify',c.token,{users:6,matches:1,lastUser:p.body}).status,'posted');
  assert.equal(x.open().existing,true);
+});
+
+test('本人欄が3件のまま移動しても投稿を検出し、15秒の待機終了後も再照合する',async()=>{
+ for(const delayed of [false,true]){
+  const x=fixture(),url=path(3).replace(base,'https://chatgpt.com');
+  x.url=url;x.history.push('次','次','次');
+  const p=x.tab.playwright,render=p.domSnapshot,submit=chatPost({},x.tab);
+  const task={source:'業務改善室',number:1,url,body:'次 // 20261215-170000-ABCD3210',kind:'open',token:'a',run:'run'};
+  let waited=false;
+  p.domSnapshot=async()=>{
+   if(x.history.length===4){
+    if(delayed&&!waited)return (await render()).split('- heading "You said:"').slice(0,4).join('- heading "You said:"');
+    x.history.shift();
+   }
+   return render();
+  };
+  p.getByText=(value,options)=>({waitFor:async o=>{
+   waited=true;assert.equal(o.timeoutMs,15000);assert.equal(value,task.body);assert(options.exact);throw Error('timeout');
+  }});
+  const {baseline}=await submit.series(task);assert.equal(baseline.count,3);
+  const r=await submit.series({...task,kind:'send',token:'b',baseline});
+  assert.equal(r.type,'posted');assert.equal(r.body,task.body);assert.equal(r.matches,1);
+  assert.equal(waited,delayed);assert.equal(x.history.length,3);assert.equal(x.calls,1);
+  assert.equal((await submit.series({...task,token:'c'})).reason,'duplicate');
+ }
 });

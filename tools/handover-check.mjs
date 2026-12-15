@@ -11,7 +11,7 @@ const read=file=>readFileSync(path(file),'utf8').replaceAll('\r\n','\n');
 const code='handover-flow.cjs',test='handover-flow.test.mjs';
 const contract=/^\/\/ handover-reviewed [0-9a-f]{64}$/m;
 const sections={
- 'PROJECT-RULES.md':['R01 ','R02 ','R04 ','R08 ','R12 ','R16 ','R17 ','R19 ','R20 ','R22 '],
+ 'PROJECT-RULES.md':['R01 ','R02 ','R04 ','R08 ','R12 ','R16 ','R17 ','R19 ','R20 ','R21 ','R22 '],
  'WORK-LEDGER.md':['担当リポジトリの照合','組織図と索引の自動同期','担当の引継ぎと検証','取締役会自身のスレ交代',
   '「次」の短い共通入口','新スレの直通URL','分離環境の直接投稿','新設部門の登録','定型往復の継続許可','組織図の即時更新','担当記録と復元','改名通知'],
  '../COMMON-DEVELOPMENT.md':['新環境で開発スレと受信箱を立ち上げる','DEV-048　引き継ぎ・組織図点検・送信結果の確認'],

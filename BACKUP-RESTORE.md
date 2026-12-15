@@ -58,7 +58,7 @@
 
 ### 順次進行とヘルプの復元
 
-確定版の tools 一式と同じ privateDir を使う。[順次進行](tools/WORK-LEDGER.md#順次進行)の保存先はブラウザ外の実行元別 progress.sqlite。ブラウザだけがリセットされたら同じ実行IDから復旧する。途中で新しい一覧・新規実行・古い控えに切り替えない。進捗を復元できない場合や投稿履歴の判別ができない場合は停止し、二重送信を避ける。復元試験は node --experimental-sqlite --test tools/series.test.mjs tools/project-policy.test.mjs tools/chat-post.test.mjs で行い、実チャットを使わない。「--help」で業務改善室だけに数字一覧・順次進行が表示されることを検査する。
+確定版の tools 一式と同じ privateDir を使う。[順次進行](tools/WORK-LEDGER.md#順次進行)の保存先はブラウザ外の実行元別 progress.sqlite。ブラウザだけがリセットされたら同じ実行IDから復旧する。途中で新しい一覧・新規実行・古い控えに切り替えない。進捗を復元できない場合は停止する。保存した識別子付きの全文が本人欄に1件あれば表示件数を問わず成功。成否不明なら未確認に分けて再送せず、10分以上空けて次へ進む。復元試験は node --experimental-sqlite --test tools/series.test.mjs tools/project-policy.test.mjs tools/chat-post.test.mjs で行い、実チャットを使わない。「--help」で業務改善室だけに数字一覧・順次進行が表示されることを検査する。
 
 ## Android署名鍵の復元
 

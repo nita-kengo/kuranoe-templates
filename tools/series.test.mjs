@@ -69,10 +69,11 @@ test('25スレの4件送信後、5番ThreadDeckの操作前リセット。ブラ
  assert.equal(result.sent.length,25);assert.equal(result.remaining,0);assert.equal(result.resume,null);
  assert.equal(result.sent[4].name,'ThreadDeck');assert.equal(result.sent[4].at,'2026-12-15 09:40:00 JST');
  assert.deepEqual(b.clicks.map(x=>x[0]),Array.from({length:25},(_,i)=>link(i+1)));
- assert(b.clicks.every(([,when,text],i)=>text==='次'&&(!i||when-b.clicks[i-1][1]>=600000)));
+ assert(b.clicks.every(([,when,text],i)=>/^次 \/\/ 20261215-\d{6}-[A-F0-9]{8}$/.test(text)&&(!i||when-b.clicks[i-1][1]>=600000)));
+ assert.equal(new Set(b.clicks.map(r=>r[2])).size,25);
  assert.deepEqual(x.make().read('series'),result);
 });
-test('送信直後リセットは履歴を確認し、機械的に再送しない。失敗・判別不能で全体停止',async t=>{
+test('送信直後リセットは履歴を確認し、機械的に再送しない。未確認は分離し明示的な失敗で停止',async t=>{
  for(const mode of ['confirmed','missing','error','lost']){
   const x=fixture(t),b=browserMock(x);saveOne(x.s,list(3));const k=x.make();
   await k.begin('順次進行',x.settings);let client=b.connect(),restored=0;
@@ -86,10 +87,15 @@ test('送信直後リセットは履歴を確認し、機械的に再送しな�
     }
     return client.series(task);
    }});
-  assert.equal(out.status,mode==='confirmed'?'completed':'stopped');
+  assert.equal(out.status,mode==='error'?'stopped':'completed');
   if(mode==='confirmed'){assert.equal(restored,1);assert.equal(b.clicks.length,3);assert.equal(out.sent[0].time,'履歴確認時刻')}
-  if(mode==='missing'){assert(out.uncertain);assert.equal(out.resume.number,1);assert.equal(out.remaining,3);assert.equal(b.clicks.length,0)}
-  if(mode==='lost'){assert.equal(out.resume.number,2);assert.equal(out.remaining,2);assert.equal(b.clicks.length,1)}
+  if(mode==='missing'){
+   assert(out.uncertain);assert.equal(out.resume,null);assert.equal(out.remaining,0);assert.equal(out.sent.length,2);
+   assert.equal(out.unconfirmed.length,1);assert.equal(out.unconfirmed[0].name,name(1));
+   assert.deepEqual(b.clicks.map(a=>a[0]),[link(2),link(3)]);assert.equal(b.clicks[0][1],Date.UTC(2026,11,15,0,10));
+   assert.equal(x.call({type:'start'}).status,'blocked');
+  }
+  if(mode==='lost'){assert.equal(out.reason,null);assert(!out.uncertain);assert.equal(out.sent[0].time,'履歴確認時刻');assert.equal(b.clicks.length,3)}
   if(mode==='error'){assert.equal(out.reason,'送信失敗');assert.equal(b.clicks.length,0)}
  }
 });
@@ -108,7 +114,7 @@ test('同数は表示順、ゼロを除く。異なる発言元・欠損・開�
  const baseline={count:3,digest:'b'.repeat(16)};
  const ready={type:'ready',token:a.task.token,baseline,run};
  const send=x.call(ready);assert.equal(x.call(ready).status,'stale');
- assert.equal(x.call({type:'posted',token:send.task.token,before:baseline.digest,count:4,run}).ms,600000);
+ assert.equal(x.call({type:'posted',token:send.task.token,before:baseline.digest,body:send.task.body,matches:1,run}).ms,600000);
  x.advance(700000,599999);assert.equal(next().ms,1);
  x.advance(1);assert.equal(next().task.name,name(4));
 });
@@ -129,5 +135,25 @@ test('待機中のリセットは残時間だけ待つ。通常の待機エラ�
   }});
   assert.equal(result.status,reset?'completed':'stopped');assert.equal(result.sent.length,reset?2:1);
   if(reset)assert.equal(b.clicks[1][1]-b.clicks[0][1],600000);
+ }
+});
+
+test('確認待ちから履歴へ同じ全文を引き継ぐ。宛先や証跡が異なると成功にしない',t=>{
+ for(const mode of ['confirmed','wrong_target','wrong_body','missing']){
+  const x=fixture(t);saveOne(x.s,list(2));const {run}=x.call({type:'start'});
+  const open=x.call({type:'next',run}).task,baseline={count:3,digest:'a'.repeat(16)};
+  const send=x.call({type:'ready',baseline,run,token:open.token}).task;
+  const h=x.call({type:'uncertain',token:send.token,run}).task;
+  assert.equal(h.kind,'history');assert.equal(h.body,open.body);assert.equal(h.body,send.body);
+  const event=mode==='wrong_target'?{type:'error',reason:mode}:mode==='missing'?{type:'error',reason:'history'}:
+   {type:'posted',body:mode==='confirmed'?h.body:'次',matches:1,before:baseline.digest};
+  const a=x.call({...event,token:h.token,run});
+  if(mode.startsWith('wrong')){assert.equal(a.status,'stopped');assert.equal(a.sent.length,0);continue}
+  assert.equal(a.ms,600000);
+  const r=x.call({type:'report',run});
+  assert.equal(r.remaining,1);assert.equal(r.reason,null);assert.equal(r.uncertain,mode==='missing');
+  assert.equal((mode==='missing'?r.unconfirmed:r.sent)[0].body,h.body);
+  x.advance(599999);assert.equal(x.call({type:'next',run}).ms,1);
+  x.advance(1);assert.equal(x.call({type:'next',run}).task.number,2);
  }
 });

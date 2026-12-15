@@ -183,11 +183,11 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   return execute(items.length?{action:'receiveMany',data:records.length?{items,records}:{items}}:
    {action:'record',data:{records}});
  }
- // Only the full current user turn can be a command. Long messages
- // cannot match. Do not transfer their contents to the local classifier.
+ // Pass only a bounded classification key, keeping line boundaries and
+ // the marker for a possible comment. The original chat stays intact.
  function forMessage(input,{awaitingNumber=false,quoted=false,inEnvelope=false}={},cursor,previous=[],stamp,memo){
-  const text=typeof input==='string'?input.trim():'';
-  return inspect('check',cursor,previous,{stamp,text:(origin?.designatedOwner==='取締役会'&&text.length<=360&&(text.endsWith('スレ、引継いたします。更新願います。')||text.endsWith('スレ、新規着任いたします。更新願います。'))||text.length<=12||(text.length===13&&text.endsWith('。')))?text:'',
+  const text=module.exports.commandInput(input,origin?.designatedOwner);
+  return inspect('check',cursor,previous,{stamp,text,
    options:{awaitingNumber:!!awaitingNumber,quoted:!!quoted,inEnvelope:!!inEnvelope}},memo);
  }
  async function begin(message,{stamp,...context}={},cursor,previous=[]){
@@ -195,7 +195,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   const started=Date.now();
   // A fresh full view is required to accept a contiguous inbox, including
   // previously seen letters. No additional subprocess or routing lookup.
-  const memo={stamp,rememberOne:input.who==='業務改善室'&&typeof message==='string'&&/^[1１]。?$/.test(message.trim())};
+  const memo={stamp,rememberOne:input.who==='業務改善室'&&/^[1１]。?(?:[ \t　]*\/\/[^\r\n\u2028\u2029]*)?$/u.test(module.exports.commandInput(message,input.who))};
   const {plan,...first}=await forMessage(message,context,undefined,previous,stamp,memo);
   if(!plan?.version)throw Error('正本参照・自動処理停止。規則と確定版を照合してください');
   if(first.command==='help'&&first.greeting){
@@ -374,6 +374,22 @@ module.exports.outbox=function outbox(host,input,notify){
   return {status:r.status,key:d.key,...(d.boardAction?{boardAction:d.boardAction}:{})};
  }
  return {send,sent:key=>receipts.get(key)};
+};
+
+// Only carry a bounded candidate and the marker into the private classifier.
+// Keep the marker: a choice with trailing prose is not a bare numeric reply.
+module.exports.commandInput=function commandInput(value,who){
+ const text=typeof value==='string'?value.trim():'';
+ const short=s=>s.length<=12||s.length===13&&s.endsWith('。');
+ if(short(text))return text;
+ const slash=text.indexOf('//');
+ if(slash>=0&&!/[\r\n\u2028\u2029]/u.test(text)){
+  const left=text.slice(0,slash).replace(/[ \t　]+$/u,'');
+  if(short(left))return left+'//';
+ }
+ const request=who==='取締役会'&&text.length<=360&&
+  (text.endsWith('スレ、引継いたします。更新願います。')||text.endsWith('スレ、新規着任いたします。更新願います。'));
+ return request?text:'';
 };
 
 // One session per actual user message. No message body grants permission.
