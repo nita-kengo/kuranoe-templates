@@ -15,7 +15,14 @@ function chatPost(browser,existingTab) {
      !Number.isSafeInteger(waitMs)||waitMs<100||waitMs>300000)throw Error('invalid permit');
   return {m,a,fingerprint:JSON.stringify([source,url,title,body])};
  }
- function submit({key,url,title,body,authorized,source,waitMs=180000}) {
+ // Predecessor recovery must recheck its pending operation before each
+ // browser action. A direct submit cannot perform those ledger checks.
+ const reserved=p=>p?.policy==='R17'||p?.purpose==='predecessor'||
+  typeof p?.key==='string'&&p.key.startsWith('predecessor:')||
+  typeof p?.body==='string'&&p.body.includes('の未確定送信について、前任スレで原要求と予約・全宛先の記録を照合してください。');
+ function submit(permit) {
+  if(reserved(permit))throw Error('use verified predecessor steps');
+  const {key,url,title,body,authorized,source,waitMs=180000}=permit;
   const {m,fingerprint}=validate({key,url,title,body,authorized,source,waitMs});
   if(jobs.has(key)){
    const old=jobs.get(key);
@@ -93,6 +100,7 @@ function chatPost(browser,existingTab) {
   return {key:post.key,url:post.url,source:post.source,body:post.body,title:permit.title,authorized:true};
  }
  submit.handover=(receipt,permit)=>submit(handoverPermit(receipt,permit));
+ submit.reservedRecovery=reserved;
  // Pure checks shared with the split host. No browser access or submission.
  submit.validate=(permit,receipt)=>{
   const input=receipt?handoverPermit(receipt,permit):permit;

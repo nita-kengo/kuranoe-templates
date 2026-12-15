@@ -18,6 +18,14 @@ function step({scope:s,permit:p,delivery:d,event:e={type:'open'}}){
     !/^[a-f0-9]{40}$/.test(s.revision)||typeof key!=='string'||key.length>256||
     !p.title||!p.body||p.body.length>1000||p.body==='次'||!s.checked)return stop('permit');
  const r=s.resume;
+ const recovery=p.policy==='R17'&&p.purpose==='predecessor';
+ if(recovery){
+  if(!s.transition||s.founder||s.acting||d||gate.project!==s.project||
+     !p.facts?.historyClear||key!=='predecessor:'+p.facts.operation||
+     !proof&&(JSON.stringify(s.recoveryPermit)!==JSON.stringify(p)||r?.current!==false||
+      r.expectedOffice!==p.facts.expectedOffice||r.frozenJobs?.includes(p.facts.key.split('/')[0])))
+   return stop('recovery_evidence');
+ }else if(s.transition||check.reservedRecovery(p))return stop('recovery_required');
  if(!proof&&p.policy==='R16'&&s.directoryChecked!==true)return stop('directory_evidence');
  if(s.founder){
   if(p.policy!=='R16'||p.direction!=='appointment'||p.purpose!=='appointment'||d||
@@ -26,8 +34,9 @@ function step({scope:s,permit:p,delivery:d,event:e={type:'open'}}){
   // The first paired DEV-033 letter itself creates an empty job shell.
   // Only this verified mail is actionable. Do not mutate or resolve that job.
   const paired=s.directoryChecked===true&&p.policy==='R16'&&/^DEV-033\/[1-9]\d*$/.test(p.facts?.key);
+  const allowedJob=recovery?p.facts.key.split('/')[0]:paired?'DEV-033':null;
   if(!r||r.who!==s.owner||r.busy||r.frozen!==false||!Array.isArray(r.unconfirmed)||
-     r.unconfirmed.some(job=>!paired||job!=='DEV-033'))return stop('registration');
+     r.unconfirmed.some(job=>!allowedJob||job!==allowedJob))return stop('registration');
  }
  if(d){
   const suffix='スレ、引継いたします。更新願います。';
@@ -40,7 +49,7 @@ function step({scope:s,permit:p,delivery:d,event:e={type:'open'}}){
      r.linkCheck?.reviewer!=='取締役会'||r.notice?.recipient!=='取締役会'||r.notice.key!==d.key||
      r.notice.subject!=='件名　通常交代届　'+title||r.expectedOffice!==d.office.operation||
      r.noticeDigest!==hash(d.original)))return stop('notice');
- }else{
+ }else if(!recovery){
   // A general permit cannot silently downgrade an office or queue operation.
   if(!['direct','response','appointment'].includes(p.purpose)||!p.key||
      /スレ、引継いたします。更新願います。$/u.test(p.body)||
@@ -52,7 +61,8 @@ function step({scope:s,permit:p,delivery:d,event:e={type:'open'}}){
      appointment&&(p.delivered!==true||s.owner==='取締役会'||(!proof&&!s.founder&&r.reviewerUrl!==direct(to))))return stop('purpose');
  }
  const uid=hash(JSON.stringify([s.ownerId,key])),dest=hash(to);
- const binding=hash(JSON.stringify([s.revision,s.owner,s.ownerId,fingerprint,d?.key,d?.office?.operation,p.purpose]));
+ const binding=hash(JSON.stringify([s.revision,s.owner,s.ownerId,fingerprint,d?.key,d?.office?.operation,p.purpose,
+  ...(recovery?[p.facts.expectedOffice]:[])]));
  const dir=join(s.privateDir,'chat-steps');
  mkdirSync(dir,{recursive:true,mode:0o700});
  if(!lstatSync(dir).isDirectory())return stop('directory');

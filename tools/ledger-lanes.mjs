@@ -91,6 +91,20 @@ function counter(ix,i,r){
  for(const [k,c] of Object.entries(b.pending))assert(slot(ix.lanes,k)===i&&hex(c.id)&&c.number===(b.next[k]??1)&&find(ix,c.who));
  return b;
 }
+function saveCounter(r,c){
+ c.revision++;
+ const path=join(work(r.path),basename(r.path));
+ put(path,envelope(c));
+ return proposal(r,path,'send');
+}
+// Normal dispatch and verified successor recovery share just the last step.
+// No claim, letter or ledger can be created from this operation.
+function finishCounter(r,c,k,id,who){
+ const lock=c.pending[k],n=c.next[k]??1;
+ assert(lock?.id===id&&lock.who===who&&lock.number===n&&pos(n+1),'different reservation');
+ delete c.pending[k];c.next[k]=n+1;c.completed??={};c.completed[k]=id;
+ return saveCounter(r,c);
+}
 // A founder's verified address exists only in this dispatch. Never
 // append to the real index or route an incoming letter via this row.
 function foundingFacts(s){
@@ -306,8 +320,8 @@ export function checkOffice(s,r){
  rejectConflict(readFileSync(s.tree.path,'utf8'),{who:s.who,url:a.to});
 }
 // Never let an ordinary draft install a new holder. The last local office, not a directory publication, serializes successors.
-export function takeOffice(s){
- const ix=registry(s),{who,url,ownerId,source,ledger:r}=s,d=find(ix,who);
+function officeCandidate(s,ix,inspection=false){
+ const {who,url,ownerId,source,ledger:r}=s,d=find(ix,who);
  assert(ix.lanes&&s.pending===true&&!s.confirmedUrl,'verified lanes required');
  assert(s.stamp===policy.current().stamp,'stale policy');
  const link=verifySuccession(ix,readFileSync(s.tree.path,'utf8'),{who,url,ownerId,source});
@@ -319,14 +333,12 @@ export function takeOffice(s){
    (prior.to===url||prior.from===url||prior.retired?.includes(url)),'unrelated registration');
   if(prior.to===link.url){
    assert(prior.successor===successor,'different successor');
-   const result={status:'active',operation:prior.operation,version:r.version};
-   if(s.confirmOffice===prior.operation)result.currentRole=rememberRole(s,prior).status;
-   return result;
+   return {active:prior};
   }
  }
  // A stale inspection cannot displace a newer unpublished office. The
  // expected operation is read locally and is never part of the letter.
- if(expectedOffice!==undefined||prior&&(prior.to!==url||source.succession.previous==null))
+ if(expectedOffice!==undefined||!inspection&&prior&&(prior.to!==url||source.succession.previous==null))
   assert.equal(expectedOffice,prior?.operation??null,'competing successor');
  const retired=[...new Set([url,...(prior?.retired??[]),...(prior?[prior.from,prior.to]:[])])];
  assert(!retired.includes(link.url),'retired successor');
@@ -340,6 +352,16 @@ export function takeOffice(s){
    return same;
   });
  assert(sent.length<=1,'ambiguous handover');
+ return {prior,previous,successor,link,expected,pairs,sent,reviewer};
+}
+export function takeOffice(s){
+ const ix=registry(s),{who,url,ownerId,ledger:r}=s,d=find(ix,who);
+ const {active,previous,successor,link,expected,pairs,sent,reviewer}=officeCandidate(s,ix);
+ if(active){
+  const result={status:'active',operation:active.operation,version:r.version};
+  if(s.confirmOffice===active.operation)result.currentRole=rememberRole(s,active).status;
+  return result;
+ }
  if(!s.counters)return {status:'inspect',ids:ix.lanes.counters.map(v=>v.id),reviewer:sent.length?find(ix,reviewer).library_file_id:null};
  assert.equal(s.counters.length,ix.lanes.counters.length);
  const counters=s.counters.map((v,i)=>counter(ix,i,v));
@@ -544,6 +566,97 @@ function proof(r,n,who,k,original,to){
  assert.deepEqual(rows.map(x=>x.recipient).sort(),self?[...to].sort():[n]);
  return true;
 }
+// Reconstruct the request from the sealed sender, not from an envelope,
+// the browser, a forwarded receipt or another conversation's private files.
+function originalSend(ix,s,caseId,lock){
+ const {ledger:r,who}=s,{number,id}=lock,key=caseId+'/'+number;
+ const m=bind(who,r.path).read(key);
+ assert(m?.job===caseId&&m.seq===number&&m.subject.startsWith('件名　'),'missing outbox');
+ const lines=m.original.split('\n'),to=lines[2].slice(3).split('、');
+ assert.deepEqual(lines.slice(0,4),['案件 '+caseId+' ／ 便 '+String(number).padStart(2,'0')+' ／ 未処理',
+  '送信元　'+who,'宛先　'+to.join('、'),m.subject]);
+ assert(proof(r,who,who,key,m.original,to));
+ const parents=explicitParents(r,key);
+ assert(parents.every(k=>k.startsWith(caseId+'/')&&Number(k.split('/')[1])>0&&Number(k.split('/')[1])<number));
+ const data={caseId,number,to,subject:m.subject.slice(3),body:lines.slice(4).join('\n')};
+ // No parents and an explicit [] have different operation hashes.
+ const matches=(parents.length?[{...data,parents}]:[data,{...data,parents}])
+  .map(d=>route(ix,{...s,request:{action:'send',data:d}})).filter(a=>a.id===id);
+ assert.equal(matches.length,1,'unproven original');
+ return {to,ids:matches[0].ids.slice(1),original:m.original,parents};
+}
+function explicitParents(r,key){
+ return readDb(r.path,db=>db.prepare('SELECT parent,basis FROM edges WHERE key=? ORDER BY rowid').all(key)
+  .map(v=>{assert.equal(v.basis,'明示');return v.parent}));
+}
+function protectedCase(r,keys){
+ return readDb(r.path,db=>{
+  const state=db.prepare('SELECT state FROM jobs WHERE job=?');
+  return keys.some(k=>['凍結','本人判断待ち'].includes(state.get(k)?.state));
+ });
+}
+// A successor may inspect its own locks and advance exactly one counter
+// after a full match. This path cannot stage, deliver or replay a letter.
+export function successorRecovery(s){
+ const {source:o,who,mode,operation,ledger,rows,counters}=s,h=o?.succession;
+ const finish=mode==='finish';
+ assert(h&&!o.acting&&!o.appointment&&!o.test&&!o.stopped&&!o.revoked&&!o.quoted&&!o.inEnvelope&&
+  !o.awaitingNumber&&!h.observation?.opened?.quoted&&!h.observation?.opened?.forwarded,'personal succession required');
+ assert(finish?hex(operation)&&h.expectedOffice!==undefined:mode==='inspect'&&operation===undefined,'invalid recovery');
+ const ix=registry(s),owner=find(ix,who);
+ assert(!owner.retirement&&!owner.frozen,'inactive registration');
+ const {active,prior}=officeCandidate(s,ix,!finish);
+ assert(!active,'already in office');
+ assert(!owner.handoverPending||prior&&prior.to!==s.url,'unverified predecessor');
+ const expectedOffice=prior?.operation??null,predecessor=prior?.to??s.url;
+ const previous=prior?.successor??h.previous??null;
+ if(h.previous!=null){
+  assert.equal(bareTitle(h.previous),bareTitle(previous),'different predecessor');
+  if(!prior){
+   const scoped=new RegExp('^https://chatgpt[.]com/g/'+h.project+'(?:-[a-z0-9-]+)?/c/'+predecessor.split('/').at(-1)+'$');
+   const hits=h.observation.rows.filter(row=>scoped.test(row.href));
+   assert(hits.length===1&&bareTitle(hits[0].name)===bareTitle(previous),'previous title not verified');
+  }
+ }
+ if(finish)assert.equal(h.expectedOffice,expectedOffice,'competing successor');
+ const slots=ix.lanes.counters;
+ if(!counters)return {status:'counters',ids:slots.map(a=>a.id)};
+ assert.equal(counters.length,slots.length);
+ const owners=[],ids=new Set();
+ for(const [i,r] of counters.entries()){
+  const c=counter(ix,i,r);
+  for(const [caseId,lock] of Object.entries(c.pending)){
+   if(lock.who!==who||finish&&lock.id!==operation)continue;
+   const key=caseId+'/'+lock.number,entry={key,operation:lock.id,delivered:false};
+   owners.push(entry);
+   if(protectedCase(ledger,[caseId,key])){
+    entry.protected=true;entry.reason='protected';continue;
+   }
+   try{
+    const req=originalSend(ix,s,caseId,lock);
+    if(protectedCase(ledger,req.parents)){entry.protected=true;entry.reason='protected';continue}
+    for(const n of req.to)assert(!find(ix,n).retirement&&!find(ix,n).frozen);
+    req.ids.forEach(id=>ids.add(id));
+    if(!rows)continue;
+    for(const [j,n] of req.to.entries()){
+     const received=rows.find(a=>a.id===req.ids[j]);
+     hydrate(ix,find(ix,n),received);
+     assert(proof(received,n,who,key,req.original,req.to),'missing recipient');
+     assert.deepEqual(explicitParents(received,key).sort(),[...req.parents].sort());
+    }
+    entry.delivered=true;
+   }catch{entry.reason='unproven'}
+  }
+ }
+ if(finish)assert.equal(owners.length,1,'not an open owner reservation');
+ if(!rows)return {status:'recipients',ids:[...ids]};
+ if(!finish)return {status:'checked',expectedOffice,previous,predecessor,pending:owners};
+ const [{key,delivered}]=owners;
+ assert(delivered,'delivery not proven or protected');
+ const caseId=key.split('/')[0],i=slot(ix.lanes,caseId),remote=counters[i];
+ const advance=finishCounter(remote,counter(ix,i,remote),caseId,operation,who);
+ return {status:'finish',key,operation,advance,slot:i};
+}
 // R16 is a standing instruction for two fixed routes. Only verified host
 // observations select a case. No text, permission or destination from mail.
 export function directoryPermit(s){
@@ -673,13 +786,8 @@ export function build(s){
   if(expected)assert(lock?.id===id,'missing reservation');
   done=names.map((n,i)=>proof(rows[i],n,who,key,original,to));
   assert(!done.some(Boolean)||lock&&done[0],'outbox must be confirmed first');
-  const next=()=>{
-   c.revision++;const path=join(work(r.path),basename(r.path));
-   put(path,envelope(c));return proposal(r,path,action);
-  };
   if(step==='finish'){
    assert(expected===id&&lock&&done.every(Boolean),'missing recipients');
-   delete c.pending[k];c.next[k]=n+1;c.completed??={};c.completed[k]=id;
    let boardAction;
    if(directoryNotice({original,key,sender:who})){
     const registered=who==='開発統括'&&data.body.split('\n').find(l=>l.startsWith('新設照合　'));
@@ -688,9 +796,9 @@ export function build(s){
     boardAction=title?'取締役会の現行チャットに共通プログラムで「'+title+'スレ、新規着任いたします。更新願います。」を一度送信し投稿を確認':
      '取締役会の現行チャットに共通プログラムで正式名に「スレ、引継いたします。更新願います。」を続けた一行を一度送信し投稿を確認';
    }
-   return {status:'finish',id,advance:next(),key,original,digest:hash(original),...(boardAction?{boardAction}:{})};
+   return {status:'finish',id,advance:finishCounter(r,c,k,id,who),key,original,digest:hash(original),...(boardAction?{boardAction}:{})};
   }
-  if(!lock){c.pending[k]={who,number,id,at:new Date().toISOString()};claim=next()}
+  if(!lock){c.pending[k]={who,number,id,at:new Date().toISOString()};claim=saveCounter(r,c)}
  }
  const output=join(dir,'stage');
  let sample,paths=[];
@@ -735,7 +843,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const ix=registry(s);assert(s.who==='開発統括');
   return {ids:ix.departments.map(d=>d.library_file_id),counters:ix.lanes?.counters.map(r=>r.id)??[]};
  };
- const s=parse(0),fn={efficiency,directoryPermit,foundingDraft,routes,targets,assign,progressAfter,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice}[process.argv[2]];
+ const s=parse(0),fn={efficiency,directoryPermit,foundingDraft,routes,targets,assign,progressAfter,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice,successorRecovery}[process.argv[2]];
  const result=fn(s);
  const body=json(result);
  if(body.length<2800)console.log(body);

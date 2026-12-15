@@ -51,7 +51,8 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   Function('module','exports',source)(m,m.exports);return m.exports;
  }));
  const [bridge,connect,writer,alert]=modules;
- const host=bridge({tools,effort,connect,writer,batchReads:true,codeDir:pkg.codeDir,auditPath:privateDir+'/operations.jsonl',origin,transferHelper});
+ const hostFor=source=>bridge({tools,effort,connect,writer,batchReads:true,codeDir:pkg.codeDir,auditPath:privateDir+'/operations.jsonl',origin:source,transferHelper});
+ const host=hostFor(origin);
  let checker;
  async function verifyRepositories(selection){
   try{
@@ -249,11 +250,43 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   try{return await host.directoryPermit({...input,stamp:origin.appointment?.stamp??stamp,request,facts})}
   catch{return {status:'stopped',reason:'directory_evidence',retry:false}}
  }
+ // No general resumeOwn, send or office activation during recovery.
+ async function successorRecovery(data,stamp){
+  const stop=reason=>({status:'stopped',reason,retry:false});
+  if(!transition||acting||origin.appointment||origin.stopped||origin.test||origin.revoked||!pkg.guides||
+     !/^[0-9a-f]{64}$/.test(stamp)||!data||typeof data!=='object'||Array.isArray(data))return stop('origin');
+  const {mode,operation,expectedOffice}=data,h=origin.succession;
+  const fields=mode==='inspect'?['mode']:['mode','operation','expectedOffice','authorized'];
+  if(mode==='request')fields.push('title','historyClear');
+  if(!['inspect','finish','request'].includes(mode)||Object.keys(data).some(k=>!fields.includes(k))||
+     fields.some(k=>!Object.hasOwn(data,k)))return stop('request');
+  if(mode==='inspect')return host.successorRecovery({...input,mode,stamp});
+  if(data.authorized!==true||typeof operation!=='string'||!/^[0-9a-f]{64}$/.test(operation)||
+     !(expectedOffice===null||typeof expectedOffice==='string'&&/^[0-9a-f]{64}$/.test(expectedOffice))||
+     h.expectedOffice!==undefined&&h.expectedOffice!==expectedOffice)return stop('approval');
+  // Preserve the actual source. Fence against the reviewed predecessor,
+  // including the initial transition for which expectedOffice is null.
+  const scoped=hostFor({...origin,succession:{...h,expectedOffice}});
+  if(mode==='finish')return scoped.successorRecovery({...input,mode,stamp,operation});
+  const view=await scoped.successorRecovery({...input,stamp,mode:'inspect'});
+  return module.exports.predecessorPermit(input,origin,view,data);
+ }
  async function postStep({permit,delivery,event},seen,stamp,request){
   const standing=permit?.policy==='R16',founder=!!origin.appointment;
-  if(!origin.conversationUrl||transition||founder&&!standing||origin.stopped||origin.test||origin.revoked)
+  const recovery=permit?.policy==='R17'&&permit.purpose==='predecessor';
+  if(!origin.conversationUrl||transition!==recovery||recovery&&(delivery||founder)||founder&&!standing||origin.stopped||origin.test||origin.revoked)
    return {status:'stopped',reason:'origin',retry:false};
   const proof=event?.type==='verify';
+  let recoveryPermit;
+  if(recovery&&!proof){
+   // Never dispatch a mode supplied by the caller of postStep.
+   const facts=permit.facts;
+   const fresh=await successorRecovery({mode:'request',operation:facts?.operation,expectedOffice:facts?.expectedOffice,
+    authorized:permit.authorized,title:permit.title,historyClear:facts?.historyClear},stamp);
+   if(fresh.status!=='ready'||JSON.stringify(fresh.permit)!==JSON.stringify(permit))
+    return {status:'stopped',reason:'recovery_evidence',retry:false};
+   recoveryPermit=fresh.permit;
+  }
   if(standing&&!proof){
    const fresh=await directoryPermit(permit.facts,stamp,request);
    if(fresh.status!=='ready'||JSON.stringify(fresh.permit)!==JSON.stringify(permit)||
@@ -263,12 +296,13 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   if(!proof&&!founder&&(v.status!=='checked'||v.incomplete?.length||v.alerts&&(v.alerts.status!=='checked'||v.alerts.fresh?.length)))
    return {status:'stopped',reason:'review',retry:false};
   const scope={owner:input.who,ownerId:input.ownerId,source:origin.conversationUrl,acting,
-   revision,privateDir,checked:true,resume:v?.resume,founder,directoryChecked:standing&&!proof};
+   revision,privateDir,checked:true,resume:v?.resume,founder,directoryChecked:standing&&!proof,
+   ...(recovery?{transition:true,project:origin.succession.project,recoveryPermit}:{})};
   const cmd='node --experimental-sqlite --disable-warning=ExperimentalWarning '+quote(pkg.codeDir+'/chat-step.cjs')+
    " <<'POST'\n"+JSON.stringify({scope,permit,delivery,event})+"\nPOST";
   return JSON.parse(await shell(cmd));
  }
- return {efficiency:period=>host.efficiency({...input,period}),directoryPermit,postStep,seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
+ return {efficiency:period=>host.efficiency({...input,period}),directoryPermit,successorRecovery,postStep,seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
   ...module.exports.outbox(host,input,onHandoverDelivery),
   async changed(versions){
    const {org,idx}=input.pins;
@@ -345,6 +379,34 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    return {status:r.status,attempt:r.attempt,version:r.tree?.version??r.version,operation:r.operation};
   },
   finish:(cursor,previous)=>inspect('check',cursor,previous)};
+};
+
+// The source and the recipient are host and ledger observations, never the
+// URLs, sender or body of a received letter. The former holder can be newer
+// than the directory entry when two appointments follow each other quickly.
+module.exports.predecessorPermit=function predecessorPermit(input,origin,view,data){
+ const stop=()=>({status:'stopped',reason:'recovery_evidence',retry:false});
+ const h=origin?.succession;
+ if(!h||origin.kind!=='manual'||origin.designatedOwner!==input.who||h.ownerId!==input.ownerId||
+    !h.successor||h.confirmedTitle!==h.successor||!/^g-p-[a-f0-9]{32}$/.test(h.project)||
+    data?.mode!=='request'||data.authorized!==true||data.historyClear!==true||
+    view?.status!=='checked'||view.expectedOffice!==data.expectedOffice||!Array.isArray(view.pending))return stop();
+ const {operation,expectedOffice,title}=data;
+ const rows=view.pending.filter(p=>p.operation===operation),item=rows[0];
+ const direct=/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+ const bare=t=>t.replace(/^[○◯〇●◎❍■□◆◇★☆]+/u,'');
+ if(rows.length!==1||item.delivered!==false||item.protected||item.reason==='protected'||
+    !/^[A-Z][A-Z0-9-]*-\d+\/[1-9]\d*$/.test(item.key)||!direct.test(origin.conversationUrl)||
+    !direct.test(view.predecessor)||view.predecessor===origin.conversationUrl||
+    expectedOffice===null&&view.predecessor!==input.url||
+    typeof title!=='string'||!bare(title)||title!==title.trim()||title.length>256||
+    /[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]|(?:…|\.\.\.)$/u.test(title)||
+    bare(title)===bare(h.successor)||view.previous!=null&&bare(title)!==bare(view.previous))return stop();
+ const scoped=url=>url.replace('/c/','/g/'+h.project+'/c/');
+ return {status:'ready',permit:{policy:'R17',purpose:'predecessor',authorized:true,key:'predecessor:'+operation,
+  source:scoped(origin.conversationUrl),url:scoped(view.predecessor),title,
+  body:item.key+'の未確定送信について、前任スレで原要求と予約・全宛先の記録を照合してください。再送・予約解除・他の業務は行わず、全宛先への配達を確認できた場合だけ元の採番を確定し、再読してください。',
+  facts:{operation,expectedOffice,historyClear:true,key:item.key}}};
 };
 
 // Keep the entire verified receipt for private follow-up, and emit just

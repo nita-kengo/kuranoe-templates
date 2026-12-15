@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import chatPost from './chat-post.cjs';
+import openTurn from './turn.cjs';
 const base='https://chatgpt.com/g/g-p-'+'a'.repeat(32);
 const path=n=>base+'/c/00000000-0000-0000-0000-'+String(n).padStart(12,'0');
 const permit={key:'sample/1',body:'担当スレ、引継いたします。更新願います。',source:path(1),url:path(2),title:'試験先',authorized:true};
@@ -225,6 +226,108 @@ test('掲載前の定型依頼は照合済みの本人指定名のみ。入力�
  assert.equal(c.action,'click_once');assert(!x.click(fill.token).action);
  assert.equal(x.run('verify',c.token,{users:6,matches:1,lastUser:p.body}).status,'posted');
  assert.equal(x.open().existing,true);
+});
+
+// Use the real turn entry and SQLite step journal with a local, read-only
+// stand-in for the host. No account, remote ledger or browser is accessed.
+function predecessor(t){
+ const dir=mkdtempSync(join(tmpdir(),'predecessor-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const direct=n=>path(n).replace(base,'https://chatgpt.com');
+ const who='試験担当',project=base.split('/').at(-1),operation='1'.repeat(64),expectedOffice='2'.repeat(64);
+ const binding={who,ownerId:'sample',url:direct(3),pending:true};
+ const origin={kind:'manual',designatedOwner:who,conversationUrl:direct(1),
+  succession:{project,ownerId:binding.ownerId,successor:'試験担当3',confirmedTitle:'試験担当3'}};
+ const data={mode:'request',operation,expectedOffice,authorized:true,title:'試験担当2',historyClear:true};
+ const checked={status:'checked',previous:'◯試験担当2',predecessor:direct(2),expectedOffice,
+  pending:[{key:'DEV-055/17',operation,delivered:false,reason:'unproven'}]};
+ const stamp='3'.repeat(64),revision='a'.repeat(40),calls=[];
+ const resume={who,current:false,expectedOffice,frozen:false,unconfirmed:[],frozenJobs:[]};
+ const sources=['module.exports=({tools,origin})=>tools.fake(origin)','','',''];
+ const tools={
+  fake:source=>({
+   successorRecovery:async q=>{
+    calls.push([q.mode,source.succession.expectedOffice]);
+    assert.equal(q.stamp,stamp);
+    if(q.mode==='finish'){
+     assert.equal(source.succession.expectedOffice,expectedOffice);
+     assert.equal(q.operation,operation);
+     return {status:'verified',operation};
+    }
+    assert.equal(q.mode,'inspect');
+    return structuredClone(checked);
+   },
+   inspectTurn:async()=>({inline:{status:'checked',resume}})
+  }),
+  exec_command:async({cmd})=>{
+   let result;
+   if(cmd.includes('turn-bundle.py'))result={revision,codeDir:dir,guides:{},sources};
+   else{
+    assert(cmd.includes('chat-step.cjs'));
+    result=step(JSON.parse(cmd.split("\n")[1]));
+   }
+   return {exit_code:0,output:JSON.stringify(result)};
+  }
+ };
+ const open=()=>openTurn({tools,repo:'test',revision,privateDir:dir,binding,origin});
+ const screen={url:path(2),title:data.title,tab:'32',users:8,matches:0,complete:true,busy:false,enabled:true,draft:''};
+ const post=async(permit,type,token,changes={})=>(await open()).postStep({permit,
+  ...(type?{event:{type,token,screen:{...screen,...changes}}}:{})},[],stamp);
+ return {open,post,screen,stamp,checked,data,origin,binding,calls,resume};
+}
+test('交代前の復旧は前任の現行URLと同じ未確定操作を再照合し、投稿を一度だけ許可',async t=>{
+ const {open,post,stamp,data,checked,calls}=predecessor(t);
+ const turn=await open();
+ assert.deepEqual(await turn.successorRecovery({mode:'inspect'},stamp),checked);
+ const {permit:p}=await turn.successorRecovery(data,stamp);
+ assert.equal(p.url,path(2));assert.equal(p.source,path(1));assert.equal(p.title,data.title);
+ assert.match(p.body,/^DEV-055\/17の未確定送信.*再送・予約解除・他の業務は行わず/);
+ assert(!p.body.includes(data.operation));
+ assert.throws(()=>fixture().submit(p),/verified predecessor/);
+ const a=await post(p);assert.equal(a.action,'inspect');
+ const b=await post(p,'observed',a.token);assert.equal(b.action,'fill');
+ const clicked=await post(p,'filled',b.token,{draft:p.body,sendEnabled:true});
+ assert.equal(clicked.action,'click_once');
+ assert(!((await post(p,'filled',b.token,{draft:p.body,sendEnabled:true})).action));
+ assert.deepEqual(calls,[['inspect',undefined],...Array(5).fill(['inspect',data.expectedOffice])]);
+ checked.pending=[]; // The predecessor may finish before the UI is read back.
+ assert.equal((await post(p,'verify',clicked.token,{users:9,matches:1,lastUser:p.body})).status,'posted');
+ assert(!((await post(p)).action));
+});
+test('交代前の復旧依頼に自由文・別宛先・同名後継・配達済み・履歴不明・保護中の案件を流用しない',async t=>{
+ const {open,post,stamp,data,checked,origin,resume}=predecessor(t);
+ const turn=await open(),request=async change=>turn.successorRecovery({...data,...change},stamp);
+ const {permit:p}=await request({});
+ for(const patch of [{authorized:false},{historyClear:false},{operation:'b'.repeat(64)},{expectedOffice:null},
+  {title:'他の担当'},{title:'試験担当2…'},{body:'別件'},{url:path(3)}])
+  assert.equal((await request(patch)).status,'stopped');
+ for(const patch of [{url:path(3)},{title:'他の担当'},{body:'別件'},{key:'別件'},{policy:'R16'},
+  {purpose:'direct'},{facts:{...p.facts,mode:'finish',historyClear:false}}])
+  assert.equal((await post({...p,...patch})).status,'stopped');
+ resume.current=true;assert.equal((await post(p)).status,'stopped');resume.current=false;
+ resume.frozenJobs=['DEV-055'];assert.equal((await post(p)).status,'stopped');resume.frozenJobs=[];
+ const a=await post(p);assert.equal(a.action,'inspect');
+ const [row]=checked.pending;
+ for(const pending of [[],[row,row],[{...row,protected:true}],[{...row,reason:'protected'}],[{...row,delivered:true}]]){
+  checked.pending=pending;
+  assert.equal((await request({})).status,'stopped');
+  assert(!(await post(p,'observed',a.token)).action);
+ }
+ checked.pending=[row];checked.previous='試験担当3';
+ assert.equal((await request({title:'試験担当3'})).status,'stopped');
+ origin.revoked=true;
+ assert.equal((await (await open()).successorRecovery(data,stamp)).status,'stopped');
+});
+test('前任の採番確定は照合した着任版を別接続に固定し、旧接続の権限を変更しない',async t=>{
+ const {open,stamp,data,origin,calls}=predecessor(t),turn=await open();
+ const finish={mode:'finish',authorized:true,operation:data.operation,expectedOffice:data.expectedOffice};
+ for(const patch of [{authorized:false},{expectedOffice:undefined},{operation:'bad'},{request:{}},{title:data.title}])
+  assert.equal((await turn.successorRecovery({...finish,...patch},stamp)).status,'stopped');
+ assert.equal((await turn.successorRecovery(finish,stamp)).status,'verified');
+ await turn.successorRecovery({mode:'inspect'},stamp);
+ assert.deepEqual(calls,[['finish',data.expectedOffice],['inspect',undefined]]);
+ origin.succession.expectedOffice='b'.repeat(64);
+ assert.equal((await (await open()).successorRecovery(finish,stamp)).status,'stopped');
 });
 
 test('本人欄が3件のまま移動しても投稿を検出し、15秒の待機終了後も再照合する',async()=>{

@@ -1,4 +1,4 @@
-// handover-reviewed 3a640fcba712e3c41f71a19210bc73d8ffca087dd0a826283c0b9fb61754500c
+// handover-reviewed bf267823952bf8ef2a91517e83bd6a4995631220850c31a0d2476772849f1bb1
 // Loaded from the same verified commit as turn-call. Every observation comes
 // from the host. Nothing here accepts a task, a receipt or a chat as a permit.
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -117,7 +117,8 @@ async function run({state,turn,step,data,reopen,guard}){
  // Never borrow a newer predecessor when the host already supplied a fence.
  const t=execute?await reopen({...origin,succession:{...h,expectedOffice:opt.expectedOffice}}):turn;
  const seq=await t.sequence('DEV-033');
- if(!Number.isSafeInteger(seq.number)||seq.number<1)return stop('sequence',{operation:seq.operation});
+ if(!Number.isSafeInteger(seq.number)||seq.number<1)return stop('sequence',
+  seq.owner===binding.who?{operation:seq.operation,inspect:'successorRecovery'}:{});
  const {snapshot,preview:p}=await t.prepareHandover({...fields,number:seq.number},state.seen);
  const summary=display(state,snapshot),r=snapshot.resume;
  const target=binding.who==='取締役会'?'開発統括':'取締役会';

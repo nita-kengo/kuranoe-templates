@@ -1,4 +1,4 @@
-// handover-reviewed 3a640fcba712e3c41f71a19210bc73d8ffca087dd0a826283c0b9fb61754500c
+// handover-reviewed bf267823952bf8ef2a91517e83bd6a4995631220850c31a0d2476772849f1bb1
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -126,4 +126,71 @@ test('便59 掲載待ちには回数上限。変更・別の届・照合不能�
  assert.equal((await flow.publication({...q,key:'DEV-033/3'})).status,'review');
  assert.equal((await flow.publication({...q,turn:{changed:async()=>'changed'}})).reason,'recheck');
  assert.equal(reads,1);
+});
+
+import entry from './turn-call.cjs';
+async function recovering({delivered=true,change=()=>{},lost=false,command='other'}={}){
+ const options={...flow.successor(evidence()),compact:true,handover:true,stamp:'a'.repeat(64)};
+ change(options);
+ const operation='c'.repeat(64),expectedOffice=null,key='DEV-033/87';
+ const calls=[],cache=new Map(),permit={policy:'R17',purpose:'predecessor',authorized:true,key};
+ const open=async()=>({
+  begin:async()=>({version:'x',view:{command,status:'checked',pending:0,letters:[],cursor:'a'},proof:()=>({cursor:'a',closed:false})}),
+  successorRecovery:async(data,stamp)=>{
+   assert.equal(stamp,options.stamp);calls.push(data.mode);
+   if(data.mode==='inspect')return {status:'checked',expectedOffice,pending:[{key,operation,delivered}]};
+   if(data.mode==='request')return {status:'ready',permit};
+   if(lost)throw Error('transport');
+   return {status:'verified',operation,key,version:3};
+  },
+  postStep:async()=>{calls.push('post');return {status:'browser'}}
+ });
+ const make=()=>entry({tools:{},store:(k,v)=>cache.set(k,v),load:k=>cache.get(k),open,flow,revision:'d'.repeat(40),repo:'repo'});
+ const k=make();
+ assert.equal((await k.begin('引き継ぎ',options)).status,'checked');
+ return {k,make,calls,permit,finish:{mode:'finish',operation,expectedOffice,authorized:true}};
+}
+test('後継入口は自部署の照合後だけ採番を確定する。前スレへの投稿・応答は不要',async()=>{
+ const {k,make,calls,finish}=await recovering();
+ assert.equal((await k.successorRecovery(finish)).status,'stopped');
+ assert.equal((await k.successorRecovery()).status,'checked');
+ for(const change of [{authorized:false},{operation:'f'.repeat(64)},{expectedOffice:'b'.repeat(64)},{mode:'request'}])
+  assert.equal((await k.successorRecovery({...finish,...change})).status,'stopped');
+ assert.equal((await make().successorRecovery(finish)).status,'verified');
+ assert.equal((await make().successorRecovery(finish)).status,'stopped');
+ assert.deepEqual(calls,['inspect','finish']);
+});
+test('後継入口は引用・未指定・旧URL・担当違い・停止・本人確認なしで照合しない',async()=>{
+ for(const change of [o=>o.quoted=true,o=>o.inEnvelope=true,o=>o.awaitingNumber=true,o=>o.origin.test=true,
+  o=>o.origin.revoked=true,o=>o.origin.stopped=true,o=>o.origin.acting=true,o=>delete o.origin.succession,
+  o=>o.origin.conversationUrl=path(1),o=>o.binding.ownerId='other',o=>o.origin.succession.observation.opened.userMatched=false]){
+  const {k,calls}=await recovering({change});
+  assert.equal((await k.successorRecovery()).status,'stopped');assert.deepEqual(calls,[]);
+ }
+});
+test('前任への依頼は証明不足のときだけ。発行した許可と異なる投稿を拒否',async()=>{
+ const {k,make,calls,permit,finish}=await recovering({delivered:false});
+ await k.successorRecovery();
+ assert.equal((await k.successorRecovery(finish)).status,'stopped');
+ assert.equal((await k.postStep({permit})).status,'stopped');
+ const gate=await k.successorRecovery({...finish,mode:'request',title:'試験部門1',historyClear:true});
+ assert.equal(gate.status,'ready');
+ for(const change of [{policy:'R16'},{purpose:'other'},{key:'tampered'}])
+  assert.equal((await k.postStep({permit:{...gate.permit,...change}})).status,'stopped');
+ assert.equal((await make().postStep({permit:gate.permit})).status,'browser');
+ assert.deepEqual(calls,['inspect','request','post']);
+});
+test('確定応答が不明なら同じ状態から再実行しない。他部署の予約IDを案内しない',async()=>{
+ const {k,make,finish,calls}=await recovering({lost:true});
+ await k.successorRecovery();
+ assert.equal((await k.successorRecovery(finish)).status,'reconcile');
+ assert.equal((await make().successorRecovery(finish)).status,'stopped');
+ assert.deepEqual(calls,['inspect','finish']);
+ for(const owner of [who,board]){
+  const {turn,run}=setup();
+  turn.sequence=async()=>({owner,operation:finish.operation,status:'reconcile'});
+  const r=await run();assert.equal(r.reason,'sequence');
+  assert.equal(r.operation,owner===who?finish.operation:undefined);
+  assert.equal(r.inspect,owner===who?'successorRecovery':undefined);
+ }
 });

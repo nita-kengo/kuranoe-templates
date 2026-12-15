@@ -8,7 +8,7 @@ import connect from './ledger-host.cjs';
 import writer from './ledger-writer.cjs';
 import turn from './turn.cjs';
 import {audit} from './direct-ledger.mjs';
-import {hash,init,filename,bind} from './work-ledger.mjs';
+import {hash,init,filename,bind,jobVersion} from './work-ledger.mjs';
 import {render,directoryDigest,folder,rejectConflict} from './workspace.mjs';
 import {hydrate} from './ledger-lanes.mjs';
 import {preflight} from './save-check.mjs';
@@ -759,6 +759,127 @@ test('DEV-033 交代届の発言元・登録・本人確認・原文を独立に
 
 const currentStamp=()=>execFileSync(process.execPath,[join(import.meta.dirname,'project-policy.cjs'),'stamp'],{encoding:'utf8'}).trim();
 const asOffice=origin=>({kind:'manual',designatedOwner:origin.designatedOwner,conversationUrl:origin.conversationUrl,acting:true});
+async function recoveryFixture(t,{request=send,fault={lose:board}}={}){
+ const x=await setup(t),binding=x.user(lead),{origin}=verifiedMove(binding);
+ Object.assign(x.service,fault);
+ const sent=await x.apply(lead,request);
+ assert.equal(sent.status,'reconcile');
+ for(const key of Object.keys(fault))delete x.service[key];
+ const inspect={...binding,stamp:currentStamp(),mode:'inspect'};
+ const finish={...inspect,mode:'finish',operation:sent.operation};
+ const reviewed={...origin,succession:{...origin.succession,expectedOffice:null}};
+ const host=x.as(reviewed);
+ return {x,host,origin,reviewed,inspect,finish};
+}
+test('後継の復旧：親便・同報の原文と予約を照合し、全宛先の保存後に採番だけを一度確定',async t=>{
+ const request={action:'send',data:{...send.data,caseId:'DEV-701',number:4,to:[office,board],
+  parents:['DEV-701/3','DEV-701/1'],body:'先頭行\n次の行'}};
+ const {x,host,origin,inspect,finish}=await recoveryFixture(t,{request});
+ const {operation}=finish,prior=x.writes.splice(0);
+ const h=x.as(origin);
+ await assert.rejects(h.successorRecovery(finish),/invalid recovery/);
+ const view=await h.successorRecovery(inspect);
+ assert.deepEqual(view,{status:'checked',expectedOffice:null,previous:origin.succession.previous,
+  predecessor:inspect.url,pending:[{key:'DEV-701/4',operation,delivered:true}]});
+ await assert.rejects(host.takeOffice(inspect),/resolve pending send/);
+ assert.deepEqual(x.writes,[]);
+ const before=x.map.get(prior[0]),result=await host.successorRecovery(finish);
+ assert.deepEqual(result,{status:'verified',key:'DEV-701/4',operation,version:before.version+1});
+ assert.deepEqual(x.writes,[before.id]);
+ const after=read(x.map.get(before.id).path).body;
+ assert.equal(after.completed['DEV-701'],operation);
+ assert.equal(after.next['DEV-701'],5);assert(!after.pending['DEV-701']);
+ assert.deepEqual((await host.successorRecovery(inspect)).pending,[]);
+ await assert.rejects(host.successorRecovery(finish));
+ assert.deepEqual(x.writes,[before.id]);
+ assert.equal((await host.takeOffice(inspect)).status,'verified');
+ await assert.rejects(host.successorRecovery(inspect));
+});
+test('後継の復旧：他部署の予約は非表示。控えなし・一部未配達は照合のみで追送しない',async t=>{
+ for(const fail of [lead,board]){
+  const {x,host,inspect,finish}=await recoveryFixture(t,{fault:{fail}});
+  x.service.lose=app;
+  const foreign=await x.apply(app,{action:'send',data:{...send.data,caseId:'DEV-777'}});
+  assert.equal(foreign.status,'reconcile');
+  x.writes.length=0;x.service.lose=null;
+  const view=await host.successorRecovery(inspect);
+  assert.deepEqual(view.pending,[{key:'DEV-700/1',operation:finish.operation,delivered:false,reason:'unproven'}]);
+  await assert.rejects(host.successorRecovery({...finish,operation:foreign.operation}));
+  await assert.rejects(host.successorRecovery(finish));
+  await assert.rejects(host.resumeOwn({...x.user(lead),request:send,expected:finish.operation}));
+  assert.equal((await x.snapshot()).pending.length,2);
+  assert.deepEqual(x.writes,[]);
+ }
+});
+test('後継の復旧：本人の指定・表示・同一部署・着任版・保護を毎回再検証',async t=>{
+ const {x,host,reviewed,inspect,finish}=await recoveryFixture(t);
+ x.writes.length=0;
+ for(const adjust of [
+  a=>a.kind='scheduled',a=>a.acting=true,a=>a.designatedOwner=app,a=>a.test=true,a=>a.revoked=true,
+  a=>a.succession.expectedOffice='1'.repeat(64),a=>a.succession.ownerId=app,
+  a=>a.succession.confirmedTitle='未指定',a=>a.succession.observation.opened.userMatched=false,
+  a=>a.succession.observation.opened.quoted=true,a=>a.succession.observation.complete=false
+ ]){
+  const bad=structuredClone(reviewed);adjust(bad);
+  await assert.rejects(x.as(bad).successorRecovery(finish));
+ }
+ await assert.rejects(x.host.successorRecovery(inspect));
+ for(const extra of [{stamp:'1'.repeat(64)},{pending:false},{ownerId:app},{operation:'1'.repeat(64)},{mode:'send'}])
+  await assert.rejects(host.successorRecovery({...finish,...extra}));
+ assert.deepEqual(x.writes,[]);
+ const freeze=record('DEV-700'),job=freeze.data.records[0];job.state='凍結';
+ const db=new DatabaseSync(x.map.get(lead).path,{readOnly:true});
+ try{job.expected=jobVersion(db.prepare('SELECT * FROM jobs WHERE job=?').get('DEV-700'))}finally{db.close()}
+ assert.equal((await x.apply(lead,freeze)).status,'verified');
+ assert.equal((await host.successorRecovery(inspect)).pending[0].protected,true);
+ await assert.rejects(host.successorRecovery(finish));
+ assert.deepEqual(x.writes,[lead]);
+});
+test('後継の復旧：保存結果不明時は再実行せず、確認済みの採番だけを読み直せる',async t=>{
+ const {x,host,inspect,finish}=await recoveryFixture(t);
+ const counter=x.writes[0];x.writes.length=0;x.service.lose=counter;
+ const saved=await host.successorRecovery(finish);
+ assert.equal(saved.status,'reconcile');assert.equal(saved.retry,false);
+ assert.deepEqual((await host.successorRecovery(inspect)).pending,[]);
+ await assert.rejects(host.successorRecovery(finish));
+ assert.deepEqual(x.writes,[counter]);
+});
+test('後継の復旧：配達済みでも操作IDの変化と採番競合は上書きしない',async t=>{
+ const {x,host,inspect,finish}=await recoveryFixture(t);
+ const id=x.writes[0],r=x.map.get(id),body=read(r.path).body;
+ x.writes.length=0;
+ const operation='b'.repeat(64);body.pending['DEV-700'].id=operation;
+ const path=join(mkdtempSync(join(x.dir,'different-')),basename(r.path));
+ writeFileSync(path,JSON.stringify({body,digest:hash(JSON.stringify(body))}));
+ x.map.set(id,{...r,path,sha256:hash(readFileSync(path))});
+ assert.equal((await host.successorRecovery(inspect)).pending[0].delivered,false);
+ await assert.rejects(host.successorRecovery(finish));
+ await assert.rejects(host.successorRecovery({...finish,operation}));
+ x.map.set(id,r);x.service.race=id;
+ const race=await host.successorRecovery(finish);
+ assert.equal(race.status,'reconcile');assert.equal(race.retry,false);
+ assert.deepEqual(x.writes,[]);
+});
+test('後継の復旧：交代先の公開前に再び交代するとき直近の着任を照合し、退任者を使わない',async t=>{
+ const x=await setup(t),binding=x.user(lead),first=verifiedMove(binding);
+ const inspect={...binding,stamp:currentStamp(),mode:'inspect'};
+ const active=await x.as(first.origin).takeOffice(inspect);
+ assert.equal(active.status,'verified');
+ x.service.lose=board;
+ const sent=await x.as(asOffice(first.origin)).runWhenFree({...binding,request:send});
+ assert.equal(sent.status,'reconcile');x.service.lose=null;x.writes.length=0;
+ const next=JSON.parse(JSON.stringify(first.origin).replaceAll('000000000013','000000000014').replaceAll('◯【担当】13','◯【担当】14'));
+ delete next.succession.previous;next.succession.observation.rows.shift();
+ const view=await x.as(next).successorRecovery(inspect);
+ assert.equal(view.expectedOffice,active.operation);assert.equal(view.predecessor,first.origin.conversationUrl);
+ assert.equal(view.previous,first.origin.succession.successor);assert.equal(view.pending[0].delivered,true);
+ const finish={...inspect,mode:'finish',operation:sent.operation};
+ next.succession.expectedOffice=null;
+ await assert.rejects(x.as(next).successorRecovery(finish));
+ next.succession.expectedOffice=active.operation;
+ assert.equal((await x.as(next).successorRecovery(finish)).status,'verified');
+ assert.equal(x.writes.length,1);assert.match(x.writes[0],/^seq/);
+});
 test('DEV-033 正式着任と同時に旧スレ停止。未掲載でも全件受領・記録・返信と通常発便、届出後も継続',async t=>{
  const f=await callFixture(t,'new'),{settings,x,repo,tools}=f;
  const {binding,privateDir,stamp}=settings,{origin,link}=verifiedMove(binding);

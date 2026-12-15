@@ -237,6 +237,48 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     return inspect(v);
    }
    if(state.handover?.uncertain)return {status:'stopped',step,retry:false};
+   if(step==='successorRecovery'||step==='postStep'&&(state.options.origin?.succession||data.permit?.policy==='R17')){
+    const {origin:o,binding:b,context:c}=state.options,h=o?.succession;
+    const stop={status:'stopped',step,retry:false};
+    if(!flow||!h||state.command!=='other'||!state.brief||!state.compact||o.kind!=='manual'||o.acting||
+       o.test||o.stopped||o.revoked||o.appointment||o.designatedOwner!==b.who||b.pending!==true||
+       h.ownerId!==b.ownerId||!c.stamp||c.quoted||c.inEnvelope||c.awaitingNumber||
+       state.handover?.office||session.proof().closed||state.view?.status!=='checked'||
+       state.view.incomplete?.length||state.view.alerts?.fresh?.length)return stop;
+    const {succession,...direct}=o;
+    if(flow.successor({...h,binding:b,origin:direct}).status!=='candidate')return stop;
+    if(step==='postStep'){
+     if(data.permit?.policy!=='R17'||data.permit.purpose!=='predecessor'||!same(data.permit,state.recoveryPermit))return stop;
+    }else{
+     const {mode,operation,expectedOffice}=data;
+     if(mode==='inspect'){
+      delete state.recovery;delete state.recoveryPermit;
+      const r=await turn.successorRecovery(data,c.stamp);
+      if(r.status==='checked')state.recovery=copy({expectedOffice:r.expectedOffice,pending:r.pending});
+      return r;
+     }
+     // The preview restricts scope. The host rechecks the office, original
+     // operation and every delivery again against fresh versioned records.
+     const hits=state.recovery?.pending.filter(p=>p.operation===operation);
+     if(!['request','finish'].includes(mode)||data.authorized!==true||hits?.length!==1||
+        hits[0].protected||hits[0].delivered!==(mode==='finish')||
+        expectedOffice===undefined||expectedOffice!==state.recovery.expectedOffice)return stop;
+     delete state.recoveryPermit;
+     if(mode==='request'){
+      const r=await turn.successorRecovery(data,c.stamp);
+      if(r.status==='ready')state.recoveryPermit=copy(r.permit);
+      return r;
+     }
+     delete state.handover;delete state.recovery;
+     state.writing=step;save();writing=true;
+     const r=await turn.successorRecovery(data,c.stamp);
+     if(r.status!=='verified')return fault(step,r);
+     if(r.operation!==operation||r.key!==hits[0].key||!Number.isSafeInteger(r.version)||r.version<1)
+      return fault(step,{status:'reconcile',operation});
+     delete state.writing;writing=false;
+     return r;
+    }
+   }
    if(step==='postStep'||step==='directoryPermit'){
     const {origin,context,message}=state.options;
     const issue=step==='directoryPermit',standing=issue||data.permit?.policy==='R16';
@@ -383,6 +425,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
  }
  return {use,series,driveSeries,efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
+  successorRecovery:(data={mode:'inspect'})=>run('successorRecovery',copy(data)),
   successor:options=>flow.successor(options),discover:(adapter,options)=>flow.discover(adapter,options),
   publication:(key,options={})=>run('publication',{...options,key}),
   chat:browser=>chatPost(browser),directoryPermit:facts=>run('directoryPermit',copy(facts)),postStep:data=>run('postStep',copy(data)),
