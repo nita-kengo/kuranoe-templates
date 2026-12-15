@@ -1,4 +1,4 @@
-// handover-reviewed f097f104a19c84a67eb034edfca8ba64446a04c17191bde3a323a5f2f7402e37
+// handover-reviewed b09097cb4321054b86388089a568f62d24fc05f929da079282f015871a2b5f23
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -93,4 +93,37 @@ test('手順の改訂漏れ・定型文の不一致・照合値だけの更新�
  const before=f=>read(f).replace(/handover-reviewed [0-9a-f]{64}/,'handover-reviewed '+'1'.repeat(64));
  assert.throws(()=>checkRevision(before,read),/実装/);
  assert.throws(()=>checkRevision(before,f=>read(f)+(f==='turn.cjs'?'\nrun()':'')),/試験/);
+});
+
+test('便59 同件数の本文差替え、順序変更、消失を区別',()=>{
+ const state={},a={key:'T/4',sender:who,subject:'同件',original:'原文'},b={...a,key:'T/5'};
+ const show=(...letters)=>flow.inbox(state,{letters,pending:letters.length});
+ assert.equal(show(a,b).headers.length,2);assert(show(a,b).sameInbox);
+ assert.deepEqual(show(b,a).mailOrder,['T/5','T/4']);
+ assert.deepEqual(show(b,{...a,original:'変更'}).headers,[['T/4',who,'同件']]);
+ assert.deepEqual(show(b).removedMail,['T/4']);
+});
+
+test('便59 ページ展開、訂正後の再取得、重複と不完全な一覧の拒否',async()=>{
+ const e=evidence(),row=e.observation.rows[0],opts={...e,prior:[]};
+ const other={name:'別名',href:row.href.replace(/2$/,'3')};
+ let expanded=false,opens=0;
+ const adapter={list:async()=>({project,rows:expanded?[other,row]:[other],complete:expanded,more:!expanded}),
+  more:async()=>{expanded=true},open:async href=>{opens++;return {...row,href,userMatched:true}}};
+ assert.equal((await flow.discover(adapter,opts)).status,'candidate');assert.equal(opens,1);
+ assert.equal((await flow.discover({...adapter,list:async()=>({project,rows:[row,row],complete:true})},opts)).status,'review');
+ assert.equal((await flow.discover(adapter,{...opts,confirmedTitle:'訂正前'})).status,'review');
+ assert.equal(opens,1);
+});
+test('便59 掲載待ちには回数上限。変更・別の届・照合不能を区別し再送はしない',async()=>{
+ const x=setup(),key='DEV-033/9';
+ const state={options:{binding:{who,url:path(1)},origin:{kind:'manual',designatedOwner:who,conversationUrl:path(2)}},
+  seen:[],resume:{resume:{versions:[1,1,2]}},handover:{delivery:{key},office:{}}};
+ let polls=0,reads=0;
+ const q={turn:{changed:async()=>{polls++;return 'same'}},state,key,limit:2,sleep:async()=>{},
+  reopen:async()=>({inspect:async()=>{reads++;throw Error('absent')}})};
+ assert.equal((await flow.publication(q)).status,'waiting');assert.equal(polls,2);assert.equal(reads,0);
+ assert.equal((await flow.publication({...q,key:'DEV-033/3'})).status,'review');
+ assert.equal((await flow.publication({...q,turn:{changed:async()=>'changed'}})).reason,'recheck');
+ assert.equal(reads,1);
 });

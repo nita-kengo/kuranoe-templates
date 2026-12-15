@@ -2,13 +2,14 @@
 import fcntl
 import hashlib
 import io
+import tarfile
+import shutil
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 
 
@@ -52,12 +53,15 @@ def install(repo, revision, cache):
             if valid(directory):
                 return {'codeDir': str(directory), 'installed': False, 'revision': revision}
         directory = Path(tempfile.mkdtemp(prefix=revision + '-', dir=cache))
-        with tarfile.open(fileobj=io.BytesIO(git('archive', revision, 'tools'))) as tar:
+        # Extract exactly the allowlisted files, without re-encoding text.
+        raw = git('archive', revision + ':tools', '--', *expected)
+        with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
             for name in expected:
-                member = tar.getmember('tools/' + name)
+                member = archive.getmember(name)
                 if not member.isfile():
                     raise ValueError('unexpected runtime member')
-                (directory / name).write_bytes(tar.extractfile(member).read())
+                with archive.extractfile(member) as src, (directory / name).open('xb') as dst:
+                    shutil.copyfileobj(src, dst)
         if not valid(directory):
             raise ValueError('runtime integrity error')
         return {'codeDir': str(directory), 'installed': True, 'revision': revision}
@@ -115,11 +119,12 @@ def entry(repo):
     rev, main = git('rev-parse', 'FETCH_HEAD^{commit}', 'refs/remotes/origin/main^{commit}').decode().split()
     if not re.fullmatch('[a-f0-9]{40}', rev) or rev != main:
         raise ValueError('main commit required')
-    (turn, _), (call, _), (flow, _) = committed(repo, rev, [
-        'tools/turn.cjs', 'tools/turn-call.cjs', 'tools/handover-flow.cjs'])
+    (turn, _), (call, _), (flow, _), (chat, _) = committed(repo, rev, [
+        'tools/turn.cjs', 'tools/turn-call.cjs', 'tools/handover-flow.cjs','tools/chat-post.cjs'])
     print('((module)=>{const open=((module)=>{', turn, 'return module.exports})({});',
           'const flow=((module)=>{', flow, 'return module.exports})({});',
-          call, 'return module.exports({tools,store,load,open,flow,repo:',
+          'const chatPost=((module)=>{', chat, 'return module.exports})({});',
+          call, 'return module.exports({tools,store,load,open,flow,chatPost,repo:',
           json.dumps(repo), ',revision:', json.dumps(rev), '})})({})', sep='\n')
 
 
@@ -131,6 +136,11 @@ elif __name__ == '__main__':
         pkg['guides'] = guides(sys.argv[1], sys.argv[2])
     except (subprocess.CalledProcessError, ValueError):
         pkg['guides'] = None
+    if sys.argv[4:] == ['sync']:
+        if not pkg.pop('guides'):
+            raise ValueError('instructions unavailable')
+        pkg['verified'] = True
+        pkg['files'] = len(list(Path(pkg['codeDir']).iterdir()))
     if sys.argv[4:] == ['entry']:
         # Send the already validated modules in the same private response.
         modules = ['ledger-bridge.cjs', 'ledger-host.cjs', 'ledger-writer.cjs', 'ledger-alert-host.cjs']

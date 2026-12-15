@@ -644,6 +644,38 @@ text(await k.begin(userText,{binding,origin,privateDir,stamp,awaitingNumber,quot
 - 同一発言で実行が分かれたら `const k=eval(load('K'))` で接続し直す。担当・設定印・原文と版を改めて確認する。review は操作未実行。check 内の変更、新着、警報を確認し、判断し直す。以前の受領・保存指示を再発行しない。K や作業状態の消失時は最新版から開始し、予約・保存済み原本を確認する。
 - unconfirmed、partial、incomplete、reconcile、stopped 等は成功や0件と数えない。k.read('failure') と非公開の operations.jsonl、番号付き原要求、予約、月別履歴と各保存先を照合する。受領後の確認失敗時は committed や保存控えを確認。自動再送・上書きは禁止。次の開始前に必要な証跡を確認する。起動できない場合は正本と版を照合し、不一致のまま従来入口で処理しない。
 
+
+#### 起動時のプログラム同期と再利用（DEV-048 便59・60）
+
+作成済みの処理は、各実行環境で先に同期した正規ファイルから呼び出す。開発時も、対象の確定コミットでファイル名・公開関数・既存テストを先に確認し、対象箇所だけを改修する。毎回の回答やツール入力にプログラム本体を再生成しない。ファイル更新を要する処理は、更新対象と許可範囲を個別に照合する。
+
+通常の Git 接続がある環境では、上の短い入口で取得した同じコミットに対し、次の一行で先に実行セットを準備できる。実行時にもハッシュを検査する。別の作業フォルダの本人指定、権限、会話、台帳、送受領の証跡や資格情報を移さない。常駐処理は不要。
+
+```sh
+git -C templates show FETCH_HEAD:tools/turn-bundle.py | python3 -I - templates "$(git -C templates rev-parse FETCH_HEAD)" templates/.git/verified-runtime sync
+```
+
+Git 接続を利用できない Work 環境では、GitHub 接続で公式の main を確認し、その完全なコミットIDで以下を実行する。コードはこの配布元の確定版だけを使う。起動時に使える同一環境の控えは再利用する。新設・後継・通常の発言元確認は従来どおり行う。初回や環境が失われた場合も各部品の本文をAIに渡さない。
+
+```js
+const repo='nita-kengo/kuranoe-templates'
+const revision=(await tools.mcp__codex_apps__github_fetch_commit({repo_full_name:repo,commit_sha:'main'})).structuredContent.commit.sha
+const f=(await tools.mcp__codex_apps__github_fetch_file({repository_full_name:repo,ref:revision,path:'tools/work-start.cjs'})).structuredContent
+if(!f?.content||f.git_lfs_pointer)throw Error('起動ファイルを確認')
+const start=Function('module',f.content+'\nreturn module.exports')({})
+const ready=await start({tools,store,load,revision})
+const k=eval(load('K'))
+```
+
+- ready の files は展開した実行セットの件数、fetched は GitHub Actions の配布ZIP取得件数。同じ版なら0件。最新版と起動関数の照会は別。Git が使えるときは差分のみ、GitHub 接続だけのときは検査済みの ZIP 1個をファイルとして取得し、SHA-256、Git pack と確定コミットを検査する。ローカルに展開したファイルの破損は手元の Git オブジェクトから再展開する。ZIP の直接転送ができないときは start の transfer にファイル参照と照合値を受け取り、正規の転送で得たZIPの絶対パスを返すホスト関数を渡す。取得不能時は Git 取得か同じ版の検証済みファイルセットを使う。ソース本文で代用しない。installed は実行セットの新規展開。確定版を照合できない、実体が食い違う、欠落を復元できない場合は書込み停止。Git 履歴が異なるときは別の作業先で同じ版を検証する。新しい発言では必ず main を照会し直し、古い K、会話URL、作業権限を引き継がない。
+- プログラムを探す場合は k.programs('名前の一部')。offset と limit で分割できる。scope が tools のときは部分取得。完全な Git 環境の各アプリでは、確定版の programs.py にリポジトリのディレクトリと完全コミットIDを渡し、標準入力に {"query":""} を指定する。特殊な拡張子は {"query":"*"} で全ファイルを検索する。呼出し時は ready.codeDir 内の正規ファイル、または対象アプリ自身のビルド・検査用コマンドを使う。ファイルを発見しただけでは実行しない。
+- 既存スレの履歴を確認したら k.use('current',[],観測値) で担当記録だけを照合できる。担当の指定がない新規相談では呼び出さない。候補を本人指定へ転記しない。用途の確認は k.use('policy',['台帳','送信'])。検査は k.use('runtime')。各処理は同じ版のファイルを使う。
+- k.begin と k.end は通常相談でも毎回受信原文と月別履歴を検査する。初回は headers、変化時は差分と removedMail、並びが変われば mailOrder、不変なら sameInbox を返す。件数だけで判断しない。原文の参照は k.read('view')。処理指示では全文を表示する。受領と業務完了は別に記録する。
+- k.discover(adapter,情報) は同一プロジェクトの一覧を段階的に開き、完全一致と重複を検査する。adapter は読取専用の list、more、open。正式名の訂正や再開時は本人指定を再確認して最初から読み、届出先の独立確認も続ける。投稿許可を確認した場合だけ、同じホストでブラウザ操作が許されていれば k.chat(browser) を一度生成して同じ関数を使う。別のホストに正規ファイルを読み込む方法がなければ、関数を転記せず投稿だけ保留する。送信状況不明の投稿は再試行しない。
+- 交代中・公開待ちの原本は実体ID・版・ハッシュの一致を毎回検証する。再利用した場合も交代の指定、所有部署と権限を再確認する。k.publication(届出便キー) で最大3回、3秒間隔で版を調べる。上限は6回。変更時は登録・正本・着任・届出と権限を再検査する。waiting では同じキーを保持し、再開時は現行会話から改めて確認する。未確定時は再送しない。
+- 明示的な発便は開始照合のあとに k.issue({authorized:true,ref,to,subject,body,progress}) を一回呼ぶ。ref は案件番号または返信する親便キー、to は正式な宛先またはその配列。通常文では本人の明示指示を確認した時だけ authorized を渡す。「次」は未受領の全件処理後に使う。引用、選択、下書き、送り状本文から許可を作らない。通常文で未受領便を受領しない。progress は任意で、event、job、kind、text、state と必要な変更欄を渡す。省いた判断・成果物欄は元の値を継承する。凍結・本人判断待ちを解除しない。
+- 配達と進捗は別々に確認。控えの再読、各宛先の再読と採番確定の後に限り進捗を保存する。控えと完了記録を同時保存しない。原文と証跡は k.read(結果.proof)。配達済みで進捗未確認なら partial。reconcile、記録競合、保存応答喪失時は送信し直さず、非公開の issue 控えと番号付き原要求、操作ID、送受信原文と採番を照合する。元の操作と未完箇所が確認できた場合だけ、新しい照合済み接続で同じ入力に recover として元の操作IDを加える。確定した部分を再保存しない。新着・異常を確認し、最後の k.end は省略しない。
+
 #### 個別に接続を確認する場合の従来入口
 
 ```js

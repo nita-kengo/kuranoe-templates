@@ -1,6 +1,6 @@
 // Work host only. Code and settings come from the verified checkout and
 // the caller. No envelope, display result or checkpoint is a write permit.
-module.exports=function shortEntry({tools,store,load,open,flow,repo,revision}){
+module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,chatPost}){
  const slot='kuranoe.turn';
  const copy=x=>JSON.parse(JSON.stringify(x));
  const same=(x,y)=>JSON.stringify(x)===JSON.stringify(y);
@@ -42,8 +42,8 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision}){
   if(rest.incomplete?.length)out.status='incomplete';
   // This conversion is display-only. Never pass a table back as an
   // inspection, a decision, a proof or an authorization.
-  if(state.compact&&out.status==='checked'){
-   if(state.brief&&state.command==='other'&&flow){
+  if((state.compact||state.command==='other')&&out.status==='checked'){
+   if(state.command==='other'&&flow){
     delete out.letters;
     Object.assign(out,flow.inbox(state,view));
    }
@@ -119,7 +119,12 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision}){
     if(['completed','stopped'].includes(out.status))state.seriesReport=copy(out);
     return out;
    }
-   if(!session){
+   if(step==='publication'&&!session&&saved.brief&&saved.compact&&saved.command==='other'){
+    // Publication itself can retire the old URL. Reopen read-only for the
+    // metadata check, never attempt a write or refresh via the retired URL.
+    state=copy(saved);
+    turn=await open({tools,repo,revision,...state.options});
+   }else if(!session){
     state=copy(saved);
     // A new isolate never deserializes an authorization or a live session.
     // Reclassify and compare the full owner cursor, including job versions.
@@ -132,7 +137,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision}){
     state.accepted=false;
     if(step==='after')return check;
    }
-   if(step==='resume'||step==='handover'){
+   if(step==='resume'||step==='handover'||step==='publication'){
     if(!flow||state.command!=='other'||!state.brief||!state.compact||state.options.origin?.appointment)
      return {status:'stopped',step,retry:false};
     const guard=phase=>{
@@ -140,7 +145,9 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision}){
      else{delete state.writing;writing=false}
      save();
     };
-    const reopen=origin=>open({tools,repo,revision,...state.options,origin});
+    const reopen=(origin,binding=state.options.binding)=>open({tools,repo,revision,...state.options,binding,origin});
+    if(step==='publication')return await flow.publication({state,turn,reopen,key:data.key,limit:data.limit,delay:data.delay,
+     sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))});
     return await flow.run({state,turn,step,data:copy(data),reopen,guard});
    }
    if(step==='after'||step==='end'){
@@ -151,6 +158,40 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision}){
     return inspect(v);
    }
    if(state.handover?.uncertain)return {status:'stopped',step,retry:false};
+   if(step==='issue'){
+    const {origin,context,binding}=state.options;
+    const {ref,to,subject,body,progress,recover}=data;
+    const allowed=state.command==='other'&&data.authorized===true||
+     state.command==='next'&&session.proof().owner&&(!state.view.pending||session.proof().processed);
+    if(!allowed||context.quoted||context.inEnvelope||context.awaitingNumber||state.brief||origin.kind!=='manual'||
+       !origin.conversationUrl||origin.designatedOwner!==binding.who||origin.succession||origin.appointment||
+       origin.stopped||origin.test||!ref||!subject||!body||!to||progress===null||state.view.status!=='checked'||
+       state.view.incomplete?.length||state.view.alerts?.fresh?.length||session.proof().closed)
+     return {status:'stopped',step,retry:false};
+    state.writing=step;save();writing=true;
+    const r=await turn.send(ref,to,subject,body,{progress,recover});
+    if(r.status!=='verified')return fault(step,r);
+    const receipt=turn.sent(r.key);
+    if(!receipt?.original||!receipt.rechecked||!(/^[a-f0-9]{64}$/).test(receipt.operation))return fault(step,{status:'reconcile'});
+    state.receipts.push({step,receipt});
+    delete state.writing;writing=false;
+    const out={status:['none','verified'].includes(receipt.progress)?'verified':'partial',
+     key:r.key,to,delivery:'verified',progress:receipt.progress,proof:state.receipts.length,
+     ...(r.boardAction?{boardAction:r.boardAction}:{})};
+    if(out.status==='partial')Object.assign(out,{retry:false,operation:receipt.operation});
+    // Refresh even on a progress failure. Update the cursor without
+    // acknowledging old or new letters and retain the separate end check.
+    save();
+    try{
+     await connect();
+     const check=inspect(session.view);
+     if(check.status!=='checked'||check.alerts)out.status='partial';
+     out.check=check;
+    }catch{
+     state.blocked=true;out.status='partial';out.retry=false;out.check={status:'unconfirmed'};
+    }
+    return out;
+   }
    const p=session.proof();
    if(!p.owner||p.closed||state.command==='directory'&&step!=='receive'||step!=='receive'&&state.view.pending&&!p.processed||
       step==='receive'&&(!state.view.pending||p.processed))
@@ -229,8 +270,37 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision}){
   }
   return next;
  }
- return {series,driveSeries,begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ async function use(name,args=[],data=null){
+  if(!/^[a-f0-9]{40}$/.test(revision)||!/^[-a-zA-Z0-9_./]+$/.test(repo)||repo.startsWith('-')||
+     !Array.isArray(args)||!args.every(x=>typeof x==='string'&&!/[\x00-\x1f]/.test(x)))throw Error('invalid program call');
+  const table={
+   policy:['project-policy.cjs','show'],help:['project-policy.cjs','--help'],
+   current:['role.mjs','current'],runtime:['ledger-runtime.mjs'],reuse:['reuse-check.cjs']
+  };
+  if(!Object.hasOwn(table,name)||name==='current'&&data?.historyChecked!==true||
+     !['policy','help'].includes(name)&&args.length)throw Error('unsupported operation');
+  const [file,...fixed]=table[name],quote=x=>"'"+x.replace(/'/g,"'\\''")+"'";
+  const install='git -C '+repo+' show '+revision+':tools/turn-bundle.py | python3 -I - '+repo+' '+revision+
+   ' '+repo+'/.git/verified-runtime';
+  const cmd='set -eo pipefail; dir=$('+install+" | python3 -I -c 'import sys,json; print(json.load(sys.stdin)[\"codeDir\"])'); "+
+   'node --experimental-sqlite --disable-warning=ExperimentalWarning "$dir/'+file+'" '+fixed.concat(args).map(quote).join(' ')+
+   " <<'INPUT'\n"+JSON.stringify(data)+"\nINPUT";
+  const r=await tools.exec_command({cmd,max_output_tokens:12000});
+  if(r.exit_code!==0)throw Error('program not confirmed');
+  return ['policy','help'].includes(name)?r.output.trim():JSON.parse(r.output);
+ }
+ return {use,series,driveSeries,issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
-  successor:options=>flow.successor(options),
+  successor:options=>flow.successor(options),discover:(adapter,options)=>flow.discover(adapter,options),
+  publication:(key,options={})=>run('publication',{...options,key}),
+  chat:browser=>chatPost(browser),
+  programs:async(query='',offset=0,limit=30)=>{
+   if(!/^[a-f0-9]{40}$/.test(revision)||!/^[-a-zA-Z0-9_./]+$/.test(repo)||repo.startsWith('-'))throw Error('unverified checkout');
+   const payload=JSON.stringify({query,offset,limit});
+   const r=await tools.exec_command({cmd:'python3 -I -c "$(git -C '+repo+' show '+revision+
+    ':tools/programs.py)" '+repo+' '+revision+" <<'REQUEST'\n"+payload+'\nREQUEST',max_output_tokens:12000});
+   if(r.exit_code!==0)throw Error('program list unavailable');
+   return JSON.parse(r.output);
+  },
   record:records=>run('record',records),send:(...args)=>run('send',args),after:()=>run('after'),end:(options={})=>run('end',options),read};
 };

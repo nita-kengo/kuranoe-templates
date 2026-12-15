@@ -247,7 +247,7 @@ finally:
   if(build.status==='complete')return delivered(build);
   if(build.status!=='staged'||build.id!==id)throw Error('invalid stage');
   // Persist the exact numbered request privately before the first write.
-  if(prepared||transition)await python(`p,req=json.load(sys.stdin)
+  if((prepared||transition)&&numberId&&!expected)await python(`p,req=json.load(sys.stdin)
 import tempfile
 with tempfile.NamedTemporaryFile(mode="w",dir=os.path.dirname(p),delete=False) as f:
  json.dump(req,f,ensure_ascii=False)
@@ -332,15 +332,67 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const stats=Object.fromEntries(['fetch','versions','verify','save','readback','wait'].map(k=>[k,{ms:0,count:0}]));
   await timed(stats,'verify',()=>shell(node+quote(codeDir+'/ledger-runtime.mjs')));
   const [base,tree]=await timed(stats,'fetch',()=>group([pins.idx,pins.org]),2);
-  const s={who,url,ownerId,pins,base,tree,pending,confirmedUrl,...(source?.appointment?{source}:{})};
+  const {issue,progress,recover}=input;
+  if(issue||progress||recover){
+   if(issue!==true||announce||source?.kind!=='manual'||source.appointment||transition||!source.conversationUrl||
+      recover!==undefined&&!/^[a-f0-9]{64}$/.test(recover))throw Error('explicit issue required');
+  }
+  const s={who,url,ownerId,pins,base,tree,pending,confirmedUrl,...(source?.appointment||issue?{source}:{}),
+   ...(issue?{issue,progress}:{})};
   if(announce)draft=await lane('foundingDraft',s);
   const target=await timed(stats,'verify',()=>lane('targets',{...s,draft}));
   const ids=[...target.ids,target.numberId];
   const files=await timed(stats,'fetch',()=>many(ids),ids.length);
-  const plan=await timed(stats,'verify',()=>lane('assign',{...s,draft,rows:files.slice(0,-1),counter:files.at(-1)}));
-  if(plan.status)return {...plan,retry:false};
-  const request={action:'send',data:{...draft,number:plan.number}};
-  const result=await runLanes({...s,request},plan.route,undefined,files,stats);
+  let request,route,prior;
+  if(recover){
+   // Recovery is opt-in and bound to the same issuer, conversation, exact
+   // content and immutable numbered operation. No new sequence is allocated.
+   const raw=await shell('cat -- '+quote(privateDir+'/issue-'+recover+'.json'),60000);
+   const saved=JSON.parse(raw);
+   if(saved.ownerId!==ownerId||saved.conversationUrl!==source.conversationUrl||
+      JSON.stringify(saved.draft)!==JSON.stringify(draft)||JSON.stringify(saved.progress)!==JSON.stringify(progress))
+    throw Error('different original');
+   request={action:'send',data:{...draft,number:saved.number}};
+   prior=saved.prior;route=await lane('routes',{...s,request});
+   if(route.id!==recover)throw Error('different operation');
+   // Recovery never borrows a reservation or retries a different draft.
+  }else{
+   const plan=await timed(stats,'verify',()=>lane('assign',{...s,draft,rows:files.slice(0,-1),counter:files.at(-1)}));
+   if(plan.status)return {...plan,retry:false};
+   request={action:'send',data:{...draft,number:plan.number}};
+   route=plan.route;prior=plan.prior;
+   if(issue)await python(`p,data=json.load(sys.stdin)
+fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
+    [privateDir+'/issue-'+route.id+'.json',{ownerId,conversationUrl:source.conversationUrl,draft,progress,prior,number:plan.number}]);
+  }
+  let result;
+  try{result=await runLanes({...s,request},route,recover,files,stats)}
+  catch(e){
+   if(!issue)throw e;
+   return {status:'reconcile',operation:route.id,retry:false};
+  }
+  if(issue&&result.status==='verified'&&progress){
+   // A sender readback and the delivery proof are one-way inputs. Never
+   // count staging, the sent copy, or a partial delivery as completion.
+   result.progress='review';
+   try{
+    if(!result.delivery?.rechecked||result.delivery.state!=='delivered'||result.delivery.stamps?.length!==target.ids.length)
+     throw Error('missing delivery');
+    const ledger=result.versions[who];
+    const change=await lane('progressAfter',{...s,request,ledger,prior});
+    if(change.status==='verified')result.progress='verified';
+    else{
+     result.progressOperation=change.route.id;
+     const committed=await runLanes({...s,request:change.request},change.route,undefined,[ledger],stats);
+     result.progress=committed.status;
+     if(committed.status==='verified'){
+      result.versions[who]=committed.versions[who];
+      result.progressVersion=committed.versions[who].version;
+     }
+    }
+   }catch{result.progress='reconcile'}
+  }
   stats.elapsedMs=Date.now()-started;
   // A reporting error must not change a committed result.
   try{await log({phase:'dispatch',operation:result.operation,status:result.status,stats})}
@@ -424,6 +476,8 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
   const cfg={who,url,ownerId,pins,purpose,cursor,privateDir,policy:input.policy,inline:input.inline===true,local:input.local};
   if(!transition){cfg.source=source;cfg.pending=input.pending;cfg.confirmedUrl=input.confirmedUrl}
+  if(acting||transition)cfg.officeKey=[source.conversationUrl,source.designatedOwner,acting?'acting':'transition',
+   source.succession?.confirmedTitle??null,source.succession?.expectedOffice??null];
   if(input.link!==undefined){
    if(purpose!=='resume'||input.message!==undefined||cursor)throw Error('separate resume inspection required');
    cfg.link=input.link;
@@ -454,7 +508,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   };
   const ids=[pins.idx,pins.org,ownerId],prior=route?route.prior:await invoke('cache',cfg);
   let cached=[];
-  if(!acting&&!transition&&prior&&!['overview','board'].includes(cfg.purpose)&&tools.mcp__codex_apps__library_search){
+  if(prior&&!['overview','board'].includes(cfg.purpose)&&tools.mcp__codex_apps__library_search){
    try{
     const names=prior.map(r=>r.path.split('/').pop());
     const res=await tools.mcp__codex_apps__library_search({search_query:names.map(n=>({q:'"'+n+'"',search_title_only:true})),result_format:'metadata_only',top_k:20});
@@ -465,7 +519,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
      name,library_file_id,version_id,file_id,invalid:!!error||ok===false||success===false||isError===true||
       metadata?.version_id!=null&&String(metadata.version_id)!==String(version_id)||
       metadata?.file_id!=null&&metadata.file_id!==file_id}));
-    const reuse=await invoke('reuse',{...cfg,latest});
+    const reuse=await invoke('reuse',{...cfg,latest,...(acting||transition?{inputsOnly:true}:{})});
     if(reuse?.missing)cached=reuse.rows??[];
     else if(reuse?.required||reuse?.needCatalog)cached=[];
     else return wrap(reuse,0);

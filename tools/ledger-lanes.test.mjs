@@ -1135,3 +1135,95 @@ test('順次進行は初回だけ一覧を補い、一般部署と説明では�
  assert.equal(h.command,'help');assert.doesNotMatch(h.detail,/順次進行|「１。」/);await other.end();
  assert.deepEqual(g.x.writes,[]);
 });
+
+test('便59 通常相談の全文を内部だけで照合し、他の便を受けず新着のみを表示',async t=>{
+ const f=await callFixture(t,'new'),{settings,x}=f,k=await f.make();
+ const a=await k.begin('進捗の相談です',settings);
+ assert.equal(a.pending,3);assert.equal(a.letters,undefined);assert.equal(a.headers.length,3);
+ const full=k.read('view').letters;assert.equal(full.length,3);
+ const before=JSON.stringify(full.map(({key,original})=>({key,original}))).length;
+ console.log('headers-comparison',JSON.stringify({original:before,headers:JSON.stringify(a.headers).length}));
+ assert.equal((await k.issue({ref:'DEV-700',to:board,body:'本文',subject:'件名'})).status,'stopped');
+ assert.equal(x.writes.length,0);
+ await x.mail.send('DEV-701',office,'新着','4件目');
+ const end=await k.end();assert.equal(end.pending,4);assert.equal(end.headers.length,1);
+ assert.equal(k.read('view').letters.length,4);
+});
+const issueDraft=(to=board)=>({authorized:true,ref:'DEV-986',to,subject:'報告',body:'検証結果',
+ progress:{event:'issuance-986',kind:'経過',job:'DEV-986',state:'進行中',text:'配達を確認',decision:'確認済'}});
+test('便60 明示発便は全宛先の配達後にだけ記録。未受領は保持し再開時の再発便を防ぐ',async t=>{
+ for(const [mode,to] of [['normal',board],['new',[board,app]]]){
+  const f=await callFixture(t,mode),{settings,x,tools}=f,k=await f.make(),draft=issueDraft(to);
+  const clock=Date.now(),sizes=[],prepare=tools.mcp__codex_apps__library_prepare_materialize;
+  tools.mcp__codex_apps__library_prepare_materialize=req=>{sizes.push(req.items.length);return prepare(req)};
+  x.events.length=0;
+  const first=await k.begin('この内容で送ってください',settings);
+  const r=await k.issue(draft);
+  assert.equal(r.status,'verified',JSON.stringify(r));assert.equal(r.delivery,'verified');assert.equal(r.progress,'verified');
+  assert.equal(r.check.pending,first.pending);assert(!r.original);assert.equal(x.writes.at(-1),settings.binding.who);
+  const receipt=k.read(r.proof).receipt;
+  assert.equal(receipt.stamps.length,Array.isArray(to)?3:2);
+  assert.equal(receipt.stats.save.count,receipt.stamps.length+3);
+  assert.equal(receipt.stats.save.count,receipt.stats.readback.count);
+  assert.equal((await k.end()).pending,first.pending);
+  console.log('issue-comparison',JSON.stringify({recipients:receipt.stamps.length-1,elapsed:Date.now()-clock,
+   input:JSON.stringify(draft).length,output:JSON.stringify(r).length,bodies:sizes.reduce((a,b)=>a+b,0),
+   versions:x.events.filter(x=>x==='versions').length,stats:receipt.stats}));
+  const n=x.writes.length;
+  const later=await f.make();await later.begin('同じ操作の確認',settings);
+  const again=await later.issue({...draft,recover:receipt.operation});
+  assert.equal(again.status,'verified',JSON.stringify(again));assert.equal(x.writes.length,n);
+  await later.end();
+ }
+});
+test('便60 応答喪失後は同じ操作を明示して不足部分だけ確認。進捗は早期記録しない',async t=>{
+ for(const loss of [3,5]){
+  const f=await callFixture(t,'normal'),{x,settings}=f,k=await f.make();
+  await k.begin('次',settings);
+  const d=issueDraft();x.service.loseAt=loss;
+  const out=await k.issue(d);
+  assert.equal(out.status,loss===3?'reconcile':'partial',JSON.stringify(out));
+  assert.equal(out.delivery,loss===3?undefined:'verified');assert.equal(x.writes.length,loss);
+  delete x.service.loseAt;
+  const back=await f.make();await back.begin('次',settings);
+  const resumed=await back.issue({...d,recover:out.operation});
+  assert.equal(resumed.status,'verified',JSON.stringify(resumed));
+  assert.equal(x.writes.length,5);assert.equal(x.writes.filter(y=>y===board).length,1);
+  await back.end();
+ }
+});
+test('便59 引継ぎ中の版照会、実体ID不一致時の再取得と再照合',async t=>{
+ const f=await callFixture(t,'new'),{settings,x,tools}=f;
+ const o=verifiedMove(settings.binding).origin;
+ const caller=x.as(o),input={...settings.binding,purpose:'check'};
+ const first=await caller.inspectTurn(input),again=await caller.inspectTurn(input);
+ assert.equal(first.fetched,3);assert.equal(again.fetched,0);
+ x.map.get(office).backing='new-backing';
+ assert.equal((await caller.inspectTurn(input)).fetched,1);
+ x.service.noVersion='idx';
+ assert.equal((await caller.inspectTurn(input)).fetched,1);
+ delete x.service.noVersion;
+ const bad=structuredClone(o);bad.succession.observation.opened.userMatched=false;
+ await assert.rejects(x.as(bad).inspectTurn(input));
+ assert.equal(x.writes.length,0);
+ console.log('transition-comparison',{first:first.fetched,repeated:again.fetched});
+});
+test('便60 凍結、別担当、引用、原要求変更、配達中の競合は保留',async t=>{
+ const f=await callFixture(t,'normal'),{x,settings}=f,k=await f.make(),d=issueDraft();
+ const protectedRecord=record(d.ref);protectedRecord.data.records[0].state='凍結';
+ await x.apply(app,protectedRecord);
+ const count=x.writes.length;
+ await k.begin('次',{...settings,quoted:true});
+ assert.equal((await k.issue(d)).status,'stopped');
+ await k.begin('次',settings);
+ assert.equal((await k.issue(d)).status,'protected');
+ assert.equal(x.writes.length,count);
+ const b=await f.make();await b.begin('次',settings);
+ x.service.race=board;
+ const req={...d,ref:'DEV-982',progress:{...d.progress,job:'DEV-982'}};
+ const partial=await b.issue(req);assert.equal(partial.status,'reconcile');
+ const n=x.writes.length;assert.equal(n,count+2);
+ const again=await f.make();await again.begin('次',settings);
+ const conflict=await again.issue({...req,recover:partial.operation,body:'異なる内容'});
+ assert.notEqual(conflict.status,'verified');assert.equal(x.writes.length,n);
+});

@@ -27,13 +27,15 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   return output;
  };
  const git='git -C '+quote(repo);
- const install=git+' show '+revision+':tools/turn-bundle.py | python3 -I - '+
-  [repo,revision,privateDir+'/runtime'].map(quote).join(' ');
+ const installAt=cache=>git+' show '+revision+':tools/turn-bundle.py | python3 -I - '+
+  [repo,revision,cache].map(quote).join(' ');
  let pkg;
- const raw=await shell(install+' entry',36000);
+ const shared=repo+'/.git/verified-runtime';
+ const install=(args='')=>'if test -d '+quote(shared)+'; then '+installAt(shared)+args+'; else '+installAt(privateDir+'/runtime')+args+'; fi';
+ const raw=await shell(install(' entry'),40000);
  try{pkg=JSON.parse(raw)}catch{
   // Small-output hosts still install and verify the identical pinned tree.
-  pkg=JSON.parse(await shell(install));
+  pkg=JSON.parse(await shell(install()));
  }
  if(pkg.revision!==revision)throw Error('incorrect runtime version');
  const readText=async p=>{
@@ -162,7 +164,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    // The retained cursor must belong to this owner and match all selected
    // originals and decisions. Storage still verifies their current versions.
    if(checked.length||decisions.some(d=>d.expected!==null)){
-    const p={...input,privateDir,cursor,letters:letters.filter(x=>checked.some(y=>y.key===x.key)),
+    const p={...input,privateDir,cursor,...(acting?{officeKey:[origin.conversationUrl,origin.designatedOwner,'acting',null,null]}:{}),letters:letters.filter(x=>checked.some(y=>y.key===x.key)),
      jobs:(jobs??[]).filter(x=>decisions.some(y=>y.job===x.job))};
     if((await shell('node --disable-warning=ExperimentalWarning --experimental-sqlite '+quote(pkg.codeDir+'/turn-view.mjs')+
      " proof <<'DATA'\n"+JSON.stringify(p)+"\nDATA")).trim()!=='true')throw Error('inspection not confirmed');
@@ -243,6 +245,26 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  }
  return {seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
   ...module.exports.outbox(host,input,onHandoverDelivery),
+  async changed(versions){
+   const {org,idx}=input.pins;
+   const files=['Kuranoe-Work-Index.json','Kuranoe-Organization-Tree.md'];
+   const r=await tools.mcp__codex_apps__library_search({search_query:files.map(n=>({q:'"'+n+'"',search_title_only:true})),
+    result_format:'metadata_only',top_k:20});
+   const body=r?.structuredContent?.structuredContent??r?.structuredContent;
+   if(!body||!Array.isArray(body.results)||[r,r.structuredContent,body].some(x=>x.isError||x.error||x.ok===false||
+      x.has_more||x.next_cursor||x.truncated||x.success===false))return 'unknown';
+   let changed=false;
+   for(const [i,id] of [idx,org].entries()){
+    const hits=body.results.filter(x=>x.library_file_id===id||x.name===files[i]),x=hits[0];
+    if(hits.length!==1||x.library_file_id!==id||x.name!==files[i]||!x.file_id||x.error||x.isError||x.ok===false||
+       x.success===false||! /^(0|[1-9]\d*)$/.test(String(x.version_id))||!Number.isSafeInteger(Number(x.version_id))||
+       x.metadata?.file_id!=null&&x.metadata.file_id!==x.file_id||
+       x.metadata?.version_id!=null&&String(x.metadata.version_id)!==String(x.version_id)||
+       !Number.isSafeInteger(versions[i])||Number(x.version_id)<versions[i])return 'unknown';
+    if(Number(x.version_id)>versions[i])changed=true;
+   }
+   return changed?'changed':'same';
+  },
   async announceOffice(){
    if(!origin.appointment||acting||transition)throw Error('verified appointment required');
    const r=await host.dispatch({...input,announce:true});
@@ -307,20 +329,22 @@ module.exports.signal=async function signal(notify,owner,d){
 };
 module.exports.outbox=function outbox(host,input,notify){
  const receipts=new Map();
- async function send(ref,to,subject,body){
+ async function send(ref,to,subject,body,issueOptions){
   if(typeof ref!=='string'||!/^([A-Z][A-Z0-9-]*-\d+)(?:\/[1-9]\d*)?$/.test(ref)||
      !(typeof to==='string'||Array.isArray(to))||typeof subject!=='string'||typeof body!=='string')
    throw Error('invalid send arguments');
   const caseId=ref.split('/')[0];
   const draft={caseId,to:Array.isArray(to)?[...to]:[to],subject,body,...(ref===caseId?{}:{parents:[ref]})};
-  const r=await host.dispatch({...input,draft});
+  const extra=issueOptions===undefined?{}:{issue:true,progress:issueOptions.progress,recover:issueOptions.recover};
+  const r=await host.dispatch({...input,draft,...extra});
   if(r.status!=='verified')return {status:r.status,key:r.key,operation:r.operation,owner:r.owner,diagnostic:r.diagnostic,retry:false};
   const d=r.delivery;
   if(!d?.rechecked||d.state!=='delivered'||!d.key.startsWith(caseId+'/')||
      d.original.split('\n').slice(2).join('\n')!==['宛先　'+draft.to.join('、'),'件名　'+subject,body].join('\n')||
      d.stamps.length!==draft.to.length+1)
    return {status:'reconcile',operation:r.operation,retry:false};
-  receipts.set(d.key,{...d,operation:r.operation,stats:r.stats});
+  receipts.set(d.key,{...d,operation:r.operation,stats:r.stats,...(extra.issue?{
+   progress:r.progress??'none',progressOperation:r.progressOperation,progressVersion:r.progressVersion}:{})});
   await module.exports.signal(notify,input.who,d);
   return {status:r.status,key:d.key,...(d.boardAction?{boardAction:d.boardAction}:{})};
  }

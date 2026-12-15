@@ -7,7 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,existsSync} from 'node:fs';
 import {join,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {hash,bind,filename,appointmentDraft,handoverRequest,handoverClaim,bareTitle,directoryNotice} from './work-ledger.mjs';
+import {hash,bind,jobVersion,filename,appointmentDraft,handoverRequest,handoverClaim,bareTitle,directoryNotice} from './work-ledger.mjs';
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
 import {rememberRole} from './role.mjs';
 import {rejectConflict} from './workspace.mjs';
@@ -454,6 +454,48 @@ export function targets(s){
  const ids=names.map(n=>find(ix,n).library_file_id);
  return {ids,numberId:ix.lanes.counters[slot(ix.lanes,draft.caseId)].id};
 }
+// A requested progress update is owned by the sender. Only the requested
+// fields may change, and only after every delivery has been verified.
+function progressPlan(s,r,k,p,prior){
+ const fields=['decision','next','assignee','hold','resume','artifact'];
+ assert(p&&typeof p==='object'&&Object.keys(p).every(x=>[...fields,'job','text','kind','state','event'].includes(x)));
+ assert([p.job,p.event,p.text,p.kind,p.state].every(v=>typeof v==='string'&&v.trim()&&v.length<10000));
+ assert(p.job===k||p.job.startsWith(k+'/')&&p.job.length>k.length+1);
+ assert(['確認待ち','進行中','保留','未着手','完了','本人判断待ち'].includes(p.state));
+ assert(fields.every(x=>p[x]==null||typeof p[x]==='string'));
+ const {row,entry,parent}=readDb(r.path,db=>({
+  row:db.prepare('SELECT * FROM jobs WHERE job=?').get(p.job),
+  entry:db.prepare('SELECT * FROM journal WHERE event=?').get('job:'+p.event),
+  parent:db.prepare('SELECT state FROM jobs WHERE job=?').get(k)
+ }));
+ const active=x=>!['本人判断待ち','凍結'].includes(x?.state);
+ const record={decision:row?.decision??null,next:row?.next_step??null,assignee:row?.assignee??s.who,
+  hold:row?.hold_reason??null,resume:row?.resume_when??null,artifact:row?.artifact??null,...p};
+ assert(record.assignee===s.who&&(!['確認待ち','保留','本人判断待ち'].includes(p.state)||record.hold&&record.resume));
+ if(entry){
+  const expected={text:p.text,fields:[record.state,...fields.map(f=>record[f])]};
+  assert(prior&&entry.job===p.job&&entry.kind===p.kind&&entry.source==='owner'&&entry.original===json(expected),'event conflict');
+  return {status:'verified'};
+ }
+ assert(active(row)&&active(parent),'protected job');
+ const expected=jobVersion(row);
+ if(!prior)return {expected,record};
+ const created=prior.expected===null&&p.job===k&&row?.state==='状態未確認'&&row.assignee===s.who&&
+  !row.updated&&fields.every(f=>f==='assignee'||record[f]===prior.record[f]);
+ assert(expected===prior.expected||created,'progress changed');
+ assert.deepEqual(record,prior.record);
+ return {request:{action:'record',data:{records:[{...record,expected}]}}};
+}
+export function progressAfter(s){
+ const ix=registry(s),r=s.ledger;
+ hydrate(ix,find(ix,s.who),r);checkOffice(s,r);
+ const {caseId,number,to,subject,body}=s.request.data;
+ const original=['案件 '+caseId+' ／ 便 '+String(number).padStart(2,'0')+' ／ 未処理','送信元　'+s.who,
+  '宛先　'+to.join('、'),'件名　'+subject,body].join('\n');
+ assert(s.prior&&proof(r,s.who,s.who,caseId+'/'+number,original,to),'missing sender evidence');
+ const result=progressPlan(s,r,caseId,s.progress,s.prior);
+ return result.request?{...result,route:route(ix,{...s,request:result.request})}:result;
+}
 export function assign(s){
  const {draft,rows,who}=s,ix=registry(s),target=targets(s);
  assert.deepEqual(rows.map(r=>r.id),target.ids);
@@ -482,6 +524,12 @@ export function assign(s){
   });
  }
  const next=route(ix,{...s,request});
+ if(s.issue){
+  checkOffice(s,rows[0]);
+  if(!readDb(rows[0].path,db=>!['本人判断待ち','凍結'].includes(db.prepare('SELECT state FROM jobs WHERE job=?').get(draft.caseId)?.state)))
+   return {status:'protected'};
+  if(s.progress)return {number:seq.number,route:next,prior:progressPlan(s,rows[0],draft.caseId,s.progress)};
+ }
  return {number:seq.number,route:next};
 }
 function proof(r,n,who,k,original,to){
@@ -533,7 +581,7 @@ export function build(s){
   original=['案件 '+k+' ／ 便 '+String(number).padStart(2,'0')+' ／ 未処理','送信元　'+who,
    '宛先　'+to.join('、'),'件名　'+subject,body].join('\n');
   const n=c.next[k]??1,lock=c.pending[k];
-  if(!lock&&n===number+1&&expected===id&&step!=='finish'){
+  if(!lock&&(n===number+1||s.issue&&n>number)&&expected===id&&step!=='finish'){
    assert(names.every((n,i)=>proof(rows[i],n,who,key,original,to)),'missing confirmed delivery');
    return {status:'complete',id,names,key,original,digest:hash(original)};
   }
@@ -604,7 +652,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const ix=registry(s);assert(s.who==='開発統括');
   return {ids:ix.departments.map(d=>d.library_file_id),counters:ix.lanes?.counters.map(r=>r.id)??[]};
  };
- const s=parse(0),fn={foundingDraft,routes,targets,assign,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice}[process.argv[2]];
+ const s=parse(0),fn={foundingDraft,routes,targets,assign,progressAfter,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice}[process.argv[2]];
  const result=fn(s);
  const body=json(result);
  if(body.length<2800)console.log(body);

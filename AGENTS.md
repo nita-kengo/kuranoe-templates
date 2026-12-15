@@ -2,6 +2,9 @@
 開発開始時とリリース前に「次回更新で確認」Issueを確認し、対応版または対象外の理由を記録して閉じる。配布元 nita-kengo/kuranoe-templates の COMMON-DEVELOPMENT.md と shared-changes.json を参照する。新規アプリでは配布元の install-review.py を使って初回コミットにこの手順と通知ワークフローを含める。
 
 ## 台帳の更新
+
+各実行環境の起動時に tools/WORK-LEDGER.md「起動時のプログラム同期と再利用」に従って確定 main の共通実行ファイルを準備する。同じ版の検証済みファイルを呼び出し、変更・欠損分を補う。既存のプログラム本体を毎回生成し直さない。担当情報、権限、秘密情報、送受領の記録を他の環境に移さない。
+
 台帳の共通コード、運用手順、検査の変更は tools/WORK-LEDGER.md「互換性の自動検査と本番反映」に従い、dev048-ledger-compat で検証し ledger-release.cjs の promote を使う。設定と全環境の合格前に main を直接進めない。
 
 ## スレ交代手順を改訂するとき

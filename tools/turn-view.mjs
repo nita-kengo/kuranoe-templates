@@ -20,9 +20,9 @@ import {checkOffice,office} from './ledger-lanes.mjs';
 
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
-function directory({privateDir,who,url,ownerId,pins}){
+function directory({privateDir,who,url,ownerId,pins,officeKey}){
  assert(privateDir?.startsWith('/')&&who&&url&&ownerId&&pins?.idx&&pins?.org);
- const p=join(privateDir,'views',hash(JSON.stringify([who,url,ownerId,pins.idx,pins.org])));
+ const p=join(privateDir,'views',hash(JSON.stringify([who,url,ownerId,pins.idx,pins.org,...(officeKey?[officeKey]:[])])));
  mkdirSync(p,{mode:0o700,recursive:true});return p;
 }
 function persist(dir,name,body){
@@ -140,7 +140,7 @@ export async function view(s){
  // The owner, monthly receipts and current contents are always checked.
  // Only the pure, already delivered empty-inbox projection can be reused.
  let token;
- if(s.local&&s.inline&&!s.cursor&&['check','next'].includes(s.purpose)&&inspected.pending===0&&
+ if(!s.officeKey&&s.local&&s.inline&&!s.cursor&&['check','next'].includes(s.purpose)&&inspected.pending===0&&
     hex(s.policy)&&hex(s.local.stamp)&&/^[0-9a-f]{40}$/.test(s.local.revision)&&
     stamp.every(r=>r.backing&&Number.isSafeInteger(r.version)&&r.version>=0)&&!get(base.path).operation){
   token=hash(JSON.stringify([process.version,process.versions.sqlite,process.platform,process.arch,
@@ -298,6 +298,11 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
    }
    if(process.argv[2]==='reuse'){
     const rows=cached(s);
+    if(s.inputsOnly===true){
+     // Always return via render() to repeat succession / verifyOffice, even
+     // with three hits. Never lend a prior view, authority or token.
+     return {missing:true,rows:rows?.map(r=>r?.backing?r:null)};
+    }
     if(!rows||!rows.every(Boolean))return {missing:true,rows};
     [s.base,s.tree,s.ledger]=rows;
    }

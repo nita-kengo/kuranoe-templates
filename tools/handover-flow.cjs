@@ -1,4 +1,4 @@
-// handover-reviewed f097f104a19c84a67eb034edfca8ba64446a04c17191bde3a323a5f2f7402e37
+// handover-reviewed b09097cb4321054b86388089a568f62d24fc05f929da079282f015871a2b5f23
 // Loaded from the same verified commit as turn-call. Every observation comes
 // from the host. Nothing here accepts a task, a receipt or a chat as a permit.
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -40,8 +40,18 @@ function inbox(state,{pending,letters}){
   return {key,sender,subject,original};
  });
  if(same(state.shownMail,all))return {sameInbox:true};
+ const before=state.shownMail;
  state.shownMail=all;
- return {headers:all.map(({key,sender,subject})=>[key,sender,subject])};
+ const format=({key,sender,subject})=>[key,sender,subject];
+ if(!before)return {headers:all.map(format)};
+ const prior=new Map(before.map(l=>[l.key,l]));
+ const delta=all.filter(l=>!same(l,prior.get(l.key)));
+ const keys=new Set(all.map(l=>l.key)),removed=before.filter(l=>!keys.has(l.key));
+ const order=before.filter(l=>keys.has(l.key)).map(l=>l.key);
+ const ids=all.map(l=>l.key);
+ return {headers:delta.map(format),...(removed.length?{removedMail:removed.map(l=>l.key)}:{}),
+  ...(!same(order.concat(delta.filter(l=>!prior.has(l.key)).map(l=>l.key)),ids)?{mailOrder:ids}:{})};
+
 }
 function display(state,v){
  const {jobs,resume,alerts,repositories}=v;
@@ -160,3 +170,61 @@ async function run({state,turn,step,data,reopen,guard}){
   post:notification(origin,next.reviewerUrl,delivery.key)};
 }
 module.exports={inbox,run,successor:successorEvidence};
+
+// Cumulative project pages only. No title inference and no raw user text
+// in the result. Re-read from page one after reconnect or title correction.
+module.exports.discover=async function discover(adapter,info){
+ const {project,confirmedTitle:target,origin,prior}=info;
+ if(!/^g-p-[a-f0-9]{32}$/.test(project)||!target||target!==info.successor||!Array.isArray(prior)||
+    origin.kind!=='manual'||origin.designatedOwner!==info.binding?.who)return stop('identity');
+ let rows=[];
+ for(let page=0;page<100;page++){
+  const r=await adapter.list(project);
+  if(r?.project!==project||!Array.isArray(r.rows)||r.rows.length<=rows.length||r.rows.length>10000||
+     rows.some((x,i)=>r.rows[i].name!==x.name||r.rows[i].href!==x.href))return stop('changed');
+  rows=r.rows.map(({name,href})=>({name,href}));
+  if(r.complete===true){
+   const found=rows.filter(x=>x.name===target);
+   if(found.length!==1||!direct.test(origin.conversationUrl))return stop('title');
+   const id=direct.exec(origin.conversationUrl)[1],link=found[0].href;
+   if(!new RegExp('^https://chatgpt[.]com/g/'+project+'(?:-[a-z0-9-]+)?/c/'+id+'$').test(link)||
+      rows.filter(x=>typeof x.href==='string'&&x.href.includes('/c/'+id)).length!==1||prior.includes(origin.conversationUrl))
+     return stop('conversation');
+   const opened=await adapter.open(link,target);
+   return successorEvidence({...info,observation:{project,prior,complete:true,rows,opened}});
+  }
+  if(r.complete!==false||r.more!==true)break;
+  await adapter.more(project);
+ }
+ return stop('incomplete');
+};
+
+// The old binding is never promoted. Re-open with the independently observed
+// conversation, and require its specific verified notice at the new office.
+module.exports.publication=async function publication({turn,state,reopen,key,limit=3,delay=3000,sleep}){
+ const {binding,origin}=state.options;
+ if(!/^DEV-033\/[1-9]\d*$/.test(key)||!Number.isSafeInteger(limit)||limit<1||limit>6||
+    !Number.isSafeInteger(delay)||delay<1000||delay>30000||origin.kind!=='manual'||
+    origin.designatedOwner!==binding.who||!direct.test(origin.conversationUrl)||origin.appointment||
+    state.handover?.uncertain||state.handover?.delivery&&state.handover.delivery.key!==key)return stop('verification');
+ const ready={kind:'manual',designatedOwner:origin.designatedOwner,conversationUrl:origin.conversationUrl};
+ const inspect=async()=>{
+  const active=await reopen(ready,{who:binding.who,url:ready.conversationUrl,ownerId:binding.ownerId,pins:binding.pins});
+  const v=await active.inspect('resume',undefined,state.seen);
+  const out=display(state,v);
+  return out.current&&v.resume.noticeForCurrent===key&&v.resume.url==='registered'&&!out.alerts&&!out.frozen?
+   {...out,key,publication:'confirmed'}:stop('notice',{key});
+ };
+ if(origin.conversationUrl===binding.url&&!origin.acting&&!origin.succession)return inspect();
+ const stamp=state.resume?.resume?.versions;
+ if(!stamp||!state.handover?.delivery||!state.handover.office)return stop('resume',{key});
+ for(let i=0;i<limit;i++){
+  if(i)await sleep(delay);
+  const change=await turn.changed(stamp);
+  if(change==='unknown')return stop('unconfirmed',{key});
+  if(change==='changed'){
+   try{return await inspect()}catch{return stop('recheck',{key})}
+  }
+ }
+ return {status:'waiting',key,attempts:limit,retry:false};
+};
