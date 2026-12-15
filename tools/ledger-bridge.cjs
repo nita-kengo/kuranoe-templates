@@ -144,7 +144,7 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,con
     throw error;
    }
   };
-  return Object.assign(run('save'),{sequence:run('sequence'),dispatch:run('dispatch'),takeOffice:run('takeOffice'),laneAdmin:run('laneAdmin'),laneSnapshot:run('laneSnapshot'),checkAccess:run('checkAccess'),inspectTurn:run('inspectTurn'),runWhenFree:run('runWhenFree'),resumeOwn:run('resumeOwn'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
+  return Object.assign(run('save'),{sequence:run('sequence'),directoryPermit:run('directoryPermit'),dispatch:run('dispatch'),takeOffice:run('takeOffice'),laneAdmin:run('laneAdmin'),laneSnapshot:run('laneSnapshot'),checkAccess:run('checkAccess'),inspectTurn:run('inspectTurn'),runWhenFree:run('runWhenFree'),resumeOwn:run('resumeOwn'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
  }
  // Select private storage before fetching any originals. Only the disposable
  // probe carries a test attribute. Never write identity attributes here.

@@ -7,7 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,existsSync} from 'node:fs';
 import {join,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {hash,bind,jobVersion,filename,appointmentDraft,handoverRequest,handoverClaim,bareTitle,directoryNotice} from './work-ledger.mjs';
+import {hash,bind,jobVersion,filename,appointmentDraft,handoverRequest,handoverClaim,bareTitle,directoryNotice,newDeclaration} from './work-ledger.mjs';
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
 import {rememberRole} from './role.mjs';
 import {rejectConflict} from './workspace.mjs';
@@ -542,6 +542,69 @@ function proof(r,n,who,k,original,to){
  assert.deepEqual(rows.map(x=>x.recipient).sort(),self?[...to].sort():[n]);
  return true;
 }
+// R16 is a standing instruction for two fixed routes. Only verified host
+// observations select a case. No text, permission or destination from mail.
+export function directoryPermit(s){
+ const ix=registry(s),o=s.source,b='取締役会',reply=s.who===b;
+ const f=s.facts,{owner,key,requester,title,project}=f;
+ assert(ix.lanes&&o.kind==='manual'&&o.designatedOwner===s.who&&!o.test&&!o.stopped&&!o.succession&&
+  !o.quoted&&!o.inEnvelope&&!o.awaitingNumber&&!o.revoked&&f.identityChecked===true&&f.historyClear===true&&
+  f.allowed===true&&/^g-p-[a-f0-9]{32}$/.test(project)&&policy.current().stamp===s.stamp);
+ assert(typeof key==='string'&&/^DEV-033\/[1-9]\d*$/.test(key)&&!['ThreadDeck',b].includes(owner)&&
+  (reply?!o.acting&&!o.appointment&&o.conversationUrl===s.url:s.who===owner&&!!(o.acting||o.appointment)));
+ assert.deepEqual(Object.keys(f).sort(),['allowed','historyClear','identityChecked','key','owner','project','requester','source','title','url']);
+ const d=find(ix,owner),board=find(ix,b),ids=[d.library_file_id,board.library_file_id];
+ assert(!board.handoverPending&&!d.handoverPending);
+ const slotId=slot(ix.lanes,'DEV-033');
+ if(!s.rows)return {ids:[...ids,ix.lanes.counters[slotId].id]};
+ const [own,gov,count]=s.rows;
+ hydrate(ix,d,own);hydrate(ix,board,gov);
+ const c=counter(ix,slotId,count);
+ const number=Number(key.split('/')[1]);
+ assert(Number.isSafeInteger(number)&&!c.pending['DEV-033']&&c.next['DEV-033']>number);
+ const msg=bind(b,gov.path).read(key);
+ assert(msg?.seq===number&&msg.job==='DEV-033'&&msg.sender===owner&&directoryNotice(msg));
+ const {original}=msg;
+ assert(proof(own,owner,owner,key,original,[b])&&proof(gov,b,owner,key,original,[b]));
+ for(const row of [own,gov]){
+  const job=readDb(row.path,db=>db.prepare("select state from jobs where job='DEV-033'").get());
+  assert(!['凍結','本人判断待ち'].includes(job?.state));
+ }
+ const received=readDb(gov.path,db=>db.prepare('select month, event from history where key=? and recipient=?').all(key,b));
+ assert(reply?received.length===1&&received[0].event==='ack:'+key&&/^\d{4}-\d\d$/.test(received[0].month):received.length===0);
+ const active=office(own),chair=office(gov);
+ if(chair)assert(chair.who===b&&chair.to===board.url&&chair.project===project);
+ const lines=original.split('\n'),body=lines.slice(4).join('\n');
+ const initial=lines[3]==='件名　新設届　'+owner;
+ let dest;
+ if(initial){
+  assert(!active&&requester===owner);
+  const a=lines.slice(4);
+  const expected=appointmentDraft({name:owner,parent:a[1]?.slice('上位部署　'.length),url:d.url,id:d.library_file_id,
+   sha256:a[7]?.slice('初期ハッシュ　'.length),appointment:{project,role:a[2]?.slice('担当範囲　'.length)}});
+  assert(body===expected.body&&(reply||o.appointment&&foundingDraft(s).body===body));
+  dest=d.url;
+ }else{
+  const claim=newDeclaration(body);
+  assert(claim&&lines[3]==='件名　通常交代届　'+requester&&claim.title===requester&&
+   active?.who===owner&&active.successor===requester&&active.project===project&&active.to===claim.url);
+  dest=claim.url;
+  if(!reply){assert(o.acting&&d.url!==dest);checkOffice(s,own)}
+ }
+ assert(reply?d.url===dest:o.conversationUrl===dest);
+ assert(dest!==board.url&&[dest,board.url].every(url=>/^https:\/\/chatgpt\.com\/c\/[a-f0-9-]{36}$/.test(url)));
+ const scoped=url=>url.replace('/c/','/g/'+project+'/c/');
+ const source=scoped(reply?board.url:dest),url=scoped(reply?dest:board.url);
+ const request=requester+(initial?'スレ、新規着任いたします。更新願います。':'スレ、引継いたします。更新願います。');
+ assert(policy.directoryCaller(request)===requester&&source===f.source&&url===f.url&&
+  typeof title==='string'&&title.trim()===title&&title&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(title));
+ if(reply)assert(s.request===request,'reply only to the actual request');
+ const direction=reply?'response':initial?'appointment':'handover';
+ const permit={key:key+':'+(reply?'board-response':direction+'-to-board'),source,url,title,body:reply?'完了せり':request,
+  authorized:true,policy:'R16',direction,facts:f,
+  ...(reply?{purpose:'response',published:true}:initial?{purpose:'appointment',delivered:true}:{})};
+ return {status:'ready',permit};
+}
 export function build(s){
  const ix=registry(s),{rows,who,url,request:q,expected,step}=s;
  const {id,names,ids,numberId}=route(ix,s),{action,data}=q;
@@ -652,7 +715,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const ix=registry(s);assert(s.who==='開発統括');
   return {ids:ix.departments.map(d=>d.library_file_id),counters:ix.lanes?.counters.map(r=>r.id)??[]};
  };
- const s=parse(0),fn={foundingDraft,routes,targets,assign,progressAfter,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice}[process.argv[2]];
+ const s=parse(0),fn={directoryPermit,foundingDraft,routes,targets,assign,progressAfter,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice}[process.argv[2]];
  const result=fn(s);
  const body=json(result);
  if(body.length<2800)console.log(body);

@@ -228,3 +228,10 @@ test('短い入力の前にも名乗りを引き継ぎ、確認不能と未登�
  assert.throws(()=>policy.compile(src.replace('名乗りを最初の一文','末尾')),/必須条件/);
  assert.throws(()=>policy.compile(src.replaceAll('現行担当記録','記録')),/必須条件/);
 });
+test('定型往復は着任・送信の双方に継続許可を表示し、通常文を追加の指示に変えない',()=>{
+ assert.match(p.cards['送信'],/各一回、継続して許可する。双方とも本人に都度確認せず/);
+ assert.match(p.cards['着任'],/R16 の継続許可/);
+ assert.throws(()=>policy.compile(src.replace('各一回、継続して許可する','何回でも継続して許可する')));
+ assert.equal(policy.classify(p,'完了せり',{who:'取締役会'}),'other');
+ assert.equal(policy.classify(p,'完了せり',{who:'開発統括'}),'other');
+});

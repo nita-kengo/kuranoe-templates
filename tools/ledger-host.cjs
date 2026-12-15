@@ -9,7 +9,7 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms
  const checkSource=({who,url,ownerId,pending,confirmedUrl},action,allowTransition=false)=>{
   const stop=()=>{throw Error('発言元と担当の照合が必要')};
   if(source?.appointment){
-   if(acting||transition||action!=='send'||source.kind!=='manual'||!who||who!==source.designatedOwner||
+   if(acting||transition||!['send','directoryPermit'].includes(action)||source.kind!=='manual'||!who||who!==source.designatedOwner||
       !ownerId||ownerId!==source.appointment.ownerId||!url||source.conversationUrl!==url||pending||confirmedUrl)stop();
    return;
   }
@@ -17,7 +17,7 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms
    // This is a request to check a previously installed office, never a grant.
    if(transition||source.kind!=='manual'||!who||who!==source.designatedOwner||!ownerId||
       !source.conversationUrl||!url||source.conversationUrl===url||pending!==true||confirmedUrl!==undefined||
-      !['record','send','receive','receiveMany','sequence','inspectTurn'].includes(action))stop();
+      !['record','send','receive','receiveMany','sequence','inspectTurn','directoryPermit'].includes(action))stop();
    return;
   }
   if(transition){
@@ -443,6 +443,18 @@ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
   if(acting)await lane('verifyOffice',{...s,pending:true,ledger:await read(ownerId),source});
   const v=await lane('sequence',s);
   return v.id?lane('sequence',{...s,counter:await read(v.id)}):v;
+ };
+ // Read only the pair and the DEV-033 counter. No inbox or write for founders.
+ save.directoryPermit=async input=>{
+  checkSource(input,'directoryPermit');
+  const {who,url,ownerId,pins,pending,confirmedUrl,stamp,request,facts}=input;
+  const [base,tree]=await group([pins.idx,pins.org]);
+  const s={who,url,ownerId,pins,pending,confirmedUrl,stamp,request,facts,base,tree,source};
+  const {ids}=await lane('directoryPermit',s);
+  const rows=await many(ids);
+  const result=await lane('directoryPermit',{...s,rows});
+  await current([base,tree,...rows]);
+  return result;
  };
  save.laneSnapshot=async input=>{
   checkSource(input,'laneSnapshot');

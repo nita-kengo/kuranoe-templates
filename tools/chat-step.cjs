@@ -17,7 +17,17 @@ function step({scope:s,permit:p,delivery:d,event:e={type:'open'}}){
     !/^[a-f0-9]{40}$/.test(s.revision)||typeof key!=='string'||key.length>256||
     !p.title||!p.body||p.body.length>1000||p.body==='次'||!s.checked)return stop('permit');
  const r=s.resume;
- if(!proof&&(!r||r.who!==s.owner||r.busy||r.frozen!==false||r.unconfirmed?.length!==0))return stop('registration');
+ if(!proof&&p.policy==='R16'&&s.directoryChecked!==true)return stop('directory_evidence');
+ if(s.founder){
+  if(p.policy!=='R16'||p.direction!=='appointment'||p.purpose!=='appointment'||d||
+     p.facts?.owner!==s.owner||p.body!==s.owner+'スレ、新規着任いたします。更新願います。')return stop('founder');
+ }else if(!proof){
+  // The first paired DEV-033 letter itself creates an empty job shell.
+  // Only this verified mail is actionable. Do not mutate or resolve that job.
+  const paired=s.directoryChecked===true&&p.policy==='R16'&&/^DEV-033\/[1-9]\d*$/.test(p.facts?.key);
+  if(!r||r.who!==s.owner||r.busy||r.frozen!==false||!Array.isArray(r.unconfirmed)||
+     r.unconfirmed.some(job=>!paired||job!=='DEV-033'))return stop('registration');
+ }
  if(d){
   const suffix='スレ、引継いたします。更新願います。';
   const title=p.body.slice(0,-suffix.length);
@@ -34,11 +44,11 @@ function step({scope:s,permit:p,delivery:d,event:e={type:'open'}}){
   if(!['direct','response','appointment'].includes(p.purpose)||!p.key||
      /スレ、引継いたします。更新願います。$/u.test(p.body)||
      /:handover-to-board$/.test(key)||/^(次|次の1件|次の一件|次の送り状|次に進みましょう|2|２|二)。?$/u.test(p.body)||
-     !proof&&!r.current)return stop('purpose');
+     !proof&&!s.founder&&!r.current)return stop('purpose');
   const response=p.body==='完了せり',appointment=p.body.endsWith('スレ、新規着任いたします。更新願います。');
   if(response!== (p.purpose==='response')||appointment!== (p.purpose==='appointment')||
      response&&(s.owner!=='取締役会'||p.published!==true)||
-     appointment&&(p.delivered!==true||s.owner==='取締役会'||(!proof&&r.reviewerUrl!==direct(to))))return stop('purpose');
+     appointment&&(p.delivered!==true||s.owner==='取締役会'||(!proof&&!s.founder&&r.reviewerUrl!==direct(to))))return stop('purpose');
  }
  const uid=hash(JSON.stringify([s.ownerId,key])),dest=hash(to);
  const binding=hash(JSON.stringify([s.revision,s.owner,s.ownerId,fingerprint,d?.key,d?.office?.operation,p.purpose]));

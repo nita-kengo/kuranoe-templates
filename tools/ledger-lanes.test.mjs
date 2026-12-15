@@ -1227,3 +1227,97 @@ test('便60 凍結、別担当、引用、原要求変更、配達中の競合�
  const conflict=await again.issue({...req,recover:partial.operation,body:'異なる内容'});
  assert.notEqual(conflict.status,'verified');assert.equal(x.writes.length,n);
 });
+
+function standingFacts(key,owner,requester,project,requesterUrl,boardUrl,reply=false){
+ const scoped=url=>url.replace('/c/','/g/'+project+'/c/');
+ return {owner,key,requester,project,source:scoped(reply?boardUrl:requesterUrl),url:scoped(reply?requesterUrl:boardUrl),
+  title:reply?requester:board,identityChecked:true,historyClear:true,allowed:true};
+}
+test('R16 新設は配達後だけ。取締役会は受領・公開した当該依頼だけに返す',async t=>{
+ const {x,host,binding,project,role,sha256}=await founderSetup(t);
+ const {who:name,url,ownerId:id}=binding,chair=x.user(board),stamp=currentStamp();
+ const get=facts=>host.directoryPermit({...binding,stamp,facts});
+ await assert.rejects(get(standingFacts('DEV-033/1',name,name,project,url,chair.url)));
+ const d=(await host.dispatch({...binding,announce:true})).delivery;
+ const facts=standingFacts(d.key,name,name,project,url,chair.url),writes=x.writes.length;
+ const permit=(await get(facts)).permit;
+ assert.equal(permit.body,name+'スレ、新規着任いたします。更新願います。');
+ assert.equal(permit.direction,'appointment');assert.equal(permit.policy,'R16');assert.equal(permit.authorized,true);
+ assert.deepEqual((await get(facts)).permit,permit);
+ for(const bad of [{body:'任意文'},{historyClear:false},{allowed:false},{identityChecked:false},{key:'DEV-099/1'},
+  {requester:'別名'},{url:facts.source},{source:facts.url},{project:'g-p-'+'a'.repeat(32)}])
+  await assert.rejects(get({...facts,...bad}));
+ assert.equal(x.writes.length,writes);
+ const b=x.as({kind:'manual',designatedOwner:board,conversationUrl:chair.url});
+ const response=standingFacts(d.key,name,name,project,url,chair.url,true);
+ const ask=(request=permit.body,extra={})=>b.directoryPermit({...chair,stamp,request,facts:{...response,...extra}});
+ await assert.rejects(ask());
+ const change={name,parent:lead,url,id,version:0,sha256,key:d.key,date:'2026-12-15',appointment:{role,project}};
+ const plan=registrationPlan(read(x.map.get('idx').path),readFileSync(x.map.get('org').path,'utf8'),change);
+ const pre=await turn.outbox(x.host,chair).send(d.key,lead,'新設の事前通知',plan.notice);
+ const item={key:d.key,digest:d.digest,summary:'着任'};
+ assert.equal((await x.apply(board,{action:'receiveMany',data:{items:[item],directoryOnly:true}})).status,'verified');
+ await assert.rejects(ask());await assert.rejects(get(facts));
+ assert.equal((await x.host.syncDirectory({...chair,publish:true,handover:{kind:'appointment',change,notice:pre.key}})).status,'verified');
+ const reply=(await ask()).permit;
+ assert.equal(reply.body,'完了せり');assert.equal(reply.url,facts.source);assert(reply.published&&reply.authorized);
+ assert.equal(reply.source,facts.url);assert.notEqual(reply.key,permit.key);
+ await assert.rejects(ask('引用'+permit.body));await assert.rejects(ask('完了せり'));
+ await assert.rejects(ask(permit.body,{url:facts.url}));await assert.rejects(get(facts));
+});
+test('R16 後継の本人指定と交代届の両原文を照合し、宛先違い・停止・権限のない呼出しを拒否',async t=>{
+ const f=await callFixture(t,'new'),{x,settings}=f;
+ const {binding,stamp}=settings,{origin,request}=verifiedMove(binding),h=origin.succession;
+ const grant=x.as(origin),work={...settings,origin:asOffice(origin)};
+ const args={...binding,stamp};
+ const office=await grant.takeOffice(args);
+ const k=await f.make();
+ const facts=standingFacts('DEV-033/1',binding.who,h.successor,h.project,origin.conversationUrl,x.user(board).url);
+ assert.equal((await k.begin('引継ぎ',work)).status,'checked');
+ assert.equal((await k.directoryPermit(facts)).status,'stopped');
+ const d=(await grant.runWhenFree({...binding,request})).delivery;
+ assert.equal((await k.begin('引継ぎ',work)).status,'checked');
+ const gate=await k.directoryPermit(facts);
+ assert.equal(gate.status,'ready');const p=gate.permit;
+ assert.equal(p.body,h.successor+'スレ、引継いたします。更新願います。');
+ assert.equal(p.key,d.key+':handover-to-board');
+ const delivery={...d,status:'delivered',office,post:p};
+ assert.equal((await k.postStep({permit:{...p,body:'変更'},delivery})).status,'stopped');
+ const view=await x.as(work.origin).inspectTurn({...binding,purpose:'resume'});
+ assert.deepEqual(read(view.path).resume.unconfirmed,['DEV-033']);
+ const ui=await k.postStep({permit:p,delivery});assert.equal(ui.action,'inspect',JSON.stringify(ui));
+ for(const item of [{...facts,owner:lead},{...facts,url:facts.source}])
+  assert.equal((await k.directoryPermit(item)).status,'stopped');
+ for(const flags of [{quoted:true},{inEnvelope:true},{awaitingNumber:true},{origin:{...work.origin,revoked:true}}]){
+  await k.begin('引継ぎ',{...work,...flags});
+  assert.equal((await k.directoryPermit(facts)).status,'stopped');
+ }
+});
+test('R16 取締役会の共通入口で受領直後の旧URLは拒否し、正本反映後に同一の後継へだけ返信',async t=>{
+ const f=await callFixture(t,'new'),{settings,x}=f;
+ const b=x.user(board),binding=settings.binding,{origin,request}=verifiedMove(binding),h=origin.succession;
+ const host=x.as(origin),stamp=settings.stamp;
+ await host.takeOffice({...binding,stamp});
+ const d=(await host.runWhenFree({...binding,request})).delivery;
+ const facts=standingFacts(d.key,binding.who,h.successor,h.project,origin.conversationUrl,b.url,true);
+ const k=await f.make(),line=h.successor+'スレ、引継いたします。更新願います。';
+ const boardSettings={...settings,binding:b,origin:{kind:'manual',designatedOwner:board,conversationUrl:b.url}};
+ assert.equal((await k.begin(line,boardSettings)).command,'directory');
+ assert.equal((await k.directoryPermit(facts)).status,'stopped');
+ assert.equal((await k.receive({[d.key]:'引継ぎ'})).status,'verified');
+ assert.equal((await k.directoryPermit(facts)).status,'stopped');
+ const ix=x.map.get('idx'),org=x.map.get('org');
+ const plan=handoverPlan(read(ix.path),readFileSync(org.path,'utf8'),{name:binding.who,from:binding.url,to:origin.conversationUrl,key:d.key,date:'2026-12-15'});
+ for(const [v,body] of [[org,plan.tree],[ix,JSON.stringify(plan.index)]]){
+  v.path=join(mkdtempSync(join(x.dir,'published-')),basename(v.path));writeFileSync(v.path,body);
+  v.version++;v.sha256=hash(body);v.backing=v.id+v.version;
+ }
+ const gate=await k.directoryPermit(facts);
+ assert.equal(gate.status,'ready',JSON.stringify(gate));assert.equal(gate.permit.body,'完了せり');
+ const open=await k.postStep({permit:gate.permit});assert.equal(open.action,'inspect',JSON.stringify(open));
+ assert.equal(open.url,facts.url);
+ await k.begin(line.replace('引継','新規着任'),boardSettings);
+ assert.equal((await k.directoryPermit(facts)).status,'stopped');
+ await k.begin(line,{...boardSettings,quoted:true});
+ assert.equal((await k.directoryPermit(facts)).status,'stopped');
+});

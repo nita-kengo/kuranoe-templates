@@ -243,20 +243,32 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    return {status:'stopped',total:null,sent:[],remaining:null,resume:null,reason:'一覧未確認',retry:false};
   return seriesStep({type:'start',fetched:true});
  }
- async function postStep({permit,delivery,event},seen){
-  if(!origin.conversationUrl||transition||origin.appointment||origin.stopped||origin.test)
+ async function directoryPermit(facts,stamp,request){
+  if(transition||origin.stopped||origin.test||origin.revoked||!origin.conversationUrl||
+     (!origin.appointment&&!acting&&input.who!=='取締役会'))return {status:'stopped',retry:false};
+  try{return await host.directoryPermit({...input,stamp:origin.appointment?.stamp??stamp,request,facts})}
+  catch{return {status:'stopped',reason:'directory_evidence',retry:false}}
+ }
+ async function postStep({permit,delivery,event},seen,stamp,request){
+  const standing=permit?.policy==='R16',founder=!!origin.appointment;
+  if(!origin.conversationUrl||transition||founder&&!standing||origin.stopped||origin.test||origin.revoked)
    return {status:'stopped',reason:'origin',retry:false};
   const proof=event?.type==='verify';
-  const v=proof?null:await inspect('resume',undefined,seen);
-  if(!proof&&(v.status!=='checked'||v.incomplete?.length||v.alerts&&(v.alerts.status!=='checked'||v.alerts.fresh?.length)))
+  if(standing&&!proof){
+   const fresh=await directoryPermit(permit.facts,stamp,request);
+   if(fresh.status!=='ready'||JSON.stringify(fresh.permit)!==JSON.stringify(permit)||
+      (permit.direction==='handover')!==!!delivery)return {status:'stopped',reason:'directory_evidence',retry:false};
+  }
+  const v=proof||founder?null:await inspect('resume',undefined,seen);
+  if(!proof&&!founder&&(v.status!=='checked'||v.incomplete?.length||v.alerts&&(v.alerts.status!=='checked'||v.alerts.fresh?.length)))
    return {status:'stopped',reason:'review',retry:false};
   const scope={owner:input.who,ownerId:input.ownerId,source:origin.conversationUrl,acting,
-   revision,privateDir,checked:true,resume:v?.resume};
+   revision,privateDir,checked:true,resume:v?.resume,founder,directoryChecked:standing&&!proof};
   const cmd='node --experimental-sqlite --disable-warning=ExperimentalWarning '+quote(pkg.codeDir+'/chat-step.cjs')+
    " <<'POST'\n"+JSON.stringify({scope,permit,delivery,event})+"\nPOST";
   return JSON.parse(await shell(cmd));
  }
- return {postStep,seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
+ return {directoryPermit,postStep,seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
   ...module.exports.outbox(host,input,onHandoverDelivery),
   async changed(versions){
    const {org,idx}=input.pins;

@@ -199,3 +199,28 @@ test('通常の明示許可と返信を区別し、交代届と巡回は汎用�
   assert.equal(x.open().action==='inspect',allowed);
  }
 });
+test('R16 は照合済みの初回案件以外の未確認状態を除外しない',t=>{
+ for(const jobs of [['DEV-999'],['DEV-033','DEV-999'],['DEV-033']]){
+  const x=split(t),s=x.input.scope,p=x.input.permit;
+  s.resume.unconfirmed=jobs;
+  assert.equal(step(x.input).reason,'registration');
+  Object.assign(p,{policy:'R16',facts:{key:x.input.delivery.key}});
+  assert.equal(step(x.input).reason,'directory_evidence');
+  s.directoryChecked=true;
+  assert.equal(step(x.input).action,jobs.includes('DEV-999')?undefined:'inspect');
+ }
+});
+test('掲載前の定型依頼は照合済みの本人指定名のみ。入力と送信は各一回',t=>{
+ const x=split(t),s=x.input.scope,p=x.input.permit;
+ delete x.input.delivery;delete s.resume;
+ s.founder=true;
+ Object.assign(p,{key:'DEV-033/12:appointment-to-board',policy:'R16',direction:'appointment',purpose:'appointment',
+  delivered:true,facts:{owner:s.owner,key:'DEV-033/12'},body:s.owner+'スレ、新規着任いたします。更新願います。'});
+ assert.equal(x.open().reason,'directory_evidence');
+ s.directoryChecked=true;
+ assert.equal(step({...x.input,permit:{...p,body:'他'+p.body}}).reason,'founder');
+ const fill=x.fill(),c=x.click(fill.token);
+ assert.equal(c.action,'click_once');assert(!x.click(fill.token).action);
+ assert.equal(x.run('verify',c.token,{users:6,matches:1,lastUser:p.body}).status,'posted');
+ assert.equal(x.open().existing,true);
+});
