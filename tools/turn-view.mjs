@@ -214,7 +214,7 @@ export async function view(s){
     try{verifyRoster(ix,readFileSync(tree.path,'utf8'));checkOffice(s,ledger);current=true}catch{/* A retired office stays read-only. */}
    }
    result.resume={who:s.who,expectedOffice:office(ledger)?.operation??null,versions:stamp.map(r=>r.version),url:owner.handoverPending?'pending':'registered',
-    current,noticeForCurrent:current&&original?.split('\n').at(-1)==='後継直通URL　'+s.url?notice.key:null,
+    current,noticeDigest:original?hash(original):null,noticeForCurrent:current&&original?.split('\n').at(-1)==='後継直通URL　'+s.url?notice.key:null,
     reviewerUrl:reviewer&&!reviewer.handoverPending?reviewer.url:null,
     ...(s.who==='ThreadDeck'?{}:{linkCheck:{tool:'handover-link.mjs',reviewer:dest,prior:owner.handoverPending?.key??null}}),
     ...(s.link?{preview:linkPreview(s,cx,ix,readFileSync(tree.path,'utf8'))}:{}),

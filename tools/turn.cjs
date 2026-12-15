@@ -243,7 +243,20 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    return {status:'stopped',total:null,sent:[],remaining:null,resume:null,reason:'一覧未確認',retry:false};
   return seriesStep({type:'start',fetched:true});
  }
- return {seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
+ async function postStep({permit,delivery,event},seen){
+  if(!origin.conversationUrl||transition||origin.appointment||origin.stopped||origin.test)
+   return {status:'stopped',reason:'origin',retry:false};
+  const proof=event?.type==='verify';
+  const v=proof?null:await inspect('resume',undefined,seen);
+  if(!proof&&(v.status!=='checked'||v.incomplete?.length||v.alerts&&(v.alerts.status!=='checked'||v.alerts.fresh?.length)))
+   return {status:'stopped',reason:'review',retry:false};
+  const scope={owner:input.who,ownerId:input.ownerId,source:origin.conversationUrl,acting,
+   revision,privateDir,checked:true,resume:v?.resume};
+  const cmd='node --experimental-sqlite --disable-warning=ExperimentalWarning '+quote(pkg.codeDir+'/chat-step.cjs')+
+   " <<'POST'\n"+JSON.stringify({scope,permit,delivery,event})+"\nPOST";
+  return JSON.parse(await shell(cmd));
+ }
+ return {postStep,seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
   ...module.exports.outbox(host,input,onHandoverDelivery),
   async changed(versions){
    const {org,idx}=input.pins;

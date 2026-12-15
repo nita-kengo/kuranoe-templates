@@ -123,3 +123,79 @@ test('順次進行は古い「次」と区別し、応答消失後は履歴だ�
  x.history.push('説明の次');assert.equal((await chatPost({},x.tab).series(history)).type,'error');
  assert.equal(x.calls,1);
 });
+
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import step from './chat-step.cjs';
+function split(t){
+ const dir=mkdtempSync(join(tmpdir(),'chat-ui-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const key='DEV-033/12',operation='c'.repeat(64),who='担当',dst='取締役会';
+ const p={...permit},post={source:p.source,url:p.url,body:p.body,key:key+':handover-to-board'};
+ const plain=n=>path(n).replace(base,'https://chatgpt.com');
+ const original='後継スレ　担当\n後継直通URL　'+plain(1);
+ const delivery={status:'delivered',key,post,office:{status:'verified',operation},stamps:[[who,4],[dst,8]],original};
+ const scope={owner:who,ownerId:'sample',revision:'a'.repeat(40),privateDir:dir,source:plain(1),acting:true,checked:true,
+  resume:{who,current:false,reviewerUrl:plain(2),linkCheck:{reviewer:dst},expectedOffice:operation,frozen:false,unconfirmed:[],
+   notice:{key,subject:'件名　通常交代届　担当',recipient:dst},noticeDigest:createHash('sha256').update(original).digest('hex')}};
+ const input={scope,delivery,permit:p};
+ const live={url:p.url.replace('/c/','-project/c/'),title:p.title,tab:'27',users:5,matches:0,complete:true,busy:false,enabled:true,draft:''};
+ const run=(type,token,patch={})=>step({...input,event:{type,token,screen:{...live,...patch}}});
+ const originalOpen=()=>step(input);
+ const fill=()=>run('observed',originalOpen().token);
+ const click=token=>run('filled',token,{sendEnabled:true,draft:p.body});
+ return {run,open:originalOpen,fill,click,input,live};
+}
+test('分離実行、実際の本人欄が一件増えた後のみ確定。決定を再生しても二度目の送信は出さない',t=>{
+ const x=split(t),a=x.open();
+ assert.equal(a.action,'inspect');assert.equal(x.open().status,'stopped');
+ const b=x.run('observed',a.token);assert.equal(b.action,'fill');
+ assert.equal(x.run('observed',a.token).status,'stopped');
+ const c=x.click(b.token);assert.equal(c.action,'click_once');
+ assert.equal(x.click(b.token).status,'stopped');
+ assert.equal(x.open().reason,'verify_only');
+ for(const extra of [{users:5},{users:7},{lastUser:'他の入力'},{matches:2},{tab:'another'},{complete:false}]){
+  const r=x.run('verify',c.token,{users:6,matches:1,lastUser:permit.body,...extra});
+  assert.equal(r.status,'uncertain');assert.equal(r.retry,false);
+ }
+ assert.equal(x.run('verify',c.token,{users:6,matches:1,lastUser:permit.body}).status,'posted');
+ assert.deepEqual(x.open(),{status:'posted',existing:true,retry:false});
+ const bytes=readFileSync(join(x.input.scope.privateDir,'chat-steps','posts.sqlite'));
+ for(const text of [permit.body,permit.url,permit.title,x.input.delivery.original])assert(!bytes.includes(Buffer.from(text)));
+});
+test('分離実行、誤宛先・下書き・既報・処理中・不完全な履歴からは入力しない',t=>{
+ for(const change of [{title:'違う'},{url:path(3)},{url:permit.url.replace('a'.repeat(32),'e'.repeat(32))},
+  {busy:true},{enabled:false},{draft:'保護する下書き'},{matches:1},{complete:false},{users:-1},{matches:null}]){
+  const x=split(t),r=x.run('observed',x.open().token,change);
+  assert.equal(r.status,change.matches===1?'already_visible':'stopped');assert(!r.action);
+ }
+});
+test('分離実行、許可と配達、現行の宛先と交代記録を別々に照合',t=>{
+ for(const change of [x=>x.permit.authorized=false,x=>x.delivery.post.url=path(3),x=>x.delivery.status='preview',
+  x=>x.delivery=null,x=>x.delivery.stamps.pop(),x=>x.delivery.original='別文',x=>x.scope.resume.current=true,
+  x=>x.scope.resume.expectedOffice='e'.repeat(64),x=>x.scope.resume.reviewerUrl=path(2),
+  x=>x.scope.resume.notice.key='DEV-033/13',x=>x.scope.resume.frozen=true,x=>x.scope.checked=false]){
+  const x=split(t);change(x.input);
+  let r;try{r=x.open()}catch(e){assert.match(e.message,/invalid/);continue}assert.equal(r.status,'stopped');
+ }
+});
+test('分離実行、入力後の変更、古いトークン、同じ宛先への並行操作は送信しない',t=>{
+ for(const extra of [{tab:'28'},{users:6},{draft:'編集'},{sendEnabled:false},{busy:true},{matches:1}]){
+  const x=split(t),f=x.fill();
+  assert.equal(x.click('wrong').status,'stopped');
+  const y=structuredClone(x.input);y.delivery=null;y.permit={...permit,body:'別件',purpose:'direct'};
+  y.scope.resume.current=true;
+  assert.equal(step(y).reason,'busy');
+  assert(!x.run('filled',f.token,{draft:permit.body,sendEnabled:true,...extra}).action);
+  assert.equal(x.click(f.token).status,extra.matches?'already_visible':'stopped');
+ }
+});
+test('通常の明示許可と返信を区別し、交代届と巡回は汎用の送信許可で代用しない',t=>{
+ for(const [body,purpose,allowed] of [['別件','direct',true],['次','direct',false],['完了せり','direct',false],
+   [permit.body,'direct',false],['担当スレ、新規着任いたします。更新願います。','direct',false]]){
+  const x=split(t);delete x.input.delivery;Object.assign(x.input.permit,{body,purpose});x.input.scope.resume.current=true;
+  assert.equal(x.open().action==='inspect',allowed);
+ }
+});

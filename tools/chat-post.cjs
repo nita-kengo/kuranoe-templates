@@ -7,13 +7,16 @@ function chatPost(browser,existingTab) {
    s.split('heading "ChatGPT said:"')[0].split('\n').some(l=>
     ['- generic: '+body,'- paragraph: '+body,'- generic: '+JSON.stringify(body)].includes(l.trim())));
  }
- function submit({key,url,title,body,authorized,source,waitMs=180000}) {
-  const pattern=/^https:\/\/chatgpt\.com\/g\/(g-p-[0-9a-f]{32})(?:-[a-z0-9-]+)?\/c\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+ const pattern=/^https:\/\/chatgpt\.com\/g\/(g-p-[0-9a-f]{32})(?:-[a-z0-9-]+)?\/c\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+ function validate({key,url,title,body,authorized,source,waitMs=180000}) {
   const m=pattern.exec(url),a=pattern.exec(source);
   if(!m||!a||a[1]!==m[1]||a[2]===m[2]||authorized!==true||!key||
      ![body,title].every(x=>typeof x==='string'&&x&&x===x.trim()&&!/[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(x))||
      !Number.isSafeInteger(waitMs)||waitMs<100||waitMs>300000)throw Error('invalid permit');
-  const fingerprint=JSON.stringify([source,url,title,body]);
+  return {m,a,fingerprint:JSON.stringify([source,url,title,body])};
+ }
+ function submit({key,url,title,body,authorized,source,waitMs=180000}) {
+  const {m,fingerprint}=validate({key,url,title,body,authorized,source,waitMs});
   if(jobs.has(key)){
    const old=jobs.get(key);
    if(old.fingerprint!==fingerprint)throw Error('key conflict');
@@ -82,12 +85,23 @@ function chatPost(browser,existingTab) {
  }
  // Require a separate, live host permit for the exact proposed destination
  // and line. An envelope, a title, or a successful delivery alone never posts.
- submit.handover=({status,key,post},permit)=>{
+ function handoverPermit({status,key,post},permit){
   if(status!=='delivered'||!/^DEV-033\/[1-9]\d*$/.test(key)||!post||
      post.key!==key+':handover-to-board'||!post.body?.endsWith('スレ、引継いたします。更新願います。')||
      !['source','url','body'].every(field=>post[field]===permit?.[field])||permit?.authorized!==true)
    throw Error('invalid handover permit');
-  return submit({key:post.key,url:post.url,source:post.source,body:post.body,title:permit.title,authorized:true});
+  return {key:post.key,url:post.url,source:post.source,body:post.body,title:permit.title,authorized:true};
+ }
+ submit.handover=(receipt,permit)=>submit(handoverPermit(receipt,permit));
+ // Pure checks shared with the split host. No browser access or submission.
+ submit.validate=(permit,receipt)=>{
+  const input=receipt?handoverPermit(receipt,permit):permit;
+  const {m,a,fingerprint}=validate(input);
+  return {key:input.key,fingerprint,project:a[1],from:a[2],to:m[2]};
+ };
+ submit.sameTarget=(url,actual)=>{
+  const m=pattern.exec(url),v=pattern.exec(actual);
+  return !!(m&&v&&v[1]===m[1]&&v[2]===m[2]);
  };
  // A separate operation for the office's fixed queue. Never persist chat
  // contents. Count and fingerprint *user turns* only, including older 次.

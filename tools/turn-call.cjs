@@ -158,6 +158,15 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     return inspect(v);
    }
    if(state.handover?.uncertain)return {status:'stopped',step,retry:false};
+   if(step==='postStep'){
+    const {origin,context}=state.options;
+    if(!['other','next','directory'].includes(state.command)||context.quoted||context.inEnvelope||
+       context.awaitingNumber||origin.kind!=='manual'||origin.stopped||origin.test||!origin.conversationUrl||
+       data.permit?.authorized!==true||state.view?.status!=='checked'||state.view.incomplete?.length||
+       state.command==='directory'&&data.permit.purpose!=='response'||
+       state.command==='next'&&state.view.pending&&!session.proof().processed)return {status:'stopped',step,retry:false};
+    return turn.postStep(data,state.seen);
+   }
    if(step==='issue'){
     const {origin,context,binding}=state.options;
     const {ref,to,subject,body,progress,recover}=data;
@@ -293,7 +302,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   successor:options=>flow.successor(options),discover:(adapter,options)=>flow.discover(adapter,options),
   publication:(key,options={})=>run('publication',{...options,key}),
-  chat:browser=>chatPost(browser),
+  chat:browser=>chatPost(browser),postStep:data=>run('postStep',copy(data)),
   programs:async(query='',offset=0,limit=30)=>{
    if(!/^[a-f0-9]{40}$/.test(revision)||!/^[-a-zA-Z0-9_./]+$/.test(repo)||repo.startsWith('-'))throw Error('unverified checkout');
    const payload=JSON.stringify({query,offset,limit});
