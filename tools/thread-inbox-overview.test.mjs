@@ -19,7 +19,7 @@ const tree=['PaperDesk（家庭書類庫）','システム管理部門','開発�
   '- ['+n+'](https://chatgpt.com/c/a-'+i+')').join('\n');
 
 test('照会と番号回答と引用の区別',()=>{
-  for (const s of [' 一覧\n','　１　','一','1','　1　',' 1\n']) assert.ok(isOverviewQuery(s));
+  for (const s of [' 一覧\n','　１　','一','1','　1　',' 1\n']) assert.ok(isOverviewQuery(s,{who:'業務改善室'}));
   for (const s of ['一','１','1']) assert.ok(!isOverviewQuery(s,{awaitingNumber:true}));
   assert.ok(isOverviewQuery('一覧',{awaitingNumber:true}));
   assert.ok(!isOverviewQuery('一覧',{quoted:true}));
@@ -84,7 +84,7 @@ test('DEV-047　2・２・二は単独入力だけ次。選択を求めた直後
   assert(!isNextCommand(s,{inEnvelope:true}));
  }
  for(const s of ['1','１','一']){
-  assert.equal(classifyCommand(s),'overview');
+  assert.equal(classifyCommand(s,{who:'業務改善室'}),'overview');
   assert.equal(classifyCommand(s,{awaitingNumber:true}),'selection');
  }
  for(const s of ['12','20','22','２２','二件','2を説明','「2」','> ２','2\n二','送り状\n二','便2','②','弐','2.','2️⃣','２番','次　というコマンドを　2　２　二　でもいけるようにしてくれませんか？',2,undefined,null])

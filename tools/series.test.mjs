@@ -1,0 +1,133 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {saveOne,step} from './series.mjs';
+import entry from './turn-call.cjs';
+import chatPost from './chat-post.cjs';
+const who='業務改善室';
+const link=n=>'https://chatgpt.com/c/00000000-0000-0000-0000-'+String(n).padStart(12,'0');
+const name=i=>i===5?'ThreadDeck':'試験'+i;
+function list(n){
+ const rows=Array.from({length:n},(_,i)=>[name(i+1),n-i]);
+ return {report:{checked:'2026-12-15T00:00:00.000Z',priority:[],counts:rows,total:{deliveries:n*(n+1)/2}},
+  links:new Map(rows.map(([key],i)=>[key,link(i+1)]))};
+}
+function fixture(t){
+ const privateDir=mkdtempSync(join(tmpdir(),'series-'));
+ t.after(()=>rmSync(privateDir,{force:true,recursive:true}));
+ const binding={who,ownerId:'office',url:link(99),pins:{org:'org',idx:'idx'}};
+ const origin={kind:'manual',designatedOwner:who,conversationUrl:binding.url};
+ const revision='a'.repeat(40),s={...binding,source:origin,revision,privateDir};
+ let now=Date.UTC(2026,11,15),tick=10;
+ const advance=(ms,elapsed=ms)=>{now+=ms;tick+=elapsed};
+ const call=event=>step(s,event,()=>[now,tick]);
+ const cache=new Map(),store=(k,v)=>cache.set(k,structuredClone(v)),load=k=>structuredClone(cache.get(k));
+ const turn={begin:async()=>({version:'1',proof:()=>({cursor:'ok',closed:false}),
+  view:{status:'checked',pending:0,letters:[],command:'series'}}),
+  seriesStart:()=>call({type:'start'}),seriesStep:call};
+ const make=()=>entry({open:async()=>turn,store,load,revision});
+ return {s,call,advance,time:()=>now,make,settings:{binding,origin,privateDir}};
+}
+function browserMock(x){
+ const clicks=[],visits=[],threads=new Map();
+ const connect=()=>chatPost({tabs:{new:async()=>{
+  let url,body='';
+  const box={waitFor:async()=>{},fill:async v=>body=v,innerText:async()=>body,isEnabled:async()=>true};
+  const send={waitFor:async()=>{},isEnabled:async()=>true,click:async()=>{
+   clicks.push([url,x.time(),body]);threads.get(url).push(body);body='';
+  }};
+  return {goto:async u=>{url=u;visits.push(u);if(!threads.has(u))threads.set(u,['最初','次'])},
+   url:async()=>url,playwright:{getByRole:(role,o)=>role==='textbox'?box:o.name==='Stop'?{isVisible:async()=>false}:send,
+    domSnapshot:async()=>threads.get(url).map(v=>'- heading "You said:" [level=4]\n - generic: '+v+'\n - heading "ChatGPT said:" [level=4]\n - paragraph: 次').join('\n')}};
+ }}});
+ return {clicks,visits,connect};
+}
+test('25スレの4件送信後、5番ThreadDeckの操作前リセット。ブラウザ外の順序と最終時刻で全件再開',async t=>{
+ const x=fixture(t),b=browserMock(x);saveOne(x.s,list(25));
+ const k=x.make(),start=await k.begin('順次進行。',x.settings);
+ assert.equal(start.series.total,25);assert.equal(start.series.source,'saved');
+ let client=b.connect(),resets=0,waited=0;
+ const result=await x.make().driveSeries({
+  sleep:async ms=>{assert.equal(ms,600000);x.advance(ms);waited++},
+  reconnect:async()=>{client=b.connect();resets++},
+  perform:async task=>{
+   if(task.number===5&&resets===0){
+    assert.equal(b.clicks.length,4);assert.equal(task.name,'ThreadDeck');assert.equal(task.kind,'open');
+    assert(!b.visits.includes(link(5)));
+    const state=await x.make().series({type:'report'});
+    assert.equal(state.remaining,21);assert.equal(state.resume.number,5);
+    assert.equal(state.sent[3].at,'2026-12-15 09:30:00 JST');
+    saveOne(x.s,list(1)); // no reordering or recount of the active queue
+    throw Object.assign(Error('idle reset before evaluation'),{code:'BROWSER_RESET',notExecuted:true});
+   }
+   return client.series(task);
+  }
+ });
+ assert.equal(resets,1);assert.equal(waited,24);assert.equal(result.status,'completed');
+ assert.equal(result.sent.length,25);assert.equal(result.remaining,0);assert.equal(result.resume,null);
+ assert.equal(result.sent[4].name,'ThreadDeck');assert.equal(result.sent[4].at,'2026-12-15 09:40:00 JST');
+ assert.deepEqual(b.clicks.map(x=>x[0]),Array.from({length:25},(_,i)=>link(i+1)));
+ assert(b.clicks.every(([,when,text],i)=>text==='次'&&(!i||when-b.clicks[i-1][1]>=600000)));
+ assert.deepEqual(x.make().read('series'),result);
+});
+test('送信直後リセットは履歴を確認し、機械的に再送しない。失敗・判別不能で全体停止',async t=>{
+ for(const mode of ['confirmed','missing','error','lost']){
+  const x=fixture(t),b=browserMock(x);saveOne(x.s,list(3));const k=x.make();
+  await k.begin('順次進行',x.settings);let client=b.connect(),restored=0;
+  const out=await k.driveSeries({sleep:async n=>x.advance(n),reconnect:async()=>{restored++;client=b.connect()},
+   perform:async task=>{
+    if(task.kind==='send'&&task.number===1){
+     if(mode==='error')return {type:'error',reason:'failed'};
+     if(mode!=='missing')await client.series(task);
+     if(mode==='lost')return {type:'lost'};
+     throw Object.assign(Error('reset'),{code:'BROWSER_RESET'});
+    }
+    return client.series(task);
+   }});
+  assert.equal(out.status,mode==='confirmed'?'completed':'stopped');
+  if(mode==='confirmed'){assert.equal(restored,1);assert.equal(b.clicks.length,3);assert.equal(out.sent[0].time,'履歴確認時刻')}
+  if(mode==='missing'){assert(out.uncertain);assert.equal(out.resume.number,1);assert.equal(out.remaining,3);assert.equal(b.clicks.length,0)}
+  if(mode==='lost'){assert.equal(out.resume.number,2);assert.equal(out.remaining,2);assert.equal(b.clicks.length,1)}
+  if(mode==='error'){assert.equal(out.reason,'送信失敗');assert.equal(b.clicks.length,0)}
+ }
+});
+test('同数は表示順、ゼロを除く。異なる発言元・欠損・開始重複・時計補正・旧応答を保護',t=>{
+ const x=fixture(t),v=list(4);
+ assert.throws(()=>step({...x.s,who:'開発統括'},{type:'start'}));
+ assert.throws(()=>step({...x.s,source:{...x.s.source,kind:'scheduled'}},{type:'start'}));
+ assert.equal(x.call({type:'start'}).status,'need_list');
+ v.report.total=null;saveOne(x.s,v);assert.equal(x.call({type:'start',fetched:true}).status,'unavailable');
+ v.report.total={deliveries:7};v.report.counts=[[name(1),2],[name(2),0],[name(3),3],[name(4),2]];
+ v.report.priority=[{name:name(4)}];saveOne(x.s,v);
+ const {run,total}=x.call({type:'start'});assert.equal(total,3);
+ assert.equal(x.call({type:'start'}).status,'blocked');
+ const next=()=>x.call({type:'next',run});
+ const a=next();assert.equal(a.task.name,name(3));assert.equal(next().status,'pending');
+ const baseline={count:3,digest:'b'.repeat(16)};
+ const ready={type:'ready',token:a.task.token,baseline,run};
+ const send=x.call(ready);assert.equal(x.call(ready).status,'stale');
+ assert.equal(x.call({type:'posted',token:send.task.token,before:baseline.digest,count:4,run}).ms,600000);
+ x.advance(700000,599999);assert.equal(next().ms,1);
+ x.advance(1);assert.equal(next().task.name,name(4));
+});
+test('0件は正常終了、重複・直通先不明は未送信で停止',t=>{
+ const x=fixture(t);saveOne(x.s,list(0));assert.equal(x.call({type:'start'}).status,'completed');
+ const v=list(2);v.links.set(name(2),link(1));saveOne(x.s,v);
+ assert.equal(x.call({type:'start'}).reason,'直通先の重複');
+ v.links.delete(name(1));saveOne(x.s,v);
+ const {run}=x.call({type:'start'});assert.equal(x.call({type:'next',run}).reason,'直通先未確認');
+});
+test('待機中のリセットは残時間だけ待つ。通常の待機エラーは送信を停止',async t=>{
+ for(const reset of [true,false]){
+  const x=fixture(t),b=browserMock(x),k=x.make();saveOne(x.s,list(2));
+  await k.begin('順次進行',x.settings);let client=b.connect(),times=0;
+  const result=await k.driveSeries({perform:q=>client.series(q),reconnect:async()=>client=b.connect(),sleep:async ms=>{
+   if(!times++){x.advance(250000);throw Object.assign(Error('wait'),{code:reset?'BROWSER_RESET':'OTHER'})}
+   assert.equal(ms,350000);x.advance(ms);
+  }});
+  assert.equal(result.status,reset?'completed':'stopped');assert.equal(result.sent.length,reset?2:1);
+  if(reset)assert.equal(b.clicks[1][1]-b.clicks[0][1],600000);
+ }
+});

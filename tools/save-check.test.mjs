@@ -1420,7 +1420,7 @@ test('受信入口で短縮入力と次が同じ残件・原文を返す。番�
  for(const [s,ctx] of [['2',{quoted:true}],['二',{inEnvelope:true}],['2と次の違い']]){
   const r=await get(s,ctx);assert.equal(r.command,'other');assert.equal(r.jobs,undefined);
  }
- const overview=await get('1');
+ const overview=await get('一覧');
  assert.equal(overview.command,'overview');assert(overview.overview);
  assert.deepEqual(a.writes,[]);
 });

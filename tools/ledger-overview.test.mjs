@@ -134,8 +134,8 @@ test('凍結と受領の境界、保留中に届いた便、別担当への影�
  assert.match(late.report.priority[0].reason,/24時間以内/);
  assert.equal(late.report.holds[0][2],'本人判断待ち');
 });
-test('一覧の合図は変更しない',()=>{
- for(const x of ['一覧',' 一 ','１',' 1 '])assert.ok(isOverviewQuery(x));
+test('業務改善室では全ての一覧合図を利用できる',()=>{
+ for(const x of ['一覧',' 一 ','１',' 1 '])assert.ok(isOverviewQuery(x,{who:'業務改善室'}));
  for(const x of ['10','11','次','「一」','一覧にして'])assert.ok(!isOverviewQuery(x));
  assert.ok(!isOverviewQuery('１',{awaitingNumber:true}));
  assert.ok(!isOverviewQuery('一覧',{quoted:true}));

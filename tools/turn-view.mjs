@@ -15,6 +15,7 @@ import {overview,formatOverview,verifyRoster} from './ledger-overview.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {checkOriginals} from './inbox-check.mjs';
 import repos from './repository-directory.cjs';
+import {saveOne,identify as seriesOwner} from './series.mjs';
 import {checkOffice,office} from './ledger-lanes.mjs';
 
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
@@ -128,7 +129,14 @@ export async function view(s){
   if(recovery)return recovery.required?recovery:{status:'reconcile',recovery,owner:s.who,versions:stamp.map(r=>r.version)};
  }
  const inspected=await checkOriginals(s);
- if(s.purpose==='next')checkOffice(s,ledger);
+ if(s.purpose==='next'||s.series)checkOffice(s,ledger);
+ if(s.series){
+  seriesOwner(s);
+  const ix=get(base.path),dept=ix.departments.find(d=>d.name===s.who);
+  assert(!ix.operation&&Number(ix.org_version)===tree.version&&ix.org_sha256===tree.sha256&&
+   dept?.url===s.url&&dept.library_file_id===s.ownerId&&!dept.handoverPending,'実行元を再照合');
+  verifyRoster(ix,readFileSync(tree.path,'utf8'));
+ }
  // The owner, monthly receipts and current contents are always checked.
  // Only the pure, already delivered empty-inbox projection can be reused.
  let token;
@@ -222,6 +230,10 @@ export async function view(s){
   if(s.purpose==='overview'){
    if(s.incomplete?.length)result.incomplete=s.incomplete;
    const current=overview(get(s.projection??base.path),readFileSync(tree.path,'utf8'),{stamp:{idx:base,org:tree}});
+   if(s.local?.rememberOne&&s.who==='業務改善室'){
+    checkOffice(s,ledger);
+    result.savedOne=saveOne(s,current);
+   }
    result.overview=formatOverview(current,{owner:s.who,pending:letters.length,letters});
    result.letters=[];
   }
@@ -236,8 +248,11 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   if(s.message.stamp!==undefined){
    const p=policyCompiler.current();
    // Reject an old settings field before opening an inbox or authorizing work.
-   plan=p.stamp===s.message.stamp?policyCompiler.plan(p,s.message.stamp,command):{blocked:true};
+   plan=p.stamp===s.message.stamp?policyCompiler.plan(p,s.message.stamp,command,s.who):{blocked:true};
   }
+  if(plan&&!plan.blocked&&command==='other'&&!s.message.options?.quoted&&!s.message.options?.inEnvelope&&
+     typeof s.message.text==='string'&&policyCompiler.current().program.routes[s.message.text.trim()]?.owner==='業務改善室'&&s.who!=='業務改善室')
+   plan.detail='R21 業務改善室専用。ここでは起動しない。一覧照会には「一覧」「一」を使う。';
   if(command==='directory'&&plan&&!plan.blocked)plan.requester=policyCompiler.directoryCaller(s.message.text);
   console.log(JSON.stringify({command,plan,prior:cached(s)}));
  }else if(process.argv[2]==='cache')console.log(JSON.stringify(cached(s)));

@@ -368,7 +368,7 @@ test('便47 設定印・番号選択・一覧・別担当・再起動・直前�
  assert.equal((await k.begin('２',{...settings,stamp:'a'.repeat(64)})).status,'unconfirmed');
  assert.equal((await k.record([])).status,'stopped');
  assert.equal((await k.begin('２',{...settings,binding:{...settings.binding,ownerId:board}})).status,'unconfirmed');
- for(const [word,options,command] of [['２',{awaitingNumber:true},'selection'],['1',{},'overview'],['次',{quoted:true},'other'],
+ for(const [word,options,command] of [['２',{awaitingNumber:true},'selection'],['1',{},'other'],['次',{quoted:true},'other'],
   ['２。',{awaitingNumber:true},'selection'],['一覧。',{},'overview'],['次。',{inEnvelope:true},'other'],['次。。',{},'other']]){
   const s=await k.begin(word,{...settings,...options});assert.equal(s.command,command);
   assert.equal((await k.send('DEV-701',board,'不可','不可')).status,'stopped');
@@ -495,12 +495,12 @@ test('便49 不変の空受信でも月別照合を実行。新着・取得不�
 });
 test('便49 一覧の再表示だけを省略し、時刻や件数の変化・取得異常は隠さない',async t=>{
  const f=await callFixture(t,'normal'),{settings,x}=f,k=await f.make();
- const start=await k.begin('1',{...settings,compact:true});
+ const start=await k.begin('一覧',{...settings,compact:true});
  assert.equal(start.status,'checked');assert.ok(start.overview.includes('全担当'));
  const end=await k.end();
  if(end.sameOverview)assert.equal(k.read('view').overview,start.overview);
  else assert.notEqual(end.overview,start.overview); // minute changed
- const next=await k.begin('1',{...settings,compact:true});assert.ok(next.overview);
+ const next=await k.begin('一覧',{...settings,compact:true});assert.ok(next.overview);
  const sent=await x.mail.send('DEV-701',app,'追加','一覧試験');
  assert.equal(sent.status,'verified');
  const last=await k.end();assert.equal(last.pending,1);assert(!last.sameOverview);
@@ -1095,4 +1095,39 @@ test('DEV-033 交代一括入口は再接続でも同じ原文を一度だけ届
  assert.equal((await connected.resume({key:'DEV-033/2'})).publication,'unconfirmed');
  assert.equal(resume.current,true,JSON.stringify(resume).slice(0,500));assert.equal(resume.notice.key,moved.key);
  assert.equal((await connected.end()).pending,3);assert.equal(x.writes.length,writes);
+});
+
+test('順次進行の短い入口で数値一覧の保存と再利用、ヘルプ、固定後の再集計なしを確認',async t=>{
+ const f=await callFixture(t,'new'),{settings,x}=f,k=await f.make();
+ const first=await k.begin('１。',settings);
+ assert.equal(first.command,'overview',JSON.stringify(first).slice(0,200));
+ assert(first.savedOne?.complete,JSON.stringify(first.savedOne));assert.equal(first.savedOne.count,4);
+ const end=await k.end();assert.equal(end.status,'checked');
+ const info=await k.begin('--?',settings);assert.equal(info.command,'help');assert.match(info.detail,/順次進行、/);
+ assert.equal((await k.series()).status,'stopped');await k.end();
+ const begin=await k.begin('順次進行、',settings);
+ assert.equal(begin.command,'series',JSON.stringify(begin).slice(0,200));
+ assert.equal(begin.series.source,'saved');assert.equal(begin.series.checked,end.savedOne.at);assert.equal(begin.series.total,2);
+ const reads=x.reads.length;
+ const action=await f.reopen().series();
+ assert.equal(action.task.body,'次');
+ const r=await f.reopen().series({type:'error',token:action.task.token,reason:'draft'});
+ assert.equal(r.status,'stopped');assert.equal(r.remaining,2);
+ assert.equal(x.reads.length,reads);assert.deepEqual(x.writes,[]);
+ assert.equal((await f.reopen().end()).pending,3);
+});
+test('順次進行は初回だけ一覧を補い、一般部署と説明では動かない',async t=>{
+ const f=await callFixture(t,'new'),k=await f.make();
+ const a=await k.begin('順次進行。',f.settings);
+ assert.equal(a.series?.source,'1',JSON.stringify(a).slice(0,180));
+ assert.equal(a.series.total,2);const task=(await k.series()).task;
+ assert.equal((await k.series({type:'error',reason:'cancel',token:task.token})).remaining,2);
+ await k.end();
+ const g=await callFixture(t,'normal'),other=await g.make();
+ const b=await other.begin('順次進行',g.settings);
+ assert.equal(b.command,'other');assert.equal(b.series,undefined);
+ assert.equal((await other.series()).status,'stopped');await other.end();
+ const h=await other.begin('コマンド',g.settings);
+ assert.equal(h.command,'help');assert.doesNotMatch(h.detail,/順次進行|「１。」/);await other.end();
+ assert.deepEqual(g.x.writes,[]);
 });

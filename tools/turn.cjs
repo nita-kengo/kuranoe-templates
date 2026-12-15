@@ -70,7 +70,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    const age=old?Date.now()-old.at:-1;
    const reuse=old&&age>=0&&age<60000?old.token:undefined;
    const result=await host.inspectTurn({...input,purpose,cursor,message,link,policy:pkg.guides?.policy,inline:true,
-    ...(memo?{local:{revision,stamp:memo.stamp,reuse,...(titleHint&&message?{titleHint:true}:{})}}:{})});
+    ...(memo?{local:{revision,stamp:memo.stamp,reuse,...(memo.rememberOne?{rememberOne:true}:{}),...(titleHint&&message?{titleHint:true}:{})}}:{})});
    const raw=result.inline??JSON.parse(await readText(result.path));
    if(raw.same&&(!reuse||raw.token!==reuse))throw Error('unconfirmed repeat');
    const value=raw.same?old.value:raw;
@@ -84,7 +84,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
     const token=raw.token;delete value.token;
     memo.prior={token,value,at:raw.same?old.at:Date.now()};
    }
-   if(message&&!['next','overview','selection','other','directory'].includes(result.command))throw Error('command route unavailable');
+   if(message&&!['next','overview','selection','other','directory','series','help'].includes(result.command))throw Error('command route unavailable');
    return message?{...value,command:result.command,...(result.plan?{plan:result.plan}:{})}:value;
   };
   if(input.who!=='開発統括')return observe();
@@ -193,7 +193,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   const started=Date.now();
   // A fresh full view is required to accept a contiguous inbox, including
   // previously seen letters. No additional subprocess or routing lookup.
-  const memo={stamp};
+  const memo={stamp,rememberOne:input.who==='業務改善室'&&typeof message==='string'&&/^[1１]。?$/.test(message.trim())};
   const {plan,...first}=await forMessage(message,context,undefined,previous,stamp,memo);
   if(!plan?.version)throw Error('正本参照・自動処理停止。規則と確定版を照合してください');
   const active=first.command==='overview'?'overview':['next','directory'].includes(first.command)?'next':'check';
@@ -218,7 +218,24 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
     preview=JSON.stringify(checked.request);
    return {snapshot:r,preview:{...checked,alerts:r.alerts,pending:r.pending,repositories:r.repositories}};
   };
- return {revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
+ // An isolated browser reset must not require an inbox or a second overview.
+ async function seriesStep(event){
+  if(input.who!=='業務改善室'||transition||acting||origin.appointment||origin.conversationUrl!==input.url)
+   throw Error('業務改善室専用');
+  const s={...input,source:origin,privateDir,revision};
+  const cmd='node --experimental-sqlite --disable-warning=ExperimentalWarning '+quote(pkg.codeDir+'/series.mjs')+
+   " <<'SERIES'\n"+JSON.stringify({s,event})+"\nSERIES";
+  return JSON.parse(await shell(cmd,16000));
+ }
+ async function seriesStart(stamp){
+  const first=await seriesStep({type:'start'});
+  if(first.status!=='need_list')return first;
+  const v=await forMessage('1',{},undefined,[],stamp,{stamp,rememberOne:true});
+  if(v.command!=='overview'||v.status!=='checked'||!v.savedOne?.complete||v.incomplete?.length)
+   return {status:'stopped',total:null,sent:[],remaining:null,resume:null,reason:'一覧未確認',retry:false};
+  return seriesStep({type:'start',fetched:true});
+ }
+ return {seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
   ...module.exports.outbox(host,input,onHandoverDelivery),
   async announceOffice(){
    if(!origin.appointment||acting||transition)throw Error('verified appointment required');

@@ -89,6 +89,78 @@ function chatPost(browser,existingTab) {
    throw Error('invalid handover permit');
   return submit({key:post.key,url:post.url,source:post.source,body:post.body,title:permit.title,authorized:true});
  };
+ // A separate operation for the office's fixed queue. Never persist chat
+ // contents. Count and fingerprint *user turns* only, including older 次.
+ const opened=new Map(),used=new Set();
+ function history(snapshot){
+  const blocks=snapshot.split(/^\s*- heading "(?:You said:|あなた:|あなた：|あなたの発言:)"[^\n]*\n/mu).slice(1);
+  return blocks.map(block=>block.split(/^\s*- heading "(?:ChatGPT said:|ChatGPT:|ChatGPT：|ChatGPT の発言:)"/mu)[0]
+   .split('\n').map(l=>l.trim().replace(/ \[ref=[^\]]+\]/g,''))
+   .filter(l=>/^- (?:generic|paragraph|text): .+/u.test(l)).join('\n'));
+ }
+ function mark(rows){
+  // A consistency check, never a credential. Ignore changing UI handles.
+  let h=14695981039346656037n;
+  for(const c of JSON.stringify(rows))h=BigInt.asUintN(64,(h^BigInt(c.codePointAt(0)))*1099511628211n);
+  return {count:rows.length,digest:h.toString(16).padStart(16,'0')};
+ }
+ const exact=row=>/^- (?:generic|paragraph|text): (?:次|"次")$/u.test(row);
+ const matches=(rows,old)=>rows.length===old.count&&rows.every(Boolean)&&mark(rows).digest===old.digest;
+ submit.series=async task=>{
+  const {kind,token,source,url,body,run,number,baseline}=task;
+  const id=/^https:\/\/chatgpt\.com\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(url)?.[1];
+  const fail=reason=>({type:'error',reason,token});
+  if(!id||source!=='業務改善室'||body!=='次'||!run||!token||!Number.isSafeInteger(number)||number<1||
+     !['open','send','history'].includes(kind)||used.has(token))return fail('invalid');
+  used.add(token);
+  const key=JSON.stringify([run,number,url]);
+  let clicked=false;
+  try{
+   const tab=opened.get(key)??existingTab??await browser.tabs.new();
+   if(!opened.has(key)&&!existingTab)await tab.goto(url);
+   const p=tab.playwright,box=p.getByRole('textbox',{name:'Work with ChatGPT',exact:true});
+   const same=async()=>{
+    const current=await tab.url();
+    return current===url||new RegExp('^https://chatgpt[.]com/g/g-p-[a-f0-9]{32}(?:-[a-z0-9-]+)?/c/'+id+'$').test(current);
+   };
+   await box.waitFor({state:'visible',timeoutMs:25000});
+   if(!await same())return fail('wrong_target');
+   const rows=()=>p.domSnapshot().then(history);
+   const proof=async()=>{
+    const after=await rows();
+    if(!await same()||!exact(after.at(-1))||!matches(after.slice(0,-1),baseline))return null;
+    opened.delete(key);
+    return {type:'posted',before:baseline.digest,count:after.length,token};
+   };
+   if(kind==='history')return await proof()??fail('history');
+   const stop=p.getByRole('button',{name:'Stop',exact:true}),send=p.getByRole('button',{name:'Send',exact:true});
+   if(await stop.isVisible()||!await box.isEnabled())return fail('busy');
+   if((await box.innerText({timeoutMs:4000})).trim())return fail('draft');
+   const before=await rows();
+   if(!before.length||!before.every(Boolean))return fail('history');
+   if(kind==='open'){
+    opened.set(key,tab);
+    return {type:'ready',baseline:mark(before),token};
+   }
+   if(!matches(before,baseline))return fail('history');
+   await box.fill('次',{timeoutMs:5000});
+   await send.waitFor({state:'visible',timeoutMs:6000});
+   if(!await same()||await stop.isVisible()||!await send.isEnabled()||
+      (await box.innerText({timeoutMs:3000})).trim()!=='次')return fail('draft');
+   clicked=true;
+   await send.click({timeoutMs:5000});
+   let confirmed=await proof();
+   if(!confirmed){
+    const turns=p.getByRole('heading',{name:'You said:',exact:true});
+    await turns.nth(baseline.count).waitFor({state:'visible',timeoutMs:15000});
+    confirmed=await proof();
+   }
+   return confirmed??{type:'uncertain',token};
+  }catch(e){
+   if(e?.code==='BROWSER_RESET')throw e;
+   return clicked?{type:'lost',token}:fail('transport');
+  }
+ };
  return submit;
 }
 module.exports=chatPost;

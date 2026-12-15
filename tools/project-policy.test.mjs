@@ -13,7 +13,7 @@ const cli=(cmd,input)=>execFileSync(process.execPath,[join(import.meta.dirname,'
 test('新規起動・復元で全規則の行、適用先と一式のハッシュを照合',()=>{
  const copy=JSON.parse(cli('bundle'));
  assert.equal(cli('verify',JSON.stringify(copy)).trim(),p.version);
- assert.equal(copy.trace.length,20);
+ assert.equal(copy.trace.length,22);
  for(const {lines:[a,b],id,sha256,scope} of copy.trace){
   const text=src.split('\n').slice(a+1,b).join('\n');
   assert.equal(createHash('sha256').update(text).digest('hex'),sha256,id);
@@ -58,7 +58,7 @@ test('旧分類との一致、全角・空白・引用・番号回答を独立�
  for(const [label,words] of Object.entries({overview:['一覧','一','１','1'],next:['次','2','２','二','次に進みましょう','次の1件','次の一件','次の送り状'],other:['','10','11','２番','20','2番','②','「次」','1を説明','次へ','承認します','次\n二']}))
   for(const word of words)for(const ctx of [{},{awaitingNumber:true},{quoted:true},{inEnvelope:true},{quoted:true,awaitingNumber:true}]){
    const expected=ctx.quoted||ctx.inEnvelope?'other':ctx.awaitingNumber&&/^[一１1二２2]$/.test(word)?'selection':label;
-   assert.equal(classifyCommand('　'+word+' ',ctx),expected);
+   assert.equal(classifyCommand('　'+word+' ',{who:'業務改善室',...ctx}),expected);
   }
 });
 function trial(command='next',count=1){
@@ -142,7 +142,7 @@ test('音声入力の句点は登録済みの単独合図に1個だけ。選択�
   const label=overview.includes(word)?'overview':'next';
   const choice=['1','１','一','2','２','二'].includes(word);
   const input='　'+word+'。  ';
-  assert.equal(classifyCommand(input),label);
+  assert.equal(classifyCommand(input,{who:'業務改善室'}),label);
   assert.equal(classifyCommand(input,{awaitingNumber:true}),choice?'selection':label);
   for(const opt of [{quoted:true},{inEnvelope:true},{quoted:true,awaitingNumber:true},{inEnvelope:true,awaitingNumber:true}])
    assert.equal(classifyCommand(input,opt),'other');
@@ -178,4 +178,32 @@ test('新設と交代は指定文だけを名乗りとして抽出し、通常�
   for(const opts of [{who,quoted:true},{who,inEnvelope:true},{who:'開発統括'}])assert.equal(classifyCommand(line,opts),'other');
   for(const bad of ['「'+line+'」',line+'追記','完了せり',title+'スレです。更新願います。',line+line])assert.equal(classifyCommand(bad,{who}),'other');
  }
+});
+test('業務改善室だけに数字一覧と順次進行を許可。番号回答とヘルプは全担当',()=>{
+ const who='業務改善室',limited=policy.help(p,'開発統括'),full=policy.help(p,who);
+ for(const x of ['コマンド','--help','--?','コマンド。','--help。','--?。']){
+  assert.equal(classifyCommand(x),'help');assert.equal(classifyCommand(x,{quoted:true}),'other');
+ }
+ for(const x of ['1','１','1。','１。']){
+  assert.equal(classifyCommand(x,{who}),'overview');assert(full.includes('「'+x+'」'));
+  assert(!limited.includes('「'+x+'」'));
+  for(const other of [undefined,'開発統括','取締役会','業務改善室2']){
+   assert.equal(classifyCommand(x,{who:other}),'other');
+   assert.equal(classifyCommand(x,{who:other,awaitingNumber:true}),'selection');
+  }
+ }
+ for(const m of ['','。','、','．','，','.',',','｡','､']){
+  const text='順次進行'+m;
+  assert.equal(classifyCommand('　'+text+' ',{who}),'series');
+  for(const opt of [{},{who:'開発統括'},{who,quoted:true},{who,inEnvelope:true}])
+   assert.equal(classifyCommand(text,opt),'other');
+ }
+ for(const word of ['「順次進行」','順次進行とは','順次進行？','順次進行。説明','> 順次進行','順次進行\n次','--help について','--? a'])
+  assert.equal(classifyCommand(word,{who}),'other');
+ for(const input of ['一覧','一','次','二','２','2'])assert.equal(classifyCommand(input,{who:'開発統括'}),classifyCommand(input,{who}));
+ assert(!limited.includes('順次進行'));assert(full.includes('順次進行、'));
+ assert.throws(()=>policy.plan(p,p.stamp,'series','取締役会'));
+ assert.equal(policy.plan(p,p.stamp,'help',who).detail,full);
+ const more=policy.compile(src+'\n## X01 常時 処理別名\n\n単独の「続きを処理」も「次」と同じ扱いとする。\n');
+ assert(policy.help(more,who).includes('「続きを処理。」'));
 });

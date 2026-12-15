@@ -105,3 +105,21 @@ test('交代の一行は配達済みの提案と別途確認した宛先・許�
  const first=x.submit.handover(r,permit);
  assert.equal(await first.done,'posted');assert.equal(x.submit.handover(r,permit),first);assert.equal(x.calls,1);
 });
+test('順次進行は古い「次」と区別し、応答消失後は履歴だけを照合する',async()=>{
+ const x=fixture(),url='https://chatgpt.com/c/00000000-0000-0000-0000-000000000005';
+ x.url=url;x.history.push('直前の指示','次');const submit=chatPost({},x.tab);
+ const task={number:5,source:'業務改善室',name:'ThreadDeck',url,body:'次',run:'test',token:'one',kind:'open'};
+ for(const bad of [{source:'開発統括'},{body:'次。'},{url:'https://example.invalid/'}])
+  assert.equal((await submit.series({...task,...bad})).type,'error');
+ const {baseline}=await submit.series(task);
+ assert.equal(baseline.count,2);x.lost=true;
+ const send={...task,token:'two',kind:'send',baseline};
+ assert.equal((await submit.series(send)).type,'lost');
+ assert.equal((await submit.series(send)).type,'error');
+ const history={...task,token:'three',kind:'history',baseline};
+ assert.equal((await chatPost({},x.tab).series(history)).type,'posted');
+ x.history.push('次');assert.equal((await chatPost({},x.tab).series(history)).type,'error');
+ x.history.splice(2,2);assert.equal((await chatPost({},x.tab).series(history)).type,'error');
+ x.history.push('説明の次');assert.equal((await chatPost({},x.tab).series(history)).type,'error');
+ assert.equal(x.calls,1);
+});

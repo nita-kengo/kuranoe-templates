@@ -428,7 +428,12 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   // Route once, on the existing cache lookup. Neither the text nor the
   // transient number-selection state belongs in an audit or cached cursor.
   const route=input.message===undefined?null:await invoke('route',{...cfg,message:input.message});
-  if(transition&&route&&['next','overview','directory'].includes(route.command))throw Error('handover check only');
+  if(transition&&route&&['next','overview','directory','series'].includes(route.command))throw Error('handover check only');
+  if(route?.command==='series'){
+   if(who!=='業務改善室'||source?.kind!=='manual'||source.conversationUrl!==url||
+      source.designatedOwner!==who||acting||transition||source.appointment||route.plan?.access!=='series')throw Error('業務改善室専用');
+   cfg.series=true;
+  }
   if(route?.plan?.blocked)throw Error('正本参照・設定印不一致');
   const label=route?{command:route.command,...(route.plan?{plan:route.plan}:{})}:{};
   if(route)cfg.purpose=route.command==='directory'?'next':['next','overview'].includes(route.command)?route.command:'check';

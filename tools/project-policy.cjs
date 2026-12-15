@@ -6,15 +6,15 @@ const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
 const sourceName='PROJECT-RULES.md';
 const read=()=>fs.readFileSync(path.join(__dirname,sourceName),'utf8');
 const check=(ok,where)=>{if(!ok)throw Error('正本参照・自動処理停止 '+where)};
-const scopes='常時 着任 常時 着任 設定 実機 一覧 台帳 常時 一覧 送信 常時 常時 次 次 送信 着任 方針 常時 常時'.split(' ');
+const scopes='常時 着任 常時 着任 設定 実機 一覧 台帳 常時 一覧 送信 常時 常時 次 次 送信 着任 方針 常時 常時 順次進行 コマンド'.split(' ');
 const required=['自スレ名 本人の最新指定 推測で名乗らない','作業フォルダのハッシュ 他の識別値は収集しない 重複値だけ',
  '着手前 停止・範囲指定','追加の「次」は不要','設定先ごと 非公開 新規スレ','受付状況 自動デバッガ 返送漏れ',
  '現行URL リンク未確認','版・ハッシュ 代理受領 旧Google文書 未確定','単独 選択','全担当分 読み取り専用 0件扱いしない',
  '3案件 必須返信','回答前 未確認 月別受領履歴','単独 送り状本文','登録順 返信全文 保留','受領履歴 追加分',
  '予約 再読 未送信 下書き','初回 専用スレ 重複登録 会話一覧 会話ID・正式名・本人発言 確認中 既存届は再送しない 独立して照合','未反映 正本','代理受領 本人判断待ち 凍結解除',
- 'turn.begin 正本 〈組織図ID〉 〈索引ID〉'];
+ 'turn.begin 正本 〈組織図ID〉 〈索引ID〉','単独発言 順次進行 表示順 10分以上 再送せず','単独発言 コマンド --help --? 判定表'];
 const byId=n=>'R'+String(n).padStart(2,'0');
-const stages={R09:'overview',R13:'next',R12:'start/end',R15:'after',R19:'protect',R14:'receive',R16:'send',R10:'read-only',R08:'bind'};
+const stages={R21:'series',R22:'help',R09:'overview',R13:'next',R12:'start/end',R15:'after',R19:'protect',R14:'receive',R16:'send',R10:'read-only',R08:'bind'};
 function compile(source){
  check(typeof source==='string'&&!/[\r\u0000\u202a-\u202e\u2066-\u2069]/u.test(source)&&source.endsWith('\n'),'文字形式');
  const [title,...chunks]=source.trimEnd().split('\n\n## ');
@@ -69,6 +69,18 @@ function compile(source){
   check(m&&m[2]===(r.action==='overview'?'一覧':'次')&&!/[一二番]/u.test(m[1]),r.id+' 別名');
   add(m[1],r.action,false,r.id);
  }
+ // Additional operation-specific rules do not modify the installed header.
+ for(const id of ['R21','R22']){
+  const clause=rules[id].match(/単独発言((?:「[^」]+」)+)で/u);
+  const names=[...clause[1].matchAll(/「([^」]+)」/gu)].map(m=>m[1]);
+  const endings=id==='R21'?[...rules[id].match(/末尾の(.+?)のいずれか/u)[1].matchAll(/「(.)」/gu)].map(m=>m[1]):['。'];
+  for(const name of names)for(const suffix of ['',...endings]){
+   check(!Object.hasOwn(routes,name+suffix),id+' 合図の重複');
+   routes[name+suffix]={command:stages[id],selection:false,id};
+  }
+ }
+ for(const [word,route] of Object.entries(routes))
+  if(route.command==='series'||/^[1１]。?$/u.test(word))route.owner='業務改善室';
  const seconds=Number(rules.R15.match(/。([1-9]\d{0,2})秒以上なら、/u)?.[1]);
  check(seconds>=1&&seconds<=600,'R15 秒数');
  // The grammar signature pins only non-variable Japanese control clauses.
@@ -89,7 +101,7 @@ function compile(source){
  const program={routes,seconds,protected:rules.R19.match(/本人判断待ち|凍結/g),
   scopes:Object.fromEntries(trace.map(t=>[t.id,[t.scope,t.action,t.sha256]])),
   priority:['引用・送り状','番号回答','単独合図','通常文'],start:'毎回',end:'明確な質問以外',repeat:'新着あり',
-  permissions:{directory:'directory',overview:'read',next:'owner',other:'notify',selection:'notify'},stop:'正本参照',resume:'検証済み同版一式'};
+  permissions:{series:'series',help:'read',directory:'directory',overview:'read',next:'owner',other:'notify',selection:'notify'},stop:'正本参照',resume:'検証済み同版一式'};
  const cards=Object.fromEntries([...new Set(scopes)].filter(s=>s!=='常時').map(s=>[s,rulesFor(s)]));
  const runtime=Object.fromEntries(['project-policy.cjs','turn-call.cjs','turn.cjs','turn-view.mjs','thread-inbox.mjs','ledger-host.cjs']
   .map(file=>[file,sha(fs.readFileSync(path.join(__dirname,file)))]));
@@ -98,6 +110,9 @@ function compile(source){
  return {version:sha(JSON.stringify(hashes)),hashes,stamp,prompt,cards,program,trace};
 }
 const GRAMMAR={
+ 'R21':'b633f4e3c26c162005440371c0be38bd33841b73f346873af4591b2f99733f9f',
+ 'R22':'744a0a712f9db07dcab207a53ee464d087cc641e590144ea83d99921eb0daa9f',
+
  "R08": "7f6f0bcfee5a79a4ca76fd5f24604ad55a3e98e9a4c47ce609d585f93a79691a",
  "R09": "513989fb42c0a06e0502b55f23c7c99ef470c01e89e2e22dee0cc92e9ee27a72",
  "R10": "db49eff1a0d0f36f607fd4bc77163e42807c0cd5deac3553eee4baccf983d330",
@@ -123,22 +138,32 @@ function classify(policy,input,{awaitingNumber=false,quoted=false,inEnvelope=fal
  if(who==='取締役会'&&directoryCaller(input))return 'directory';
  const token=input.trim(),routes=policy.program.routes;
  const r=Object.hasOwn(routes,token)&&routes[token];
- return !r?'other':awaitingNumber&&r.selection?'selection':r.command;
+ return !r?'other':awaitingNumber&&r.selection?'selection':r.owner&&r.owner!==who?'other':r.command;
 }
 function render(p,pins){
  check(/^libfile_[a-z0-9]{32}$/.test(pins.org)&&/^libfile_[a-z0-9]{32}$/.test(pins.idx)&&pins.org!==pins.idx,'固定ID');
  return p.prompt.replaceAll('〈組織図ID〉',pins.org).replaceAll('〈索引ID〉',pins.idx);
 }
-function plan(p,stamp,command){
+function help(p,who){
+ const groups={overview:'一覧を表示',next:'自部署の未受領をすべて処理し、残件へ進む',
+  series:'未受領が多い順に各スレへ「次」を1回ずつ送信（10分以上の間隔）',help:'省略コマンドを表示'};
+ return Object.entries(groups).map(([command,label])=>{
+  const words=Object.keys(p.program.routes).filter(s=>classify(p,s,{who})===command);
+  if(!words.length)return '';
+  return label+'　'+words.map(s=>'「'+s+'」').join(' ');
+ }).filter(Boolean).join('\n')+'\n単独入力のみ。引用・説明文・送り状は対象外。番号での回答を求められた直後は一・１・1と二・２・2（句点付きも同じ）を選択として優先。';
+}
+function plan(p,stamp,command,who){
+ check(command!=='series'||who==='業務改善室','順次進行は業務改善室専用');
  check(stamp===p.stamp,'設定印 '+p.stamp);
  check(Object.hasOwn(p.program.permissions,command),'分類');
- const c=command==='directory'?'送信':command==='next'?'次':command==='overview'?'一覧':null;
+ const c=command==='series'?'順次進行':command==='directory'?'送信':command==='next'?'次':command==='overview'?'一覧':null;
  return {version:p.version,access:p.program.permissions[command],delay:p.program.seconds*1000,
-  protected:p.program.protected,detail:c?p.cards[c]:''};
+  protected:p.program.protected,detail:command==='help'?help(p,who):c?p.cards[c]:''};
 }
 let cached;
 function current(){return cached??=compile(read())}
-module.exports={directoryCaller,compile,verify,current,render,plan,classify,read};
+module.exports={help,directoryCaller,compile,verify,current,render,plan,classify,read};
 if(require.main===module){
  try{
   const p=current(),[mode,...args]=process.argv.slice(2);
@@ -150,7 +175,8 @@ if(require.main===module){
    const text=render(p,{org:process.env.ORG_ID,idx:process.env.INDEX_ID});
    if(mode==='settings')process.stdout.write(text);
    else {check(stdin()===text,'設定欄の全文');console.log(sha(text))}
-  }else if(mode==='bundle')console.log(JSON.stringify(p));
+  }else if(mode==='help'||mode==='--help'||mode==='--?')console.log(help(p,args[0]));
+  else if(mode==='bundle')console.log(JSON.stringify(p));
   else if(mode==='verify')console.log(verify(JSON.parse(stdin()),read()).version);
   else if(mode==='plan')console.log(JSON.stringify(plan(p,...args)));
   else if(mode==='trace')console.log(JSON.stringify({version:p.version,hashes:p.hashes,rules:p.trace},null,2));

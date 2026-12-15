@@ -97,12 +97,28 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision}){
     state=copy({revision,brief,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:(binding?.who==='取締役会'&&msg.length<=360&&(msg.endsWith('スレ、引継いたします。更新願います。')||msg.endsWith('スレ、新規着任いたします。更新願います。'))||msg.length<=12||(msg.length===13&&msg.endsWith('。')))?msg:'',
      context:{stamp,awaitingNumber,quoted,inEnvelope}},seen:previous,receipts:[]});
     await connect();
-    return inspect(session.view,true);
+    const out=inspect(session.view,true);
+    if(state.command==='series'&&out.status==='checked'){
+     out.series=await turn.seriesStart(state.options.context.stamp);
+     if(out.series.status==='running')state.seriesRun=out.series.run;
+    }
+    return out;
    }
    const saved=load(slot);
    if(!saved||saved.revision!==revision||saved.closed||saved.blocked||saved.writing||state&&!same(saved,state))
     return {status:'stopped',step,retry:false,detail:'最新の担当・版・未確定操作を照合して開始'};
    active=true;
+   if(step==='series'){
+    if(!session)state=copy(saved);
+    const {binding,origin,privateDir,transferHelper}=state.options;
+    if(state.command!=='series'||!state.seriesRun||binding.who!=='業務改善室'||origin?.kind!=='manual'||
+       origin.conversationUrl!==binding.url||origin.designatedOwner!==binding.who||data.type==='start')
+      return {status:'stopped',reason:'業務改善室の順次進行の開始が必要',retry:false};
+    if(!turn)turn=await open({tools,repo,revision,privateDir,binding,origin,transferHelper});
+    const out=await turn.seriesStep({...copy(data),run:state.seriesRun});
+    if(['completed','stopped'].includes(out.status))state.seriesReport=copy(out);
+    return out;
+   }
    if(!session){
     state=copy(saved);
     // A new isolate never deserializes an authorization or a live session.
@@ -180,10 +196,40 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision}){
   if(key==='view')return s.blocked||s.writing?
    {status:'unconfirmed',step:s.failure?.step??s.writing}:s.view??{status:'unconfirmed'};
   if(key==='alerts')return s.seen;
+  if(key==='series')return s.seriesReport??{status:'unconfirmed'};
   if(key==='resume'||key==='handover')return s[key]??{status:'unconfirmed'};
   throw Error('unknown detail');
  }
- return {begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ const series=(event={type:'next'})=>run('series',event);
+ // Single-host driver. A split browser host can use the same durable one-step
+ // protocol and hand back only the result of the browser action.
+ async function driveSeries({perform,reconnect,sleep=ms=>new Promise(done=>setTimeout(done,ms))}){
+  if(typeof perform!=='function'||typeof reconnect!=='function')throw Error('browser adapter required');
+  let next=await series();
+  while(next.status==='wait'||next.status==='browser'){
+   if(next.status==='wait'){
+    try{await sleep(next.ms)}
+    catch(e){
+     if(e?.code!=='BROWSER_RESET')return series({type:'abort',reason:'transport'});
+     try{await reconnect()}catch{return series({type:'abort',reason:'reset_failed'})}
+    }
+    next=await series();continue;
+   }
+   const task=next.task;
+   let event;
+   try{event=await perform(task)}
+   catch(e){
+    if(e?.code==='BROWSER_RESET'){
+     try{await reconnect();event={type:'reset',notExecuted:e.notExecuted===true}}
+     catch{event={type:'error',reason:'reset_failed'}}
+    }else event={type:task.kind==='send'?'lost':'error',reason:'transport'};
+   }
+   if(!event?.type)event={type:task.kind==='send'?'lost':'error',reason:'transport'};
+   next=await series({...event,token:task.token});
+  }
+  return next;
+ }
+ return {series,driveSeries,begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   successor:options=>flow.successor(options),
   record:records=>run('record',records),send:(...args)=>run('send',args),after:()=>run('after'),end:(options={})=>run('end',options),read};
