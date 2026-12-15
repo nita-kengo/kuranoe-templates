@@ -77,14 +77,80 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
  }
  async function connect(){
   const {binding,origin,privateDir,transferHelper,message,context}=state.options;
-  turn=await open({tools,repo,revision,privateDir,binding,origin,transferHelper});
+  turn=await open({tools,repo,revision,privateDir,binding,origin,transferHelper,effort});
   session=await turn.begin(message,context,undefined,state.seen);
   if(!session.version||!session.proof().cursor||state.version&&session.version!==state.version||
      state.command&&state.command!==session.view.command)throw Error('適用版・分類の不一致');
   state.version=session.version;
   state.command=session.view.command;
  }
+ // The host sees UTF-8 payloads at the short-entry boundary, not model tokens.
+ // Keep values in a separate disposable slot, never in a business request.
+ let sample;
+ const buffer='kuranoe.effort.v1';
+ const sizes=s=>{
+  let n=0,b=0;
+  for(const ch of s){const v=ch.codePointAt(0);n++;b+=v<128?1:v<2048?2:v<65536?3:4}
+  return [n,b];
+ };
+ const effort={
+  file(id,version,digest){
+   if(!sample)return;
+   const key=id+'/'+version+'/'+digest;
+   sample.files++;if(sample.seen.has(key))sample.repeats++;
+   sample.seen.add(key);
+  },
+  command(cmd){
+   if(!sample)return;
+   // Count shell invocations up to (but never including) here-doc input.
+   const at=cmd.indexOf(' <<');
+   sample.shell+=sizes(at<0?cmd:cmd.slice(0,at))[0];sample.commands++;
+  },
+  cached(n){if(sample)sample.cached+=n},
+  take(){
+   try{
+    const pending=load(buffer);
+    if(!pending?.length)return;
+    store(buffer,[]);
+    return pending;
+   }catch{return}
+  }
+ };
  async function run(step,data){
+  if(busy)throw Error('同時操作禁止');
+  if(step==='begin')try{store(buffer,[])}catch{}
+  const start=Date.now();
+  sample={seen:new Set(),files:0,repeats:0,cached:0,shell:0,commands:0};
+  const result=await executeStep(step,data);
+  try{
+   const b=state?.options?.binding,o=state?.options?.origin;
+   if(step!=='end'&&step!=='efficiency'&&state?.view?.status==='checked'&&
+      o?.kind==='manual'&&o.designatedOwner===b?.who&&!o.test&&!o.stopped&&!o.revoked&&o.conversationUrl===b?.url&&!o.acting&&!o.succession&&!o.appointment&&
+      !['stopped','reconcile','unconfirmed','partial'].includes(result.status)){
+    const op=step==='begin'?state.command:step;
+    const input=step==='begin'?data[0]:JSON.stringify(data??null);
+    const output=JSON.stringify(result);
+    const proof=result.proof?state.receipts[result.proof-1]?.receipt:null;
+    const d=proof?.stats;
+    const saved=load(buffer)??[];
+    const count=step==='receive'?Object.keys(data.summaries).length:
+     step==='record'?data.length:step==='send'?[data[1]].flat().length:
+     step==='issue'?[data.to].flat().length:result.pending??1;
+    const skip=Number(!!(result.sameInbox||result.sameOverview));
+    const duplicate=Number(!!(skip||result.status==='already_sent'||result.status==='not_due'));
+    const values=[1,Math.max(0,Date.now()-start),sample.files,sample.repeats,duplicate,
+     ...sizes(input),...sizes(output),sample.shell,sample.commands,count,sample.cached,skip,
+     Number(result.status==='not_due'),d?.fetch?.count??0,d?.verify?.ms??0,d?.save?.count??0,
+     d?.readback?.count??0,d?.wait?.ms??0,Number(!!d),Number(result.status==='review'),Number(!sample.commands)];
+    const nonce=Array.from({length:4},()=>Math.floor(Math.random()*4294967296).toString(16).padStart(8,'0')).join('');
+    const day=new Date(start+32400000).toISOString().slice(0,10);
+    if(saved.length<32)store(buffer,[...saved,{nonce,day,op,values}]);
+   }
+  }catch{/* unavailable counts do not affect verification, delivery or replay */}
+  sample=null;
+  return result;
+ }
+ async function executeStep(step,data){
   if(busy)throw Error('同時操作禁止');
   busy=true;
   let writing=false,active=false;
@@ -110,13 +176,24 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    if((step==='send'||step==='issue')&&open.retiredRecipient?.(step==='issue'?data.to:data[1]))
     return {status:'stopped',step,retry:false,diagnostic:'retired_recipient',detail:'ThreadDeck は廃止済み。全宛先に未送信'};
    active=true;
+   if(step==='efficiency'){
+    const {binding:b,origin:o,context:c}=saved.options;
+    if(b.who!=='業務改善室'||!c.stamp||o.stopped||o.test||o.revoked||o.kind!=='manual'||o.designatedOwner!==b.who||o.conversationUrl!==b.url||
+       b.pending||o.acting||o.succession||o.appointment||c.quoted||c.inEnvelope||c.awaitingNumber||
+       saved.command!=='other'||saved.view?.status!=='checked')return {status:'stopped'};
+    const verified=await open({tools,repo,revision,...saved.options});
+    const current=await verified.begin(saved.options.message,c,undefined,saved.seen);
+    if(current.view.status!=='checked'||current.view.command!=='other'||current.version!==saved.version)
+     return {status:'stopped'};
+    return await verified.efficiency(data);
+   }
    if(step==='series'){
     if(!session)state=copy(saved);
     const {binding,origin,privateDir,transferHelper}=state.options;
     if(state.command!=='series'||!state.seriesRun||binding.who!=='業務改善室'||origin?.kind!=='manual'||
        origin.conversationUrl!==binding.url||origin.designatedOwner!==binding.who||data.type==='start')
       return {status:'stopped',reason:'業務改善室の順次進行の開始が必要',retry:false};
-    if(!turn)turn=await open({tools,repo,revision,privateDir,binding,origin,transferHelper});
+    if(!turn)turn=await open({tools,repo,revision,privateDir,binding,origin,transferHelper,effort});
     const out=await turn.seriesStep({...copy(data),run:state.seriesRun});
     if(['completed','stopped'].includes(out.status))state.seriesReport=copy(out);
     return out;
@@ -304,7 +381,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   if(r.exit_code!==0)throw Error('program not confirmed');
   return ['policy','help'].includes(name)?r.output.trim():JSON.parse(r.output);
  }
- return {use,series,driveSeries,issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ return {use,series,driveSeries,efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   successor:options=>flow.successor(options),discover:(adapter,options)=>flow.discover(adapter,options),
   publication:(key,options={})=>run('publication',{...options,key}),

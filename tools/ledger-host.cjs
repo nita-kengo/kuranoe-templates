@@ -47,6 +47,7 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms
  };
 
  const shell=async (cmd,max_output_tokens=2048)=>{
+  try{tools.effort?.command(cmd)}catch{}
   const r=await tools.exec_command({cmd,max_output_tokens});
   if(r.exit_code!==0)throw Error((r.output||'local check unavailable').slice(0,160));
   return r.output;
@@ -68,6 +69,7 @@ with os.fdopen(fd,"a") as f: print(json.dumps(event,ensure_ascii=False),file=f)`
   const sha256=tools.nativeDigest?.(r)??(await shell('sha256sum -- '+quote(path))).slice(0,64);
   if(viaProvider&&sha256!==r.sha256)throw Error('provider bytes changed');
   tools.trace?.ok('content_hash');
+  try{tools.effort?.file(id,r.current_version_number,sha256)}catch{}
   return {id,path,version:r.current_version_number,sha256,...(r.backing?{backing:r.backing}:{})};
  };
  const read=async id=>confirmed(id,await readFile(id));
@@ -238,7 +240,10 @@ finally:
   const {base,tree,request}=s,{ids,numberId,id,names}=route;
   const rows=prepared??await many(numberId?[...ids,numberId]:ids);
   const counter=numberId?rows.pop():undefined;
-  const getPlan=(step,r,expected)=>timed(stats,'verify',()=>lane('build',{...s,rows,counter:r,step,expected,source}));
+  let samples;
+  if(!expected)try{samples=tools.effort?.take()}catch{}
+  const getPlan=(step,r,expected)=>timed(stats,'verify',()=>lane('build',{...s,rows,counter:r,step,expected,source,privateDir,
+   ...(step==='start'&&samples?{samples}:{})}));
   const build=await getPlan('start',counter,expected);
   if(build.status==='pending')return {status:'reconcile',operation:build.operation,key:build.key,owner:build.owner};
   const result=delivery=>({status:'verified',operation:id,attempt:expected?2:1,done:base,
@@ -483,6 +488,20 @@ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
   // A failed refresh cannot downgrade a completed write or trigger a retry.
   try{await invoke('remember',{privateDir,who,url,ownerId,pins,tree,base,ledger})}catch{}
  };
+ save.efficiency=async input=>{
+  checkSource(input,'efficiency');
+  const {who,url,ownerId,pins,period,pending}=input;
+  if(who!=='業務改善室'||source?.kind!=='manual'||source.conversationUrl!==url||pending||
+     source.stopped||source.revoked||source.test)throw Error('業務改善室専用');
+  const [base,tree,owner]=await group([pins.idx,pins.org,ownerId]);
+  const s={who,url,ownerId,pins,period,base,tree,owner,source};
+  const {ids}=await lane('efficiency',s);
+  const others=await many(ids.filter(id=>id!==ownerId));
+  const rows=ids.map(id=>id===ownerId?owner:others.find(r=>r.id===id));
+  const out=await lane('efficiency',{...s,rows});
+  await current([base,tree,...rows]);
+  return out;
+ };
  save.inspectTurn=async input=>{
   checkSource(input,'inspectTurn',['check','resume'].includes(input.purpose??'check'));
   const {who,url,ownerId,pins,purpose='check',cursor}=input;
@@ -515,7 +534,9 @@ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
      route?.plan&&['other','next'].includes(route.command)&&!input.message.options?.quoted&&
      !input.message.options?.inEnvelope&&cfg.local?.titleHint!==true)cfg.refreshRole=true;
   if(cfg.purpose==='check'&&route&&(transition||cfg.local?.titleHint===true))cfg.repositoryCheck=true;
+  try{cfg.samples=tools.effort?.take()}catch{}
   const wrap=(r,fetched)=>{
+   try{tools.effort?.cached(Math.max(0,3-fetched))}catch{}
    if(typeof r==='string')return {...label,path:r,fetched};
    if(cfg.inline&&['checked','reconcile'].includes(r?.inline?.status))return {...label,inline:r.inline,fetched};
    throw Error('incomplete inspection');

@@ -16,6 +16,7 @@ import {rejectConflict} from './workspace.mjs';
 import {checkOriginals} from './inbox-check.mjs';
 import repos from './repository-directory.cjs';
 import {saveOne,identify as seriesOwner} from './series.mjs';
+import {collectSample} from './efficiency.mjs';
 import {checkOffice,office} from './ledger-lanes.mjs';
 
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
@@ -312,6 +313,9 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
    // all three files again. The renderer rechecks them before returning.
    if(value.needCatalog&&process.argv[2]==='reuse')return {missing:true,rows:[s.base,s.tree,s.ledger]};
    if(value.required||value.lanes||value.needCatalog)return value;
+   if(value.status==='checked'&&Array.isArray(s.samples)&&s.samples.length<=32){
+    try{checkOffice(s,s.ledger);collectSample(s)}catch{}
+   }
    const data=JSON.stringify(value);
    if(s.inline&&Buffer.byteLength(data)<1400)return {inline:value};
    const out=join(mkdtempSync(join(directory(s),'result-')),'response.json');

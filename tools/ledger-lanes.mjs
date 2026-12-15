@@ -13,6 +13,7 @@ import {rememberRole} from './role.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {verifyRoster} from './ledger-overview.mjs';
 import {verifySuccession,identify} from './handover-link.mjs';
+import {collectSample,includeSamples,periodTotals,allowReport,columns} from './efficiency.mjs';
 import policy from './project-policy.cjs';
 
 const json=JSON.stringify,parse=p=>JSON.parse(readFileSync(p,'utf8'));
@@ -37,11 +38,12 @@ function mask(raw,token){
  raw.fill(0,off,off+32);
  return off;
 }
-function seal(path,info){
+function seal(path,info,measurement){
  // A separate one-row table keeps this 32-byte blob on a single page.
  const token=randomBytes(32),cx=new DatabaseSync(path);
  try{
   cx.exec('PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS lane_seal (id INTEGER PRIMARY KEY, digest BLOB); CREATE TABLE IF NOT EXISTS lane_index (id INTEGER PRIMARY KEY, info TEXT)');
+  if(measurement)includeSamples(cx,measurement);
   cx.prepare('INSERT OR REPLACE INTO lane_index VALUES(1,?)').run(json(info));
   cx.prepare('INSERT OR REPLACE INTO lane_seal VALUES(1,?)').run(token);
   cx.exec('COMMIT');
@@ -605,6 +607,23 @@ export function directoryPermit(s){
   ...(reply?{purpose:'response',published:true}:initial?{purpose:'appointment',delivered:true}:{})};
  return {status:'ready',permit};
 }
+export function efficiency(s){
+ allowReport(s);
+ const ix=registry(s);
+ assert(ix.lanes&&!find(ix,s.who).handoverPending);
+ hydrate(ix,find(ix,s.who),s.owner);
+ checkOffice(s,s.owner);
+ const ids=ix.departments.map(d=>d.library_file_id);
+ if(!s.rows)return {ids};
+ assert(s.rows.length===ids.length);
+ const rows=ix.departments.map((d,i)=>{
+  const r=s.rows[i];
+  hydrate(ix,d,r);
+  if(d.name===s.who)assert(r.sha256===s.owner.sha256&&r.version===s.owner.version);
+  return [d.name,readDb(r.path,cx=>periodTotals(cx,s))];
+ });
+ return {status:'checked',period:{from:s.period.from,to:s.period.to},columns:['op',...columns],rows};
+}
 export function build(s){
  const ix=registry(s),{rows,who,url,request:q,expected,step}=s;
  const {id,names,ids,numberId}=route(ix,s),{action,data}=q;
@@ -692,7 +711,8 @@ export function build(s){
   if(done[i])continue;
   const r=rows[i],path=paths[i];
   if(!i&&sample)pairs[i].push(sample);
-  seal(path,{epoch:ix.lanes.epoch,owner:n,id:ids[i],version:r.version+1,previous:r.sha256,operation:id,pairs:pairs[i]});
+  if(i===0&&!expected&&s.samples)collectSample({...s,ledger:rows[0]});
+  seal(path,{epoch:ix.lanes.epoch,owner:n,id:ids[i],version:r.version+1,previous:r.sha256,operation:id,pairs:pairs[i]},i===0&&!expected?s:undefined);
   const staged={id:r.id,path,version:r.version+1,sha256:sha(path)},d=find(ix,n);
   const checked=hydrate(ix,d,staged).row;
   if(send)assert(proof(staged,n,who,key,original,data.to));
@@ -715,7 +735,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const ix=registry(s);assert(s.who==='開発統括');
   return {ids:ix.departments.map(d=>d.library_file_id),counters:ix.lanes?.counters.map(r=>r.id)??[]};
  };
- const s=parse(0),fn={directoryPermit,foundingDraft,routes,targets,assign,progressAfter,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice}[process.argv[2]];
+ const s=parse(0),fn={efficiency,directoryPermit,foundingDraft,routes,targets,assign,progressAfter,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice}[process.argv[2]];
  const result=fn(s);
  const body=json(result);
  if(body.length<2800)console.log(body);

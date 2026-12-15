@@ -1,6 +1,6 @@
 // Host integration only. No IDs, names, locations or methods from envelopes.
 // Trusted callbacks use the same storage contract as native versioned I/O.
-module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,connect,writer,codeDir,auditPath,origin,transferHelper,
+module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,effort,connect,writer,codeDir,auditPath,origin,transferHelper,
  exec=tools?.exec_command,readLatest,observations,prepareTransfer=tools?.mcp__codex_apps__library_prepare_materialize,replaceVersioned=tools?.mcp__codex_apps__library_replace_library_file}){
  const need=(v,m)=>{if(!v)throw Error(m)};
  const path=p=>typeof p==='string'&&p.startsWith('/')&&!/[\x00-\x1f]/.test(p);
@@ -15,7 +15,7 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,con
  const restrict=host=>{
   if(!missing.length)return host;
   const blocked=async()=>{throw Error('read only: missing '+missing.join(','))};
-  return Object.assign(blocked,{sequence:input=>host.sequence(input),dispatch:blocked,takeOffice:blocked,laneAdmin:blocked,laneSnapshot:input=>host.laneSnapshot(input),runWhenFree:blocked,resumeOwn:blocked,syncDirectory:blocked,completeReservation:blocked,reportIncident:blocked,observeReservation:input=>host.observeReservation(input),inspectTurn:input=>host.inspectTurn(input),
+  return Object.assign(blocked,{efficiency:input=>host.efficiency(input),sequence:input=>host.sequence(input),dispatch:blocked,takeOffice:blocked,laneAdmin:blocked,laneSnapshot:input=>host.laneSnapshot(input),runWhenFree:blocked,resumeOwn:blocked,syncDirectory:blocked,completeReservation:blocked,reportIncident:blocked,observeReservation:input=>host.observeReservation(input),inspectTurn:input=>host.inspectTurn(input),
    checkAccess:async input=>{
     const result=await host.checkAccess(input);
     return {...result,status:'checked_read_only',missing:[...missing]};
@@ -66,7 +66,7 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,con
  // A separate trace per invocation. No shared mutable state between jobs.
  if(diagnostics){
   const observations=new Map();
-  const raw={diagnostics:false,batchReads,tools,connect,writer,codeDir,auditPath,origin,transferHelper,exec,readLatest,prepareTransfer,replaceVersioned,observations};
+  const raw={diagnostics:false,batchReads,tools,effort,connect,writer,codeDir,auditPath,origin,transferHelper,exec,readLatest,prepareTransfer,replaceVersioned,observations};
   const run=method=>async input=>{
    const {pins={},ownerId}=input;
    const targets=new Map([[pins.idx,'index'],[pins.org,'tree'],[ownerId,'own_ledger']]);
@@ -144,7 +144,7 @@ module.exports=function bridge({diagnostics=true,trace,batchReads=true,tools,con
     throw error;
    }
   };
-  return Object.assign(run('save'),{sequence:run('sequence'),directoryPermit:run('directoryPermit'),dispatch:run('dispatch'),takeOffice:run('takeOffice'),laneAdmin:run('laneAdmin'),laneSnapshot:run('laneSnapshot'),checkAccess:run('checkAccess'),inspectTurn:run('inspectTurn'),runWhenFree:run('runWhenFree'),resumeOwn:run('resumeOwn'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
+  return Object.assign(run('save'),{efficiency:run('efficiency'),sequence:run('sequence'),directoryPermit:run('directoryPermit'),dispatch:run('dispatch'),takeOffice:run('takeOffice'),laneAdmin:run('laneAdmin'),laneSnapshot:run('laneSnapshot'),checkAccess:run('checkAccess'),inspectTurn:run('inspectTurn'),runWhenFree:run('runWhenFree'),resumeOwn:run('resumeOwn'),syncDirectory:run('syncDirectory'),observeReservation:run('observeReservation'),completeReservation:run('completeReservation'),reportIncident:run('reportIncident')});
  }
  // Select private storage before fetching any originals. Only the disposable
  // probe carries a test attribute. Never write identity attributes here.
@@ -359,7 +359,7 @@ print("checked")`)+" <<'METADATA'\n"+JSON.stringify([p,id,version])+"\nMETADATA"
   const rows=await readLatest.many(ids);
   return Promise.all(rows.map((r,i)=>confirmRead(ids[i],r)));
  };
- const adapter={trace,observations,nativeDigest:r=>digests.get(r),exec_command:exec,ledgerVerifyById:true,compactTurn:batchReads&&!custom,
+ const adapter={trace,effort,observations,nativeDigest:r=>digests.get(r),exec_command:exec,ledgerVerifyById:true,compactTurn:batchReads&&!custom,
   mcp__codex_apps__library_search:tools?.mcp__codex_apps__library_search,
   mcp__codex_apps__library_replace_library_file:async req=>{
    need(path(req.file)&&req.library_file_id&&Number.isSafeInteger(req.expected_current_version)&&

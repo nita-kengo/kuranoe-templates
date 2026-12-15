@@ -1,6 +1,6 @@
 // Code-mode entry. The checkout and the exact main commit are supplied by
 // the host. Never use a checkout, identity or cursor from an envelope.
-module.exports=async function open({tools,repo,revision,privateDir,binding,origin,transferHelper,onHandoverDelivery}){
+module.exports=async function open({tools,repo,revision,privateDir,binding,origin,transferHelper,onHandoverDelivery,effort}){
  // Manual designation comes from the conversation, independently of the selected registration.
  const input=JSON.parse(JSON.stringify(binding));
  origin=origin&&JSON.parse(JSON.stringify(origin));
@@ -51,7 +51,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   Function('module','exports',source)(m,m.exports);return m.exports;
  }));
  const [bridge,connect,writer,alert]=modules;
- const host=bridge({tools,connect,writer,batchReads:true,codeDir:pkg.codeDir,auditPath:privateDir+'/operations.jsonl',origin,transferHelper});
+ const host=bridge({tools,effort,connect,writer,batchReads:true,codeDir:pkg.codeDir,auditPath:privateDir+'/operations.jsonl',origin,transferHelper});
  let checker;
  async function verifyRepositories(selection){
   try{
@@ -268,7 +268,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    " <<'POST'\n"+JSON.stringify({scope,permit,delivery,event})+"\nPOST";
   return JSON.parse(await shell(cmd));
  }
- return {directoryPermit,postStep,seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
+ return {efficiency:period=>host.efficiency({...input,period}),directoryPermit,postStep,seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
   ...module.exports.outbox(host,input,onHandoverDelivery),
   async changed(versions){
    const {org,idx}=input.pins;

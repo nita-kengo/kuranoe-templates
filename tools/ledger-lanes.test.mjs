@@ -1357,3 +1357,34 @@ test('廃止先を含む依頼は採番前に拒否し、別件の確認を続�
  assert.equal(x.reads.length,n);assert.deepEqual(x.writes,[]);
  assert.equal((await k.end()).status,'checked');
 });
+
+test('DEV-048/61: normal read and owner save only, office-only reporting',async t=>{
+ const x=await setup(t);
+ const scope=who=>({...x.user(who),pending:false});
+ const origin=who=>({kind:'manual',designatedOwner:who,conversationUrl:scope(who).url});
+ const host=x.as(origin(lead)),period={from:'2026-12-15',to:'2026-12-15'};
+ const {columns}=await import('./efficiency.mjs');
+ const row={nonce:'b'.repeat(32),day:period.to,op:'overview',values:columns.map((_,i)=>+(i===0))};
+ let pending=[row];x.service.effort={take(){const r=pending;pending=[];return r}};
+ const checked=await host.inspectTurn({...scope(lead),purpose:'check'});
+ assert.equal(read(checked.path).status,'checked');assert.deepEqual(x.writes,[]);
+ assert.deepEqual(x.reads.slice().sort(),[lead,'idx','org'].sort());
+ const officeHost=x.as(origin(office));
+ const before=x.reads.length;
+ for(const [h,b] of [[host,lead],[host,office],[x.host,office],[x.as({...origin(office),test:true}),office]])
+  await assert.rejects(h.efficiency({...scope(b),period}));
+ assert.equal(x.reads.length,before);
+ const a=await officeHost.efficiency({...scope(office),period});
+ assert(a.rows.every(r=>r[1]===null));assert.deepEqual(x.writes,[]);
+ pending=[{...row,op:'other',nonce:'e'.repeat(32)}];
+ const saved=await host.runWhenFree({...scope(lead),request:record('DEV-997')});
+ assert.equal(saved.status,'verified');assert.deepEqual(x.writes,[lead]);
+ const report=await officeHost.efficiency({...scope(office),period});
+ assert.deepEqual(report.rows.find(r=>r[0]===lead)[1].map(r=>r.slice(0,2)).sort(),[['other',1],['overview',1]]);
+ assert(report.rows.filter(r=>r[0]!==lead).every(r=>r[1]===null));
+ assert(!JSON.stringify(report).includes('DEV-997'));assert.deepEqual(x.writes,[lead]);
+ await assert.rejects(officeHost.efficiency({...scope(office),ownerId:lead,period}));
+ x.service.effort={take(){throw Error('broken')}};
+ assert.equal((await host.runWhenFree({...scope(lead),request:record('DEV-998')})).status,'verified');
+ assert.deepEqual(x.writes,[lead,lead]);
+});
