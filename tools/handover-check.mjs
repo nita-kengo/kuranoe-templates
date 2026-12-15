@@ -11,11 +11,11 @@ const read=file=>readFileSync(path(file),'utf8').replaceAll('\r\n','\n');
 const code='handover-flow.cjs',test='handover-flow.test.mjs';
 const contract=/^\/\/ handover-reviewed [0-9a-f]{64}$/m;
 const sections={
- 'PROJECT-RULES.md':['R01 ','R02 ','R04 ','R08 ','R12 ','R16 ','R17 ','R19 ','R20 '],
+ 'PROJECT-RULES.md':['R01 ','R02 ','R04 ','R08 ','R12 ','R16 ','R17 ','R19 ','R20 ','R22 '],
  'WORK-LEDGER.md':['担当リポジトリの照合','組織図と索引の自動同期','担当の引継ぎと検証','取締役会自身のスレ交代',
   '「次」の短い共通入口','新スレの直通URL','担当記録と復元','改名通知'],
- '../COMMON-DEVELOPMENT.md':['DEV-048　引き継ぎ・組織図点検・送信結果の確認'],
- '../START-HERE.md':['担当を継ぐ場合の最初の確認','DEV-048　複数の変更をまとめる'],
+ '../COMMON-DEVELOPMENT.md':['新環境で開発スレと受信箱を立ち上げる','DEV-048　引き継ぎ・組織図点検・送信結果の確認'],
+ '../START-HERE.md':['新しい部門・アプリを追加するとき','担当を継ぐ場合の最初の確認','DEV-048　複数の変更をまとめる'],
  '../BACKUP-RESTORE.md':['スレ交代・部門新設の復旧'],
  '../AGENTS.md':['スレ交代手順を改訂するとき']
 };
@@ -59,8 +59,8 @@ export function checkRevision(before,after=read){
   return clean(before(f))!==clean(after(f));
  });
  assert(changed([code,'turn.cjs','turn-call.cjs','turn-view.mjs','turn-bundle.py','chat-post.cjs','handover-link.mjs',
-  'ledger-lanes.mjs','work-ledger.mjs','ledger-host.cjs','project-policy.cjs','ledger-overview.mjs']),'交代処理の実装を更新');
- assert(changed([test,'ledger-lanes.test.mjs','chat-post.test.mjs','handover.test.mjs','project-policy.test.mjs']),'交代処理の試験を更新');
+  'role.mjs','ledger-lanes.mjs','work-ledger.mjs','ledger-host.cjs','project-policy.cjs','ledger-overview.mjs']),'交代処理の実装を更新');
+ assert(changed([test,'role.test.mjs','ledger-lanes.test.mjs','chat-post.test.mjs','handover.test.mjs','project-policy.test.mjs']),'交代処理の試験を更新');
 }
 export function checkBase(){
  const {BASE_SHA:b,HEAD_SHA:h}=process.env;

@@ -1095,6 +1095,10 @@ test('DEV-033 交代一括入口は再接続でも同じ原文を一度だけ届
  assert.equal((await connected.resume({key:'DEV-033/2'})).publication,'unconfirmed');
  assert.equal(resume.current,true,JSON.stringify(resume).slice(0,500));assert.equal(resume.notice.key,moved.key);
  assert.equal((await connected.end()).pending,3);assert.equal(x.writes.length,writes);
+ const help=await connected.begin('コマンド',{...opts,binding:{...settings.binding,url:to,pending:false},origin});
+ assert.equal(help.detail.split('\n')[0],succession.successor+'です。');
+ assert.equal(help.pending,3);assert.equal(help.currentRole,undefined);
+ await connected.end();assert.equal(x.writes.length,writes);
 });
 
 test('順次進行の短い入口で数値一覧の保存と再利用、ヘルプ、固定後の再集計なしを確認',async t=>{

@@ -6,7 +6,7 @@ import {readFileSync,writeFileSync,mkdirSync,renameSync,mkdtempSync,existsSync,r
 import {join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {hash,filename,jobVersion,directoryNotice} from './work-ledger.mjs';
-import {nextName} from './role.mjs';
+import {nextName,rememberRole} from './role.mjs';
 import {prepareLink} from './handover-link.mjs';
 import policyCompiler from './project-policy.cjs';
 import {classifyCommand} from './thread-inbox.mjs';
@@ -169,6 +169,24 @@ export async function view(s){
   persist(d,cursor+'.json',content);
   remember(s,stamp);
   const result={status:'checked',pending:letters.length,cursor,letters:letters.filter(l=>prior?.letters[l.key]!==l.digest)};
+  if(s.helpGreeting&&s.source?.designatedOwner===s.who){
+   const a=office(ledger),o=s.source;
+   // The title is display-only, never an identity or an origin.
+   const active=a&&a.who===s.who&&a.ownerId===s.ownerId&&a.to===o.conversationUrl;
+   const name=o.confirmedTitle??(active?a.successor:s.who);
+   result.greeting=policyCompiler.greeting(name);
+  }
+  if(s.refreshRole===true&&['check','next'].includes(s.purpose)){
+   // This is a projection only. A cache failure must never replay a write.
+   try{
+    const ix=get(base.path),owner=ix.departments.filter(r=>r.name===s.who);
+    assert(!ix.operation&&ix.org_sha256===tree.sha256&&Number(ix.org_version)===tree.version&&
+     owner.length===1&&owner[0].url===s.url&&!owner[0].handoverPending&&owner[0].library_file_id===s.ownerId);
+    checkOffice(s,ledger);
+    const status=rememberRole(s,office(ledger)).status;
+    if(status!=='skipped'&&status!=='same')result.currentRole=status;
+   }catch{result.currentRole='check'}
+  }
   if(s.local?.titleHint===true && s.purpose==='check' && s.who!=='ThreadDeck'){
    const ix=get(base.path),owner=ix.departments.find(d=>d.name===s.who);
    const dest=s.who==='取締役会'?'開発統括':'取締役会';

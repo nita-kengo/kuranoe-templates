@@ -1,11 +1,107 @@
 import {folder,lookup,sameDirectory} from './workspace.mjs';
-import {readFileSync,writeFileSync,existsSync} from 'node:fs';
+import {readFileSync,writeFileSync,existsSync,lstatSync,mkdirSync,rmdirSync,renameSync,rmSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 const sha=x=>createHash('sha256').update(x).digest('hex');
 const valid=s=>typeof s==='string'&&s.length>0&&s===s.trim()&&!/[\p{C}\p{Zl}\p{Zp}`]/u.test(s);
+// A small local projection of the verified office. It never supplies an
+// origin, binding, grant or inbox cursor. The original declaration is immutable.
+const conversation=x=>typeof x==='string'&&/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const unknown=()=>({status:'check'});
+const sealed=data=>({...data,digest:sha(JSON.stringify(data))});
+function checkedFile(path){
+ const stat=lstatSync(path);
+ assert(stat.isFile()&&stat.size>0&&stat.size<=8192);
+ const {digest,...data}=JSON.parse(readFileSync(path,'utf8'));
+ assert.equal(sealed(data).digest,digest);
+ return {...data,digest};
+}
+function paths(cwd,dir){
+ const key=folder(cwd);
+ assert(key);
+ const root=dir??cwd.match(/^\/workspace\/scratch\/[a-z0-9_-]+/i)[0];
+ return {key,file:resolve(root,'Kuranoe-Current-Role-'+key+'.json'),
+  original:resolve(root,'Kuranoe-Role-'+key+'.json')};
+}
+function local(file,key){
+ const r=checkedFile(file);
+ assert(r.schema===2&&r.workspace===key&&valid(r.owner)&&valid(r.ledger)&&conversation(r.url));
+ assert(r.title===null||valid(r.title));
+ assert(Number.isSafeInteger(r.generation)&&r.generation>=0);
+ assert(r.generation?hex(r.operation)&&conversation(r.from)&&r.from!==r.url:r.operation===null&&r.from===null);
+ return r;
+}
+function optional(path,load){
+ try{return load(path)}catch(e){if(e.code==='ENOENT')return null;throw e}
+}
+function matches(initial,r){
+ const {digest,...data}=initial;
+ return initial.schema===1&&digest===sealed(data).digest&&initial.workspace===r.workspace&&
+  initial.owner===r.owner&&initial.ledger===r.ledger&&
+  (initial.registrationAtStart===r.url||initial.registrationAtStart===r.from);
+}
+// No URL is returned. A caller must independently identify the actual chat.
+// Without that evidence an existing thread can only get a candidate.
+export function currentRole(o={},cwd=process.cwd(),dir){
+ try{
+  if(o.newChat||o.appointment||o.stopped||o.quoted||o.inEnvelope||o.test||o.historyChecked!==true)return unknown();
+  const {file,key,original}=paths(cwd,dir),r=local(file,key),initial=optional(original,checkedFile);
+  if(initial&&!matches(initial,r)||o.designatedOwner!=null&&o.designatedOwner!==r.owner||
+     o.conversationUrl!=null&&o.conversationUrl!==r.url)return unknown();
+  if(o.records!==undefined&&(!Array.isArray(o.records)||o.records.length>1||
+    o.records.length&&(!matches(o.records[0],r)||initial&&initial.digest!==o.records[0].digest)))return unknown();
+  const corroborated=o.conversationUrl===r.url&&(o.designatedOwner===r.owner||initial||o.records?.length);
+  return {status:corroborated?'role-only':'candidate',owner:r.owner,title:r.title};
+ }catch{return unknown()}
+}
+// Called only after the ledger reader has verified current bytes, owner,
+// office and actual conversation. Concurrent or stale writers fail closed.
+export function rememberRole(s,office,cwd=process.cwd(),dir){
+ const o=s.source;
+ if(!folder(cwd)||dir===undefined&&(!/^libfile_[0-9a-f]{32}$/.test(s.ownerId)||!/^\/workspace\/scratch\/[a-z0-9_-]+$/i.test(cwd))||o?.kind!=='manual'||o.appointment||o.stopped||o.test||!conversation(o.conversationUrl)||
+    o.designatedOwner!==s.who||s.who==='ThreadDeck')return {status:'skipped'};
+ try{
+  const {file,key,original}=paths(cwd,dir),lock=file+'.lock';
+  const url=o.conversationUrl,from=office?.from??null;
+  if(office){
+   assert(office.who===s.who&&office.ownerId===s.ownerId&&office.to===url&&
+    conversation(from)&&from!==url&&hex(office.operation)&&valid(office.successor)&&
+    Number.isSafeInteger(office.version)&&office.version>0&&office.version<=s.ledger.version);
+   assert(s.url===url||s.pending===true&&(o.acting||o.succession)&&
+    (from===s.url||office.retired?.includes(s.url)));
+  }else assert(s.url===url&&!s.pending&&!o.acting&&!o.succession);
+  const r=sealed({schema:2,workspace:key,owner:s.who,ledger:s.ownerId,url,from,
+   title:office?.successor??null,generation:office?.version??0,operation:office?.operation??null});
+  const initial=optional(original,checkedFile);
+  if(initial){
+   assert(matches(initial,r));
+   if(!office&&initial.title!==null){assert(valid(initial.title));r.title=initial.title;delete r.digest;r.digest=sha(JSON.stringify(r))}
+  }
+  const compare=()=>{
+   const prior=optional(file,x=>local(x,key));
+   if(!prior)return false;
+   if(prior.digest===r.digest)return true;
+   assert(prior.owner===r.owner&&prior.ledger===r.ledger&&prior.generation<r.generation&&
+     (prior.url===r.from||office?.retired?.includes(prior.url)));
+   return false;
+  };
+  if(compare())return {status:'same'};
+  mkdirSync(lock,{mode:0o700});
+  const tmp=resolve(lock,'new');
+  try{
+   if(compare())return {status:'same'};
+   writeFileSync(tmp,JSON.stringify(r)+'\n',{mode:0o600,flag:'wx'});
+   assert.deepEqual(local(tmp,key),r);
+   renameSync(tmp,file);
+   assert.deepEqual(local(file,key),r);
+   return {status:'saved'};
+  }finally{rmSync(tmp,{force:true});rmdirSync(lock)}
+ }catch{return unknown()}
+}
+
 export function nextName(name){
  if(!valid(name))return null;
  const m=/^(.+?)([0-9]+)$/u.exec(name);
@@ -32,9 +128,9 @@ export function recover(tree,index,records,cwd=process.cwd()){
 }
 // The host first reviews the current conversation. A matching URL can confirm
 // a designation or a verified record, but never assigns a role on its own.
-export function checkRole(tree,index,observation,cwd=process.cwd()){
+export function checkRole(tree,index,observation,cwd=process.cwd(),dir){
  const unknown={status:'check'};
- if(!observation||observation.historyChecked!==true||observation.quoted||observation.inEnvelope||
+ if(!observation||observation.test||observation.historyChecked!==true||observation.quoted||observation.inEnvelope||
     observation.stopped||observation.newChat||observation.appointment)return unknown;
  const {conversationUrl,designatedOwner,records}=observation;
  if(!/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(conversationUrl)||
@@ -48,7 +144,14 @@ export function checkRole(tree,index,observation,cwd=process.cwd()){
   if(!records.length&&designatedOwner===null)return unknown;
   if(records.length){
    const verified=recover(tree,index,records,cwd);
-   if(verified.status!=='role-only'||verified.owner!==row.name)return unknown;
+   if(verified.status!=='role-only'||verified.owner!==row.name){
+    // The declaration may predate publication. Require a confirmed successor
+    // in this workspace and an independently observed current URL.
+    const now=currentRole(observation,cwd,dir);
+    const {file,key}=paths(cwd,dir),r=local(file,key);
+    if(now.status!=='role-only'||now.owner!==row.name||!r.generation||
+       r.ledger!==row.library_file_id||r.from!==records[0].registrationAtStart)return unknown;
+   }
   }
   identity(tree,index,row.name,null,cwd);
   return {status:'role-only',owner:row.name};
@@ -59,7 +162,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  assert(folder());
  const file='Kuranoe-Role-'+folder()+'.json';
  const read=f=>JSON.parse(readFileSync(f,'utf8'));
- if(cmd==='name')console.log(file);
+ if(cmd==='current')console.log(JSON.stringify(currentRole(read(0))));
+ else if(cmd==='name')console.log(file);
  else{
   const tree=readFileSync(org,'utf8'),index=read(idx);
   if(cmd==='check')console.log(JSON.stringify(checkRole(tree,index,read(0))));
@@ -69,6 +173,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
    else writeFileSync(file,JSON.stringify(r)+'\n',{flag:'wx',mode:0o600});
    console.log(resolve(file));
   }else if(cmd==='restore')console.log(JSON.stringify(recover(tree,index,(args.length?args:existsSync(file)?[file]:[]).map(read))));
-  else throw Error('name | check | declare | restore');
+  else throw Error('name | current | check | declare | restore');
  }
 }

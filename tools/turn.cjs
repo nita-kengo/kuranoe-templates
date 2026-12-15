@@ -196,6 +196,12 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   const memo={stamp,rememberOne:input.who==='業務改善室'&&typeof message==='string'&&/^[1１]。?$/.test(message.trim())};
   const {plan,...first}=await forMessage(message,context,undefined,previous,stamp,memo);
   if(!plan?.version)throw Error('正本参照・自動処理停止。規則と確定版を照合してください');
+  if(first.command==='help'&&first.greeting){
+   const lines=plan.detail.split('\n');
+   if(lines[0]!==input.who+'です。')throw Error('名乗りの版を確認');
+   lines[0]=first.greeting;
+   plan.detail=lines.join('\n');
+  }
   const active=first.command==='overview'?'overview':['next','directory'].includes(first.command)?'next':'check';
   let seen=[...previous];
   const next=async last=>{

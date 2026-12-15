@@ -7,7 +7,7 @@ const sourceName='PROJECT-RULES.md';
 const read=()=>fs.readFileSync(path.join(__dirname,sourceName),'utf8');
 const check=(ok,where)=>{if(!ok)throw Error('正本参照・自動処理停止 '+where)};
 const scopes='常時 着任 常時 着任 設定 実機 一覧 台帳 常時 一覧 送信 常時 常時 次 次 送信 着任 方針 常時 常時 順次進行 コマンド'.split(' ');
-const required=['自スレ名 本人の最新指定 推測で名乗らない 全スレで常時 着手前・作業中・再開時 停止や本人への質問より先に 過去の会話 登録情報を照合 権限を別に確認','作業フォルダのハッシュ 他の識別値は収集しない 重複値だけ',
+const required=['名乗りを最初の一文 見出しより先に 現行担当記録 未確認を未登録と答えない 自スレ名 本人の最新指定 推測で名乗らない 全スレで常時 着手前・作業中・再開時 停止や本人への質問より先に 過去の会話 登録情報を照合 権限を別に確認','作業フォルダのハッシュ 他の識別値は収集しない 重複値だけ 現行担当記録 保存・再読後',
  '着手前 停止・範囲指定','追加の「次」は不要','設定先ごと 非公開 新規スレ','受付状況 自動デバッガ 返送漏れ',
  '現行URL リンク未確認','版・ハッシュ 代理受領 旧Google文書 未確定','単独 選択','全担当分 読み取り専用 0件扱いしない',
  '3案件 必須返信','回答前 未確認 月別受領履歴','単独 送り状本文','登録順 返信全文 保留','受領履歴 追加分',
@@ -112,7 +112,7 @@ function compile(source){
 }
 const GRAMMAR={
  'R21':'b633f4e3c26c162005440371c0be38bd33841b73f346873af4591b2f99733f9f',
- 'R22':'744a0a712f9db07dcab207a53ee464d087cc641e590144ea83d99921eb0daa9f',
+ 'R22':'f374e0babc71847dc6793cb1c97fa22276ebb0ae2aa4f0fc9b87b4e23df6543c',
 
  "R08": "7f6f0bcfee5a79a4ca76fd5f24604ad55a3e98e9a4c47ce609d585f93a79691a",
  "R09": "f14e405595277074269551582254fc592e9e762ec86b6f0cc8c8070ce2351bcb",
@@ -145,10 +145,16 @@ function render(p,pins){
  check(/^libfile_[a-z0-9]{32}$/.test(pins.org)&&/^libfile_[a-z0-9]{32}$/.test(pins.idx)&&pins.org!==pins.idx,'固定ID');
  return p.prompt.replaceAll('〈組織図ID〉',pins.org).replaceAll('〈索引ID〉',pins.idx);
 }
+function greeting(name){
+ check(typeof name==='string'&&name===name.trim()&&name.length>0&&name.length<=200&&
+  !/[\p{C}\p{Zl}\p{Zp}`]/u.test(name),'名乗り');
+ return name+'です。';
+}
 function help(p,who){
  const groups={overview:'一覧を表示',next:'自部署の未受領をすべて処理し、残件へ進む',
   series:'未受領が多い順に各スレへ「次」を1回ずつ送信（10分以上の間隔）',help:'省略コマンドを表示'};
- return Object.entries(groups).map(([command,label])=>{
+ const intro=who?greeting(who)+'\n':'';
+ return intro+Object.entries(groups).map(([command,label])=>{
   const words=Object.keys(p.program.routes).filter(s=>classify(p,s,{who})===command);
   if(!words.length)return '';
   return label+'　'+words.map(s=>'「'+s+'」').join(' ');
@@ -164,7 +170,7 @@ function plan(p,stamp,command,who){
 }
 let cached;
 function current(){return cached??=compile(read())}
-module.exports={help,directoryCaller,compile,verify,current,render,plan,classify,read};
+module.exports={greeting,help,directoryCaller,compile,verify,current,render,plan,classify,read};
 if(require.main===module){
  try{
   const p=current(),[mode,...args]=process.argv.slice(2);

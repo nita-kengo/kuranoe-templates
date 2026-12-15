@@ -39,3 +39,67 @@ test('作業のどの時点でも、履歴と登録を先に確認する。合�
  for(const delta of [{operation:{}},{org_sha256:'invalid'},{departments:[...departments,...departments]},
   {departments:[{...departments[0],handoverPending:true}]}])assert.equal(run({},{...ix,...delta}).status,'check');
 });
+
+import {rememberRole,currentRole} from './role.mjs';
+import {mkdtempSync,rmSync,readFileSync,writeFileSync,mkdirSync,statSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+function example(t){
+ const dir=mkdtempSync(join(tmpdir(),'role-current-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const cwd='/workspace/scratch/isolated15',who='担当',ownerId='ledger';
+ const url=n=>'https://chatgpt.com/c/00000000-0000-0000-0000-'+String(n).padStart(12,'0');
+ const make=n=>{
+  const departments=[{name:who,url:url(n),library_file_id:ownerId}],tree='- ['+who+']('+url(n)+')\n';
+  const index={departments,org_sha256:createHash('sha256').update(tree).digest('hex'),org_directory_sha256:directoryDigest(tree,departments)};
+  return {index,tree};
+ };
+ const prev=make(14),now=make(15),record=identity(prev.tree,prev.index,who,null,cwd);
+ const original=join(dir,'Kuranoe-Role-'+record.workspace+'.json'),file=join(dir,'Kuranoe-Current-Role-'+record.workspace+'.json');
+ writeFileSync(original,JSON.stringify(record));
+ const origin={kind:'manual',conversationUrl:url(15),designatedOwner:who};
+ const s={who,ownerId,url:url(14),source:{...origin,succession:{}},pending:true,ledger:{version:18}};
+ const office={who,ownerId,from:url(14),to:url(15),operation:'a'.repeat(64),version:17,successor:'担当15'};
+ const observation={historyChecked:true,conversationUrl:url(15),designatedOwner:null,records:[record]};
+ const read=(changes={})=>currentRole({...observation,...changes},cwd,dir);
+ const save=(changes={},a=office)=>rememberRole({...s,...changes},a,cwd,dir);
+ const check=(changes={})=>checkRole(now.tree,now.index,{...observation,...changes},cwd,dir);
+ return {file,original,record,save,read,check,origin,office,s,url,now,cwd,dir};
+}
+test('初回当時の登録先を保持し、着任直後と公開後に同じ担当を復元する',t=>{
+ const {file,original,record,save,read,check,origin,office,url}=example(t);
+ assert.equal(check().status,'check');
+ assert.equal(save().status,'saved');
+ const m=statSync(file);
+ assert.equal(m.mode&0o777,0o600);
+ assert.deepEqual(read(),{status:'role-only',owner:'担当',title:'担当15'});
+ assert.deepEqual(check(),{status:'role-only',owner:'担当'});
+ assert.equal(save({url:url(15),pending:false,source:origin}).status,'same');
+ assert.equal(statSync(file).ino,m.ino);
+ assert.equal(read({conversationUrl:url(14)}).status,'check');
+ assert.equal(read({conversationUrl:undefined}).status,'candidate');
+ assert.equal(readFileSync(original,'utf8'),JSON.stringify(record));
+ rmSync(file);assert.equal(read().status,'check');
+ assert.equal(save({url:url(15),pending:false,source:origin}).status,'saved');
+ assert.equal(JSON.parse(readFileSync(file)).generation,office.version);
+});
+test('新規・停止・引用・他部署・改変・重複・異なる会話は採用しない',t=>{
+ const {file,save,read,check,origin,office,url,record}=example(t);
+ assert.equal(save().status,'saved');
+ for(const change of [{test:true},{newChat:true},{stopped:true},{quoted:true},{inEnvelope:true},{appointment:true},
+  {designatedOwner:'別'},{historyChecked:false},{records:[record,record]},{conversationUrl:url(99)}]){
+  assert.equal(read(change).status,'check');assert.equal(check(change).status,'check');
+ }
+ for(const change of [{who:'他'},{version:19},{ownerId:'別'},{to:url(16)},{operation:'?'}])assert.equal(save({},{...office,...change}).status,'check');
+ assert.equal(save({source:{...origin,kind:'scheduled'}}).status,'skipped');
+ writeFileSync(file,'{}');
+ assert.equal(read().status,'check');assert.equal(save().status,'check');assert.equal(readFileSync(file,'utf8'),'{}');
+});
+test('新規登録から交代、同時書き込みと古い記録への巻き戻しを防ぐ',t=>{
+ const {file,save,read,origin,url}=example(t);
+ const start={url:url(14),pending:false,source:{...origin,conversationUrl:url(14)}};
+ mkdirSync(file+'.lock');assert.equal(save(start,null).status,'check');rmSync(file+'.lock',{recursive:true});
+ assert.equal(save(start,null).status,'saved');
+ assert.equal(save().status,'saved');assert.equal(save(start,null).status,'check');
+ assert.equal(read().title,'担当15');
+});

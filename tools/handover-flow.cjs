@@ -1,4 +1,4 @@
-// handover-reviewed 58e2e6faae69f367bccf792cd3d274ac887ec42c906cfdd131a46e4b22cfcc2b
+// handover-reviewed f097f104a19c84a67eb034edfca8ba64446a04c17191bde3a323a5f2f7402e37
 // Loaded from the same verified commit as turn-call. Every observation comes
 // from the host. Nothing here accepts a task, a receipt or a chat as a permit.
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -134,6 +134,7 @@ async function run({state,turn,step,data,reopen,guard}){
  }
  guard(null);
  const proof={status:office.status,operation:office.operation,version:office.version};
+ if(office.currentRole)proof.currentRole=office.currentRole;
  state.handover={...proposal,office:proof};
  const out={status:'active',office:proof,summary};
  if(!same(office.repositories,snapshot.repositories))out.repositories=office.repositories;

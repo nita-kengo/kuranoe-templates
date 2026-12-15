@@ -9,6 +9,7 @@ import {join,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {hash,bind,filename,appointmentDraft,handoverRequest,handoverClaim,bareTitle,directoryNotice} from './work-ledger.mjs';
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
+import {rememberRole} from './role.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {verifyRoster} from './ledger-overview.mjs';
 import {verifySuccession,identify} from './handover-link.mjs';
@@ -316,7 +317,9 @@ export function takeOffice(s){
    (prior.to===url||prior.from===url||prior.retired?.includes(url)),'unrelated registration');
   if(prior.to===link.url){
    assert(prior.successor===successor,'different successor');
-   return {status:'active',operation:prior.operation,version:r.version};
+   const result={status:'active',operation:prior.operation,version:r.version};
+   if(s.confirmOffice===prior.operation)result.currentRole=rememberRole(s,prior).status;
+   return result;
   }
  }
  // A stale inspection cannot displace a newer unpublished office. The

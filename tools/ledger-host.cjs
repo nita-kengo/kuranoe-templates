@@ -298,7 +298,10 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const [base,tree,ledger]=await group([pins.idx,pins.org,ownerId]);
   const s={who,url,ownerId,pins,pending,stamp,source,base,tree,ledger};
   const start=await lane('takeOffice',s);
-  if(start.status==='active'){await current([base,tree,ledger]);return start}
+  if(start.status==='active'){
+   await current([base,tree,ledger]);
+   return lane('takeOffice',{...s,confirmOffice:start.operation});
+  }
   if(start.status!=='inspect')throw Error('unexpected succession check');
   const counters=await many(start.reviewer?[...start.ids,start.reviewer]:start.ids);
   const paired=start.reviewer?counters.pop():undefined;
@@ -309,9 +312,9 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   await log({phase:'lane',action:'takeOffice',status:'staged',operation});
   try{
    const saved=await replaceLane(plan.plan,ledger,guards,operation);
-   const checked=await lane('takeOffice',{...s,ledger:saved});
+   const checked=await lane('takeOffice',{...s,ledger:saved,confirmOffice:operation});
    if(checked.status!=='active'||checked.operation!==operation)throw Error('check active office');
-   return {status:'verified',operation,version:saved.version,notice};
+   return {status:'verified',operation,version:saved.version,notice,currentRole:checked.currentRole};
   }catch(e){
    await log({status:'reconcile',operation,phase:'lane',action:'takeOffice',unconfirmed:!!e.unconfirmed});
    return {status:'reconcile',operation,retry:false};
@@ -437,6 +440,12 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   if(route?.plan?.blocked)throw Error('正本参照・設定印不一致');
   const label=route?{command:route.command,...(route.plan?{plan:route.plan}:{})}:{};
   if(route)cfg.purpose=route.command==='directory'?'next':['next','overview'].includes(route.command)?route.command:'check';
+  if(route?.command==='help'&&route.plan&&!transition&&source?.kind==='manual')cfg.helpGreeting=true;
+  // A confirmed manual read can populate the cache. No helper runs on
+  // overview, help, classification, previews, scheduled or quoted inputs.
+  if(!transition&&!source?.appointment&&source?.kind==='manual'&&source.conversationUrl&&
+     route?.plan&&['other','next'].includes(route.command)&&!input.message.options?.quoted&&
+     !input.message.options?.inEnvelope&&cfg.local?.titleHint!==true)cfg.refreshRole=true;
   if(cfg.purpose==='check'&&route&&(transition||cfg.local?.titleHint===true))cfg.repositoryCheck=true;
   const wrap=(r,fetched)=>{
    if(typeof r==='string')return {...label,path:r,fetched};

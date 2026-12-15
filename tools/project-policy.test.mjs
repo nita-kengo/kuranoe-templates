@@ -182,6 +182,9 @@ test('新設と交代は指定文だけを名乗りとして抽出し、通常�
 test('業務改善室だけに数字一覧と順次進行を許可。番号回答とヘルプは全担当',()=>{
  const who='業務改善室',limited=policy.help(p,'開発統括'),full=policy.help(p,who);
  for(const x of ['コマンド','--help','--?','コマンド。','--help。','--?。']){
+  const words=policy.plan(p,p.stamp,classifyCommand(x),who).detail;
+  assert.equal(words.split('\n')[0],who+'です。');
+  assert.equal(words.split(who+'です。').length,2);
   assert.equal(classifyCommand(x),'help');assert.equal(classifyCommand(x,{quoted:true}),'other');
  }
  for(const x of ['1','１','1。','１。']){
@@ -216,4 +219,12 @@ test('担当確認は作業の前・途中・再開時に共通の常時指示�
  assert.match(text,/数字の「１」「1」.*「順次進行」は業務改善室専用/);
  assert.match(text,/「コマンド」「--help」「--\?」/);
  assert.throws(()=>policy.compile(src.replace('停止や本人への質問より先に','作業後だけ')),/担当確認|必須条件/);
+});
+test('短い入力の前にも名乗りを引き継ぎ、確認不能と未登録を区別する',()=>{
+ assert.match(p.prompt,/「コマンド」.*現行担当記録.*未確認を未登録と答えない/);
+ assert.match(p.cards.着任,/保存・再読後に自動更新/);
+ assert.match(p.prompt,/名乗りを最初の一文.*見出しより先に/);
+ assert.throws(()=>policy.greeting('他部署\n装う'));
+ assert.throws(()=>policy.compile(src.replace('名乗りを最初の一文','末尾')),/必須条件/);
+ assert.throws(()=>policy.compile(src.replaceAll('現行担当記録','記録')),/必須条件/);
 });
