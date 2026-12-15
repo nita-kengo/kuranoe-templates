@@ -493,18 +493,49 @@ test('便49 不変の空受信でも月別照合を実行。新着・取得不�
  assert.equal(failed.status,'unconfirmed');assert.equal(failed.pending,undefined);
  assert.equal(hits,stableHits);
 });
-test('便49 一覧の再表示だけを省略し、時刻や件数の変化・取得異常は隠さない',async t=>{
- const f=await callFixture(t,'normal'),{settings,x}=f,k=await f.make();
- const start=await k.begin('一覧',{...settings,compact:true});
+test('便64 分が進んでも一覧の業務内容が同じなら最新の時刻だけを添える。再接続時も照合は2回',async t=>{
+ const f=await callFixture(t,'normal'),{settings,x,tools}=f,k=await f.make();
+ const opt={...settings,compact:true},exec=tools.exec_command;
+ let clock='2026-01-01T14:59:59.000Z',checks=0;
+ const stub=join(x.dir,'clock.cjs');
+ writeFileSync(stub,"Date.now=()=>Date.parse(process.env.SAMPLE_CLOCK)");
+ tools.exec_command=async a=>{
+  if(!a.cmd.includes('turn-view.mjs'))return exec(a);
+  const r=await exec({...a,cmd:"SAMPLE_CLOCK="+clock+" NODE_OPTIONS='--require="+stub+"' "+a.cmd});
+  if(!r.exit_code){
+   const v=JSON.parse(r.output);
+   if((typeof v==='string'?read(v):v?.inline)?.overviewChecked)checks++;
+  }
+  return r;
+ };
+ const start=await k.begin('一覧',opt);
  assert.equal(start.status,'checked');assert.ok(start.overview.includes('全担当'));
- const end=await k.end();
- if(end.sameOverview)assert.equal(k.read('view').overview,start.overview);
- else assert.notEqual(end.overview,start.overview); // minute changed
- const next=await k.begin('一覧',{...settings,compact:true});assert.ok(next.overview);
- const sent=await x.mail.send('DEV-701',app,'追加','一覧試験');
+ assert.equal(k.read('view').overviewChecked,clock);assert.equal(start.overviewChecked,undefined);assert.equal(start.overviewDigest,undefined);
+ clock='2026-01-01T15:00:00.000Z';
+ const end=await f.reopen().end();
+ assert.equal(end.sameOverview,true);assert.equal(end.overview,undefined);assert.equal(end.overviewChecked,clock);
+ assert.match(k.read('view').overview,/01-02 00:00/);
+ assert.equal(checks,2);assert.equal(x.writes.length,0);
+ assert.equal((await f.reopen().end()).status,'stopped');
+ // A letter arriving between the two reads must be visible after reconnect.
+ const next=await k.begin('一覧',opt);assert.ok(next.overview);
+ const sent=await x.mail.send('DEV-701',app,'追加','回答期限　2026-01-02 00:02');
  assert.equal(sent.status,'verified');
- const last=await k.end();assert.equal(last.pending,1);assert(!last.sameOverview);
+ const last=await f.reopen().end();assert.equal(last.pending,1);assert(!last.sameOverview);
  assert.match(last.overview,/追加/);assert.equal(x.writes.length,4);
+ assert.equal(checks,4);
+ const before=await k.begin('一覧',opt);assert.match(before.overview,/24時間以内/);
+ clock='2026-01-01T15:02:00.000Z';
+ const due=await k.end();assert.match(due.overview,/期限到来/);assert(!due.sameOverview);
+ assert.equal(checks,6);
+ await k.begin('一覧',opt);
+ clock='2026-01-01T15:01:59.000Z';
+ const fallback=await f.reopen().end();
+ assert.ok(fallback.overview);assert(!fallback.sameOverview);
+ await k.begin('一覧',opt);
+ tools.mcp__codex_apps__library_prepare_materialize=async()=>{throw Error('offline')};
+ const fail=await f.reopen().end();
+ assert.equal(fail.status,'unconfirmed');assert(!fail.sameOverview);
 });
 
 import {generateKeyPairSync} from 'node:crypto';

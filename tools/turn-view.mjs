@@ -254,6 +254,17 @@ export async function view(s){
     result.savedOne=saveOne(s,current);
    }
    result.overview=formatOverview(current,{owner:s.who,pending:letters.length,letters});
+   // Compare only after rebuilding the live view. Both the projection time
+   // (asOf) and the display time change on a read. Keep actual due dates,
+   // all deadline bands (including lower-ranked jobs) and every warning.
+   const {checked,asOf,...report}=current.report;
+   result.overviewChecked=checked;
+   if(!result.incomplete&&report.total&&result.savedOne?.complete!==false&&
+      report.warnings.every(([,why])=>why==='リンク未確認')){
+    const cases=Array.from(current.cache.owners,([name,jobs])=>[name,[...jobs]]);
+    result.overviewDigest=hash(JSON.stringify([s.who,s.ownerId,s.url,s.officeKey,office(ledger)?.operation,
+     report,[...current.links],cases,letters.map(m=>[m.key,m.sender,m.subject,m.digest])]));
+   }
    result.letters=[];
   }
   return result;

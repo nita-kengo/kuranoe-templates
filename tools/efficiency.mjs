@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 export const columns=['calls','ms','files','repeatFiles','repeatCalls','inputChars','inputBytes',
  'outputChars','outputBytes','shellChars','shellSamples','targets','cached','unchanged','notDue',
  'dispatchFetch','dispatchVerifyMs','dispatchSave','dispatchReadback','dispatchWaitMs','dispatches','review','unmeasured'];
-const operations=new Set(['next','other','selection','help','overview','directory','series','send','issue','receive','record','resume','handover','after','postStep','directoryPermit','publication']);
+const operations=new Set(['next','other','selection','help','overview','overviewEnd','directory','series','send','issue','receive','record','resume','handover','after','postStep','directoryPermit','publication']);
 const day=d=>typeof d==='string'&&/^20\d\d-\d\d-\d\d$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
 const ok=n=>Number.isSafeInteger(n)&&n>=0;
 const valid=a=>Array.isArray(a)&&a.length===columns.length&&a.every(ok);

@@ -6,6 +6,7 @@ import {mkdtempSync,readFileSync,writeFileSync,rmSync,readdirSync,copyFileSync,s
 import {DatabaseSync} from 'node:sqlite';
 import {columns,collectSample,includeSamples,periodTotals,allowReport} from './efficiency.mjs';
 import entry from './turn-call.cjs';
+import turn from './turn.cjs';
 const day='2026-12-15',period={from:day,to:day},url='https://chatgpt.com/c/00000000-0000-0000-0000-000000000001';
 const ctx=who=>({who,url,ownerId:who,pins:{idx:'idx',org:'org'},source:{kind:'manual',designatedOwner:who,conversationUrl:url}});
 const office={...ctx('業務改善室'),period};
@@ -72,6 +73,86 @@ test('DEV-048/61: UTF-8, duplicate reads, redaction, unavailable metrics and sco
   m.set(k,v);
  }});
  assert.deepEqual(await q.begin('星⭐🌟',options),out);
+});
+// Actual session lifecycle, disposable host observations and no external I/O.
+function listFixture(){
+ const m=new Map(),reads=[],stores=[],binding=ctx('開発統括');
+ const options={binding,origin:binding.source,privateDir:'/mock',stamp:'s',compact:true};
+ const input={command:'overview',pending:0,letters:[],status:'checked',cursor:'c',overview:'一覧⭐',
+  overviewChecked:'2026-12-15T00:00:00.000Z',overviewDigest:'a'.repeat(64)};
+ const env={version:'1'};
+ const open=async({effort})=>{
+  function check(){
+   reads.push(effort.take()??[]);
+   if(env.offline)throw Error('offline');
+   return structuredClone(input);
+  }
+  return {begin:async()=>turn.session({first:check(),started:0,next:check,
+   plan:{version:env.version,access:'read'}})};
+ };
+ const make=(revision='r')=>entry({open,revision,load:k=>structuredClone(m.get(k)),store:(k,v)=>{
+  if(env.quota&&v?.overviewEnd)throw Error('quota');
+  stores.push(k);m.set(k,structuredClone(v));
+ }});
+ const start=async()=>{
+  const k=make(),r=await k.begin('一覧',options);
+  assert.equal(r.status,'checked');assert.equal(r.overview,input.overview);
+  return k;
+ };
+ return {start,make,options,reads,stores,input,m,env};
+}
+test('DEV-048/64 一覧終了の再接続は照合2回。時刻更新・再出力の実測を次の通常照合に同梱',async t=>{
+ const {s,path}=setup(t),db=new DatabaseSync(path);
+ try{
+  const same=listFixture(),sameStart=await same.start();
+  same.input.overviewChecked='2026-12-15T00:00:59.000Z';
+  const within=await sameStart.end();
+  assert.equal(within.sameOverview,true);assert.equal(within.overviewChecked,undefined);
+  assert.equal(sameStart.read('view').overviewChecked,same.input.overviewChecked);
+  const all=[];
+  for(const reconnect of [false,true])for(const changed of [false,true]){
+   const {start,make,options,reads,stores,input}=listFixture(),k=await start();
+   input.overviewChecked='2026-12-15T00:01:00.000Z';
+   if(changed){input.overview+=' 期限到来🌟';input.overviewDigest='b'.repeat(64)}
+   stores.length=0;
+   const out=await (reconnect?make():k).end();
+   assert.equal(out.status,'checked');assert.equal(out.overviewChecked,changed?undefined:input.overviewChecked);
+   assert.equal(out.sameOverview===true,!changed);assert.equal(out.overview,changed?input.overview:undefined);
+   assert.equal(reads.length,2);assert.deepEqual(reads[1].map(x=>x.op),['overview']);
+   // Consume the original begin buffer, then save the normal closed state.
+   assert.deepEqual(stores,['kuranoe.effort.v1','kuranoe.turn']);assert.equal((await make().end()).status,'stopped');
+   await make().begin('一覧',options);
+   assert.equal(reads.length,3);assert.equal(reads[2].length,1);
+   const [sample]=reads[2],output=JSON.stringify(out);
+   assert.equal(sample.op,'overviewEnd');assert(!JSON.stringify(sample).includes('一覧'));
+   assert.deepEqual(sample.values.slice(7,9),[Array.from(output).length,Buffer.byteLength(output)]);
+   assert.equal(sample.values[13],Number(!changed));
+   all.push({...sample,day});
+  }
+  assert(collectSample({...s,samples:all}));includeSamples(db,s);includeSamples(db,s);
+  const [[op,...totals]]=periodTotals(db,office);
+  assert.equal(op,'overviewEnd');assert.equal(totals[0],4);assert.equal(totals[13],2);
+ }finally{db.close()}
+});
+test('DEV-048/64 古い接続、不一致、前回の未完了・計測欠落を別の結果に転用しない',async()=>{
+ for(const change of [
+  f=>f.options.privateDir='/new',f=>f.options.binding.ownerId='different',f=>f.options.origin.revoked=true,
+  f=>f.options.stamp='changed',f=>f.options.quoted=true,f=>f.options.awaitingNumber=true,
+  f=>f.options.inEnvelope=true,f=>f.m.get('kuranoe.turn').writing=true,
+  f=>f.m.get('kuranoe.turn').closed=false,f=>f.m.clear(),f=>f.revision='new']){
+  const f=listFixture();await (await f.start()).end();change(f);
+  await f.make(f.revision).begin('一覧',f.options);assert.deepEqual(f.reads[2],[]);
+ }
+ for(const [change,expected] of [
+  [f=>f.env.version='2','unconfirmed'],[f=>f.input.command='other','unconfirmed'],
+  [f=>f.env.offline=true,'unconfirmed'],[f=>f.input.cursor='new','review'],
+  [f=>f.input.incomplete=['missing'],'review'],[f=>f.input.alerts={status:'checked',fresh:[{}],count:1},'review'],
+  [f=>f.env.quota=true,'checked']]){
+  const f=listFixture();await f.start();change(f);
+  const end=await f.make().end();
+  assert.equal(end.status,expected);assert.equal(f.reads.length,2);
+  assert(!f.m.get('kuranoe.turn').overviewEnd);
+ }
 });
 test('DEV-048/61: paired disposable owner transactions, no remote access',t=>{
  const {s,path,row}=setup(t),db=new DatabaseSync(path);

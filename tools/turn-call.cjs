@@ -6,10 +6,14 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
  const same=(x,y)=>JSON.stringify(x)===JSON.stringify(y);
  let turn,session,state,busy=false;
  function save(){
-  store(slot,copy(state));
+  try{store(slot,copy(state))}
+  catch(e){
+   if(!state.overviewEnd)throw e;
+   delete state.overviewEnd;store(slot,copy(state));
+  }
  }
  function inspect(view,first=false){
-  const {status,pending,letters,jobs,cursor,command,alerts,...rest}=view;
+  const {status,pending,letters,jobs,cursor,command,alerts,overviewDigest,...rest}=view;
   if(status!=='checked'||!Number.isSafeInteger(pending)||pending<0||!Array.isArray(letters)||
      (state.command==='overview'?!rest.overview:letters.length!==pending)||
      state.command==='next'&&!Array.isArray(jobs))throw Error('受信結果の欠落');
@@ -54,13 +58,21 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
      out.jobColumns=columns;out.jobRows=rows;delete out.jobs;
     }
    }
-   if(!first&&state.command==='overview'&&state.shownOverview&&typeof out.overview==='string'&&
-      state.shownOverview===out.overview&&!out.incomplete?.length&&!out.alerts){
-    delete out.overview;out.sameOverview=true;
+   // Compare only independently verified views from this turn. The fresh
+   // minute is returned separately only if the omitted header would change.
+   if(state.command==='overview'&&typeof out.overview==='string'&&out.overview&&!out.alerts&&
+      typeof overviewDigest==='string'&&/^[a-f0-9]{64}$/.test(overviewDigest)&&
+      typeof out.overviewChecked==='string'&&Number.isFinite(Date.parse(out.overviewChecked))&&
+      new Date(out.overviewChecked).toISOString()===out.overviewChecked){
+    if(first)state.shownOverview={digest:overviewDigest,checked:out.overviewChecked,pending,alerts:alerts?.count};
+    else if(state.shownOverview?.digest===overviewDigest&&state.shownOverview.pending===pending&&
+            state.shownOverview.alerts===alerts?.count&&out.overviewChecked>=state.shownOverview.checked){
+     delete out.overview;out.sameOverview=true;
+    }
    }
-   // Only a full prior response explicitly shown in this turn qualifies.
-   if(first&&out.overview)state.shownOverview=out.overview;
   }
+  if(state.command==='overview'&&(!out.sameOverview||
+     state.shownOverview.checked.slice(0,16)===out.overviewChecked.slice(0,16)))delete out.overviewChecked;
   state.view=copy(view);
   state.cursor=session.proof().cursor;
   state.closed=session.proof().closed;
@@ -109,6 +121,10 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   cached(n){if(sample)sample.cached+=n},
   take(){
    try{
+    if(sample?.carry){
+     const rows=sample.carry;delete sample.carry;
+     return rows.length?rows:undefined;
+    }
     const pending=load(buffer);
     if(!pending?.length)return;
     store(buffer,[]);
@@ -116,12 +132,19 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    }catch{return}
   }
  };
- async function run(step,data){
-  if(busy)throw Error('同時操作禁止');
-  if(step==='begin')try{store(buffer,[])}catch{}
-  const start=Date.now();
-  sample={seen:new Set(),files:0,repeats:0,cached:0,shell:0,commands:0};
-  const result=await executeStep(step,data);
+ // The previous overview finished after its last verified read. Carry just
+ // its counters into the next matching read, never its cursor or authority.
+ function previousEnd({binding,origin,privateDir,stamp,quoted,inEnvelope,awaitingNumber}){
+  try{
+   const prior=load(slot),p=prior?.options;
+   if(prior?.overviewEnd?.op==='overviewEnd'&&prior.command==='overview'&&prior.closed===true&&
+      !prior.blocked&&!prior.writing&&prior.revision===revision&&p.privateDir===privateDir&&
+      stamp&&p.context.stamp===stamp&&!quoted&&!inEnvelope&&!awaitingNumber&&
+      same(p.binding,binding)&&same(p.origin,origin))return [prior.overviewEnd];
+  }catch{}
+  return [];
+ }
+ function measure(step,data,result){
   try{
    const b=state?.options?.binding,o=state?.options?.origin;
    if(step!=='end'&&step!=='efficiency'&&state?.view?.status==='checked'&&
@@ -132,21 +155,43 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     const output=JSON.stringify(result);
     const proof=result.proof?state.receipts[result.proof-1]?.receipt:null;
     const d=proof?.stats;
-    const saved=load(buffer)??[];
     const count=step==='receive'?Object.keys(data.summaries).length:
      step==='record'?data.length:step==='send'?[data[1]].flat().length:
      step==='issue'?[data.to].flat().length:result.pending??1;
     const skip=Number(!!(result.sameInbox||result.sameOverview));
     const duplicate=Number(!!(skip||result.status==='already_sent'||result.status==='not_due'));
-    const values=[1,Math.max(0,Date.now()-start),sample.files,sample.repeats,duplicate,
+    const values=[1,Math.max(0,Date.now()-sample.start),sample.files,sample.repeats,duplicate,
      ...sizes(input),...sizes(output),sample.shell,sample.commands,count,sample.cached,skip,
      Number(result.status==='not_due'),d?.fetch?.count??0,d?.verify?.ms??0,d?.save?.count??0,
      d?.readback?.count??0,d?.wait?.ms??0,Number(!!d),Number(result.status==='review'),Number(!sample.commands)];
     const nonce=Array.from({length:4},()=>Math.floor(Math.random()*4294967296).toString(16).padStart(8,'0')).join('');
-    const day=new Date(start+32400000).toISOString().slice(0,10);
-    if(saved.length<32)store(buffer,[...saved,{nonce,day,op,values}]);
+    const day=new Date(sample.start+32400000).toISOString().slice(0,10);
+    return {nonce,day,op,values};
    }
   }catch{/* unavailable counts do not affect verification, delivery or replay */}
+ }
+ function overviewEnd(data,result){
+  if(state.closed&&result.status==='checked'&&!result.alerts&&!result.incomplete?.length&&
+     !state.options.context.quoted&&!state.options.context.inEnvelope&&!state.options.context.awaitingNumber&&
+     (result.sameOverview===true||typeof result.overview==='string')){
+   const row=measure('overviewEnd',data,result);
+   if(row)state.overviewEnd=row;
+  }
+  return result;
+ }
+ async function run(step,data){
+  if(busy)throw Error('同時操作禁止');
+  if(step==='begin')try{store(buffer,[])}catch{}
+  sample={start:Date.now(),seen:new Set(),files:0,repeats:0,cached:0,shell:0,commands:0};
+  if(step==='begin')sample.carry=previousEnd(data[1]??{});
+  const result=await executeStep(step,data);
+  try{
+   const row=measure(step,data,result);
+   if(row){
+    const saved=load(buffer)??[];
+    if(saved.length<32)store(buffer,[...saved,row]);
+   }
+  }catch{}
   sample=null;
   return result;
  }
@@ -215,6 +260,12 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     }
     state.accepted=false;
     if(step==='after')return check;
+    // Reconnecting has already classified this message and performed the
+    // full, fresh, read-only overview. Only this end call can consume it.
+    if(step==='end'&&state.command==='overview'){
+     state.closed=true;
+     return overviewEnd(data,check);
+    }
    }
    if(step==='resume'||step==='handover'||step==='publication'){
     if(!flow||state.command!=='other'||!state.brief||!state.compact||state.options.origin?.appointment)
@@ -234,7 +285,8 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     state.closed=session.proof().closed;
     if(!v)return {status:state.closed?'question':'not_due'};
     state.accepted=false;
-    return inspect(v);
+    const check=inspect(v);
+    return step==='end'&&state.command==='overview'?overviewEnd(data,check):check;
    }
    if(state.handover?.uncertain)return {status:'stopped',step,retry:false};
    if(step==='successorRecovery'||step==='postStep'&&(state.options.origin?.succession||data.permit?.policy==='R17')){
