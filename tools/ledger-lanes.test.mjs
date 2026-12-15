@@ -1321,3 +1321,16 @@ test('R16 取締役会の共通入口で受領直後の旧URLは拒否し、正�
  await k.begin(line,{...boardSettings,quoted:true});
  assert.equal((await k.directoryPermit(facts)).status,'stopped');
 });
+
+test('廃止先を含む依頼は採番前に拒否し、別件の確認を続けられる',async t=>{
+ const f=await callFixture(t,'normal'),{settings,x}=f,k=await f.make();
+ assert.equal((await k.begin('台帳確認',settings)).status,'checked');
+ const n=x.reads.length;
+ for(const to of ['ThreadDeck','threaddeck',['取締役会','ThreadDeck'],['ThreadDeck','業務改善室']]){
+  const r=await k.issue({authorized:true,ref:'DEV-866',to,subject:'単体試験',body:'試験'});
+  assert.equal(r.diagnostic,'retired_recipient');assert.equal(r.status,'stopped');
+  assert.equal((await k.send('DEV-866',to,'単体試験','試験')).diagnostic,'retired_recipient');
+ }
+ assert.equal(x.reads.length,n);assert.deepEqual(x.writes,[]);
+ assert.equal((await k.end()).status,'checked');
+});

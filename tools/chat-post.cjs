@@ -124,7 +124,7 @@ function chatPost(browser,existingTab) {
   const {kind,token,source,url,body,run,number,baseline}=task;
   const id=/^https:\/\/chatgpt\.com\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(url)?.[1];
   const fail=reason=>({type:'error',reason,token});
-  if(!id||source!=='業務改善室'||typeof body!=='string'||!/^次 \/\/ [0-9]{8}-[0-9]{6}-[0-9A-F]{8}$/u.test(body)||
+  if(!id||source!=='業務改善室'||!task.name||task.name==='ThreadDeck'||typeof body!=='string'||!/^次 \/\/ [0-9]{8}-[0-9]{6}-[0-9A-F]{8}$/u.test(body)||
      !run||!token||!Number.isSafeInteger(number)||number<1||
      !['open','send','history'].includes(kind)||used.has(token))return fail('invalid');
   used.add(token);

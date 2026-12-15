@@ -108,8 +108,8 @@ test('交代の一行は配達済みの提案と別途確認した宛先・許�
 test('順次進行は古い「次」と区別し、応答消失後は履歴だけを照合する',async()=>{
  const x=fixture(),url='https://chatgpt.com/c/00000000-0000-0000-0000-000000000005';
  x.url=url;x.history.push('直前の指示','次');const submit=chatPost({},x.tab);
- const task={number:5,source:'業務改善室',name:'ThreadDeck',url,body:'次 // 20261215-170000-12AB34CD',run:'test',token:'one',kind:'open'};
- for(const bad of [{source:'開発統括'},{body:'次'},{body:'次。'},{url:'https://example.invalid/'}])
+ const task={number:5,source:'業務改善室',name:'試験先',url,body:'次 // 20261215-170000-12AB34CD',run:'test',token:'one',kind:'open'};
+ for(const bad of [{name:'ThreadDeck'},{source:'開発統括'},{body:'次'},{body:'次。'},{url:'https://example.invalid/'}])
   assert.equal((await submit.series({...task,...bad})).type,'error');
  const {baseline}=await submit.series(task);
  assert.equal(baseline.count,2);x.lost=true;
@@ -232,7 +232,7 @@ test('本人欄が3件のまま移動しても投稿を検出し、15秒の待�
   const x=fixture(),url=path(3).replace(base,'https://chatgpt.com');
   x.url=url;x.history.push('次','次','次');
   const p=x.tab.playwright,render=p.domSnapshot,submit=chatPost({},x.tab);
-  const task={source:'業務改善室',number:1,url,body:'次 // 20261215-170000-ABCD3210',kind:'open',token:'a',run:'run'};
+  const task={source:'業務改善室',name:'試験先',number:1,url,body:'次 // 20261215-170000-ABCD3210',kind:'open',token:'a',run:'run'};
   let waited=false;
   p.domSnapshot=async()=>{
    if(x.history.length===4){

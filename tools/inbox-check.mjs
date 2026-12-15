@@ -113,7 +113,9 @@ export async function check(dir,owner,url,receipts,{latest,next=false,originals}
  if(d.pending||next){
   const {read}=await import('./direct-ledger.mjs');
   const full=read(index,dir,owner,url);
-  need(!full.updating&&JSON.stringify(full.pending.map(m=>m.key))===JSON.stringify(d.pendingKeys),'pending keys');
+  const current=full.retired?full.closed:full.pending;
+  need(!full.updating&&JSON.stringify(current.map(m=>m.key))===JSON.stringify(d.pendingKeys),'pending keys');
+  if(full.retired)return {stamp,report:{owner,pending:0,letters:[],retired:true,closed:full.closed,...(next?{jobs:[]}:{})}};
   return {stamp,report:{owner,pending:d.pending,letters:full.pending,...(next?{jobs:full.jobs}:{})}};
  }
  return {stamp,report:{owner,pending:0}};

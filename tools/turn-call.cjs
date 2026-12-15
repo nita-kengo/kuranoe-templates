@@ -107,6 +107,8 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    const saved=load(slot);
    if(!saved||saved.revision!==revision||saved.closed||saved.blocked||saved.writing||state&&!same(saved,state))
     return {status:'stopped',step,retry:false,detail:'最新の担当・版・未確定操作を照合して開始'};
+   if((step==='send'||step==='issue')&&open.retiredRecipient?.(step==='issue'?data.to:data[1]))
+    return {status:'stopped',step,retry:false,diagnostic:'retired_recipient',detail:'ThreadDeck は廃止済み。全宛先に未送信'};
    active=true;
    if(step==='series'){
     if(!session)state=copy(saved);

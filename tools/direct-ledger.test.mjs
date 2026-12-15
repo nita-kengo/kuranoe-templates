@@ -98,3 +98,17 @@ test('一括受領14件、順序・競合・ロールバック・再開、差分
  assert.deepEqual(audit(n,dir).departments,n.departments);
  assert.deepEqual(readFileSync(path(b)),delta.bytes);
 });
+
+test('廃止宛ての単独送信、混在同報、再配信は全件無変更',t=>{
+ const {idx,path,prepare}=setup(t);
+ const before=[a,b,c,z].map(n=>hash(readFileSync(path(n))));
+ const sender=bind(a,path(a));
+ for(const to of [[z],[b,z],[z,c],[b,c,z]]){
+  const data={...msg.data,to};
+  assert.throws(()=>prepare(idx,a,{action:'send',data}),/廃止/);
+  assert.throws(()=>sender.send(data),/廃止/);
+ }
+ assert.throws(()=>sender.deliver('DEV-800/1',z,path(z)),/廃止/);
+ assert.deepEqual([a,b,c,z].map(n=>hash(readFileSync(path(n)))),before);
+ assert.equal(prepare(idx,a,msg).operation.key,'DEV-800/1');
+});

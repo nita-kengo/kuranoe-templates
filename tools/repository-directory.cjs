@@ -1,6 +1,7 @@
 // DEV-033. Only fingerprints are public. The roster holds the readable copy.
 // The connector receives a numeric ID, then the verified owner/name and branch.
 const digest='6908e24acb85f4a4a3b5b5b78a5c3d3156ad5f48f72dae4ba933a66d1146da72';
+const afterRetirement='43aee5db6eec9b58c876db4ce210ad365bcad46725830027cd66dd636acddf0d';
 const identity='4b50d1a37e16fe2c31bb493b63624443254ea968a55147b49be9d4c91bc19551';
 const file='Kuranoe-Organization-Repositories-'+digest.slice(0,12)+'.json';
 const title='## 担当リポジトリ',end='<!-- /DEV-033 repositories -->';
@@ -26,8 +27,8 @@ function validate(c,names){
  for(const who of c.unresolved)need(plain(who)&&known.has(who)&&!c.rows.some(r=>r.who===who));
  return c;
 }
-function pinned(c,names,hash){
- need(hash(JSON.stringify(c)+'\n')===digest);
+function pinned(c,names,hash,retired=false){
+ need(hash(JSON.stringify(c)+'\n')===(retired?afterRetirement:digest));
  return validate(c,names);
 }
 function block(c){
@@ -64,18 +65,20 @@ function decode(text){
 }
 function select(tree,names,who,hash,read,board=false){
  try{
-  const part=section(tree);
+  const part=section(tree),retired=tree.includes('ThreadDeck（廃止・2026年12月15日）');
   let c,source;
   if(part){
-   c=pinned(decode(part),names,hash);source='organization';
+   c=pinned(decode(part),names,hash,retired);source='organization';
   }else{
+   need(!retired);
    if(read===undefined)return {needCatalog:file};
    const {id,raw}=read();
    need(hash(id)===identity&&hash(raw)===digest);
    c=pinned(JSON.parse(raw),names,hash);source='supplement';
   }
   need(names.includes(who));
-  if(board){need(who==='取締役会');return {source,catalog:c,digest}}
+  if(board){need(who==='取締役会');return {source,catalog:c,digest:retired?afterRetirement:digest}}
+  if(who==='ThreadDeck')return {source,rows:[],status:'retired'};
   const rows=c.rows.filter(r=>r.who===who);
   return {source,rows,status:rows.length?'pending':c.unresolved.includes(who)?'unconfirmed':'unregistered'};
  }catch{return {status:'directory_unverified',rows:[]}}

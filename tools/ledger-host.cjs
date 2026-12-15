@@ -326,6 +326,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   checkSource(input,'send');
   const {who,url,ownerId,pins,draft:provided,pending,confirmedUrl,announce}=JSON.parse(JSON.stringify(input));
   let draft=provided;
+  if(Array.isArray(draft?.to)&&draft.to.includes('ThreadDeck'))return {status:'stopped',diagnostic:'retired_recipient',retry:false};
   if(announce&&(!source?.appointment||draft))throw Error('verified appointment required');
   if(!who||!url||!ownerId||!pins?.idx||!pins.org||(!draft&&!announce)||pending&&confirmedUrl)throw Error('invalid send');
   const started=Date.now();

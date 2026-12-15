@@ -7,7 +7,7 @@ import {readFileSync,writeFileSync,copyFileSync,chmodSync,mkdirSync,existsSync} 
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
-import {hash,bind,filename,inspect} from './work-ledger.mjs';
+import {hash,bind,filename,inspect,inspectArchive,retiredOffice} from './work-ledger.mjs';
 const now=()=>new Date(Date.now()+32400000).toISOString().slice(0,19)+'+09:00';
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
 const save=(p,x)=>writeFileSync(p,JSON.stringify(x)+'\n',{flag:'wx'});
@@ -41,7 +41,7 @@ function hint({sender,subject,original}){
 // Old snapshots must still reproduce exactly during backup verification.
 export const attentionDigest=(r,items)=>hash(JSON.stringify([r.sha256,r.pendingKeys,items]));
 export function summary(row,dir,withHints=!!row.attention&&row.attention.digest===attentionDigest(row,row.attention.items)){
- const p=join(dir,row.file),i=inspect(p,row.name),db=new DatabaseSync(p,{readOnly:true});
+ const p=join(dir,row.file),i=inspectArchive(p,row.name),db=new DatabaseSync(p,{readOnly:true});
  try{
   const all=q=>db.prepare(q).all();
   const identity=all('SELECT id FROM identity');
@@ -196,6 +196,7 @@ export function stage(index,dir,owner,url,req,output,actual){
  if(action==='send'){
   assert.equal(data.number,idx.nextNumbers[data.caseId]??1,'number conflict');
   assert(data.to.length>0&&!data.to.includes(owner)&&new Set(data.to).size===data.to.length);
+  assert(!data.to.some(retiredOffice),'ThreadDeck は廃止済み');
   names.push(...data.to);
  }
  assert(!existsSync(output),'use a new staging directory');

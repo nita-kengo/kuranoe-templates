@@ -8,7 +8,7 @@ import entry from './turn-call.cjs';
 import chatPost from './chat-post.cjs';
 const who='業務改善室';
 const link=n=>'https://chatgpt.com/c/00000000-0000-0000-0000-'+String(n).padStart(12,'0');
-const name=i=>i===5?'ThreadDeck':'試験'+i;
+const name=i=>'試験'+i;
 function list(n){
  const rows=Array.from({length:n},(_,i)=>[name(i+1),n-i]);
  return {report:{checked:'2026-12-15T00:00:00.000Z',priority:[],counts:rows,total:{deliveries:n*(n+1)/2}},
@@ -44,7 +44,7 @@ function browserMock(x){
  }}});
  return {clicks,visits,connect};
 }
-test('25スレの4件送信後、5番ThreadDeckの操作前リセット。ブラウザ外の順序と最終時刻で全件再開',async t=>{
+test('25スレの4件送信後、5番の試験先の操作前リセット。ブラウザ外の順序と最終時刻で全件再開',async t=>{
  const x=fixture(t),b=browserMock(x);saveOne(x.s,list(25));
  const k=x.make(),start=await k.begin('順次進行。',x.settings);
  assert.equal(start.series.total,25);assert.equal(start.series.source,'saved');
@@ -54,7 +54,7 @@ test('25スレの4件送信後、5番ThreadDeckの操作前リセット。ブラ
   reconnect:async()=>{client=b.connect();resets++},
   perform:async task=>{
    if(task.number===5&&resets===0){
-    assert.equal(b.clicks.length,4);assert.equal(task.name,'ThreadDeck');assert.equal(task.kind,'open');
+    assert.equal(b.clicks.length,4);assert.equal(task.name,name(5));assert.equal(task.kind,'open');
     assert(!b.visits.includes(link(5)));
     const state=await x.make().series({type:'report'});
     assert.equal(state.remaining,21);assert.equal(state.resume.number,5);
@@ -67,7 +67,7 @@ test('25スレの4件送信後、5番ThreadDeckの操作前リセット。ブラ
  });
  assert.equal(resets,1);assert.equal(waited,24);assert.equal(result.status,'completed');
  assert.equal(result.sent.length,25);assert.equal(result.remaining,0);assert.equal(result.resume,null);
- assert.equal(result.sent[4].name,'ThreadDeck');assert.equal(result.sent[4].at,'2026-12-15 09:40:00 JST');
+ assert.equal(result.sent[4].name,name(5));assert.equal(result.sent[4].at,'2026-12-15 09:40:00 JST');
  assert.deepEqual(b.clicks.map(x=>x[0]),Array.from({length:25},(_,i)=>link(i+1)));
  assert(b.clicks.every(([,when,text],i)=>/^次 \/\/ 20261215-\d{6}-[A-F0-9]{8}$/.test(text)&&(!i||when-b.clicks[i-1][1]>=600000)));
  assert.equal(new Set(b.clicks.map(r=>r[2])).size,25);
@@ -156,4 +156,15 @@ test('確認待ちから履歴へ同じ全文を引き継ぐ。宛先や証跡�
   x.advance(599999);assert.equal(x.call({type:'next',run}).ms,1);
   x.advance(1);assert.equal(x.call({type:'next',run}).task.number,2);
  }
+});
+
+test('廃止前に保存した一覧からもThreadDeckを除外し、残りの順番と待機を保持',async t=>{
+ const x=fixture(t),v=list(3),b=browserMock(x),k=x.make();
+ v.report.counts[0][0]='ThreadDeck';v.links.set('ThreadDeck',link(1));
+ saveOne(x.s,v);
+ const start=await k.begin('順次進行',x.settings);assert.equal(start.series.total,2);
+ const client=b.connect();
+ const out=await k.driveSeries({perform:q=>client.series(q),reconnect:async()=>assert.fail('unexpected reconnect'),sleep:async ms=>x.advance(ms)});
+ assert.equal(out.status,'completed');assert.equal(out.remaining,0);
+ assert.deepEqual(b.visits,[link(2),link(3)]);assert.equal(b.clicks[1][1]-b.clicks[0][1],600000);
 });

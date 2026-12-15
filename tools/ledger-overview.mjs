@@ -2,7 +2,7 @@
 import {readFileSync,existsSync,writeFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {filename,hash,bareTitle,appointmentDraft} from './work-ledger.mjs';
+import {filename,hash,bareTitle,appointmentDraft,retiredOffice} from './work-ledger.mjs';
 import assert from 'node:assert/strict';
 import {sameDirectory,directoryDigest,split,render,waitingForBoard,currentRows,retiredUrl} from './workspace.mjs';
 import repos from './repository-directory.cjs';
@@ -31,11 +31,14 @@ function linkMap(index,tree,rows){
 // public roster entry is plain text, never a link to a previous conversation.
 const pendingLine=name=>name+'（後継URL確認中）';
 function matchesRoster(ds,tree,links){
- const active=ds.filter(d=>!d.handoverPending);
+ const past=ds.filter(d=>d.retirement);
+ if(!past.every(d=>retiredOffice(d.name)&&!d.handoverPending&&d.retirement.date==='2026-12-15'&&
+   /^DEV-033\/[1-9]\d*$/.test(d.retirement.key)&&tree.includes('ThreadDeck（廃止・2026年12月15日）')&&!links.has(d.url)))return false;
+ const active=ds.filter(d=>!d.handoverPending&&!d.retirement);
  if(links.size!==active.length||active.some(d=>links.get(d.url)!==d.name))return false;
  const {base}=split(tree);
  const stripped=base.split('\n').map(l=>l.trim()).filter(l=>l.startsWith('- ')&&l.includes('（後継URL確認中）'));
- return stripped.length===ds.length-active.length&&ds.filter(d=>d.handoverPending).every(d=>
+ return stripped.length===ds.length-active.length-past.length&&ds.filter(d=>d.handoverPending).every(d=>
   !links.has(d.url)&&stripped.filter(l=>l.startsWith('- '+pendingLine(d.name))&&
     ['','（'].includes(l.slice(2+pendingLine(d.name).length,3+pendingLine(d.name).length))).length===1);
 }
@@ -73,7 +76,7 @@ export function verifyPublishedLinks(ix,tree,shown=overview(ix,tree).links){
  verifyRoster(ix,tree);
  assert.equal(shown.size,ix.departments.length,'link count mismatch');
  for(const d of ix.departments){
-  const expected=d.handoverPending||retiredUrl(d.url)?null:d.url;
+  const expected=retiredOffice(d.name)||d.handoverPending||retiredUrl(d.url)?null:d.url;
   assert.equal(shown.get(d.name),expected,'confirmed link mismatch: '+d.name);
  }
  return true;
@@ -97,7 +100,7 @@ export function directLinkPlan(ix,old,project){
    counts[scope?'scoped':'direct']++;
    return prefix+url+')';
   });
- assert.equal(counts.scoped+counts.direct+counts.pending,ix.departments.length,'unrecognized link');
+ assert.equal(counts.scoped+counts.direct+counts.pending,ix.departments.filter(d=>!d.retirement).length,'unrecognized link');
  const tree=roster+old.slice(head.length);
  if(tree===old)return {status:'current',tree,index:ix,counts};
  const target=Number(ix.org_version)+1;
@@ -304,14 +307,55 @@ export function repositoryPlan(ix,old,catalog){
  const version=Number(ix.org_version)+1;
  assert(!ix.operation&&ix.mode==='direct'&&ix.cutover?.at&&Number.isSafeInteger(version)&&version>0&&hash(old)===ix.org_sha256);
  verifyRoster(ix,old);
- repos.pinned(catalog,ix.departments.map(d=>d.name),hash);
+ repos.pinned(catalog,ix.departments.map(d=>d.name),hash,ix.departments.some(d=>d.retirement));
  const tree=repos.render(old,catalog);
  assert(tree!==old,'directory already current');
  const index={...ix,org_version:String(version),org_sha256:hash(tree),org_directory_sha256:directoryDigest(tree,ix.departments)};
  verifyRoster(index,tree);
  return {index,tree,digest:repos.digest};
 }
+// A single explicit retirement. No caller-supplied replacement text, routing
+// target, date, or other office. Preserve the ledger pin and the old URL.
+export function retirementPlan(ix,old,key){
+ const name='ThreadDeck',date='2026-12-15',version=Number(ix.org_version)+1;
+ assert(/^DEV-033\/[1-9]\d*$/.test(key)&&Number.isSafeInteger(version)&&version>0);
+ assert(!ix.operation&&ix.mode==='direct'&&ix.cutover?.at&&hash(old)===ix.org_sha256,'directory changed');
+ verifyRoster(ix,old);
+ const d=ix.departments.find(x=>x.name===name);
+ assert(d&&!d.retirement&&!d.handoverPending,'not an active registration');
+ const lines=liveSection(old).split('\n').filter(line=>/^\s*- \[ThreadDeck(?:（[^\]\n]*）)?\]\(https:\/\/chatgpt\.com\//u.test(line));
+ assert(lines.length===1&&lines[0].endsWith('/c/'+d.url.split('/').pop()+')'),'retirement link');
+ const marker='ThreadDeck（廃止・2026年12月15日）',anchor='\n## 更新履歴\n';
+ assert(!old.includes(marker)&&old.split(anchor).length===2);
+ const deps=ix.departments.map(row=>row===d?{...d,retirement:{key,date}}:row);
+ const history=marker+'　代表決定・'+key+'。旧担当リンク　'+d.url+'。旧台帳は履歴照合専用。';
+ let tree=old.replace(lines[0]+'\n','').replace(anchor,()=>anchor+'\n'+history+'\n');
+ const first=liveSection(tree);
+ tree=first.replace('ThreadDeckを含む各アプリの専用スレ','各現行アプリの専用スレ')
+  .replace(/(更新責任　取締役会 ｜ )\d{4}年\d+月\d+日更新/u,'$1'+'2026年12月15日更新')+tree.slice(first.length);
+ const catalog=repos.section(tree);
+ if(catalog){
+  const names=deps.map(r=>r.name);
+  const c=repos.pinned(repos.decode(catalog),names,hash);
+  assert(c.rows.filter(r=>r.who===name).length===1,'repository mapping');
+  const next={...c,rows:c.rows.filter(r=>r.who!==name)};
+  repos.pinned(next,names,hash,true);
+  tree=repos.render(tree,next);
+ }
+ tree=render(tree,{...ix,departments:deps});
+ const index={...ix,departments:deps,org_version:String(version),org_sha256:hash(tree),
+  org_directory_sha256:directoryDigest(tree,deps)};
+ verifyPublishedLinks(index,tree);
+ const notice=['廃止照合',name,key,version,ix.org_sha256,index.org_sha256].join('　');
+ return {tree,index,notice};
+}
 export function directoryProposal(ix,old,h){
+ if(h.kind==='retirement'){
+  const {key}=h.change;
+  assert.deepEqual(h,{kind:'retirement',change:{name:'ThreadDeck',key},notice:h.notice});
+  assert(seq(h.notice)>seq(key),'notice must follow request');
+  return retirementPlan(ix,old,key);
+ }
  if(h.kind==='direct-links'){
   const {project,key}=h.change;
   assert.deepEqual(h,{kind:'direct-links',change:{name:'開発統括',project,key},notice:h.notice});
@@ -383,14 +427,14 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
  const inFlight=index.operation?.changes;
  const updating=new Set(index.operation&&(!Array.isArray(inFlight)||!inFlight.length||inFlight.some(x=>!ds.some(d=>d.name===x?.name)))
   ?ds.map(x=>x.name):(inFlight||[]).map(x=>x.name));
- const data=[],fingerprints=new Map(),owners=new Map(),byCase=new Map(),keys=[],counts=[],linksByName=new Map();
+ const data=[],fingerprints=new Map(),owners=new Map(),byCase=new Map(),keys=[],archiveKeys=[],closed=[],counts=[],linksByName=new Map();
  const issue=(name,why)=>{warnings.push([name,why])};
  for(const d of ds){
   const n=d.name,meta=live[n],busy=updating.has(n);
   const ambiguous=names(n,ds)!==1||ds.filter(x=>x.library_file_id===d.library_file_id).length!==1;
   const link=!(Array.isArray(held)?held.includes(n):n===held)&&!waitingForBoard(tree,n,index,roster)&&!ambiguous&&links.get(d.url)===n?d.url:null;
-  if(!link)issue(n,'リンク未確認');
-  linksByName.set(n,link);
+  if(!link&&!d.retirement)issue(n,'リンク未確認');
+  linksByName.set(n,retiredOffice(n)?null:link);
   const mismatch=Object.hasOwn(live,n)&&(!meta||meta.id!==d.library_file_id||meta.version!==d.version||
     (meta.sha256!==undefined&&meta.sha256!==d.sha256));
   const bad=ambiguous||!d.library_file_id||d.file!==filename(n)||!num(d.version)||!/^[a-f0-9]{64}$/.test(d.sha256)||mismatch;
@@ -403,6 +447,13 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
   if(!why&&!ok(r))why='集計不明';
   if(!why&&r===d&&dir&&d.pending&&!hints(d))why='台帳再取得が必要';
   if(why)issue(n,why);
+  // Validate the source as archived, then remove only this recipient from
+  // live work. Other recipients may have the very same letter and job.
+  if(!why&&retiredOffice(n)){
+   archiveKeys.push(...r.pendingKeys);
+   closed.push({name:n,count:r.pending,reason:'部門廃止により処理済み'});
+   r={...r,pending:0,pendingKeys:[],cases:0,unchecked:0,progress:[],attention:undefined};
+  }
   const trusted=!why&&hints(r);
   const missing=!why&&r.pending>0&&!trusted;
   if(missing)issue(n,'期限・返信指定の再集計が必要');
@@ -457,7 +508,7 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
      candidate(j,next_step||state,20,deadline(next_step));
     }else holds.push([r.name,j,state,hold_reason||'要確認',assignee,resume_when,next_step]);
    }
-   if(r.name!=='ThreadDeck'){
+   if(!retiredOffice(r.name)){
     r.pendingKeys.forEach((key,i)=>{
      const j=job(key);
      if(paused.has(j)&&r.progress.some(p=>p.job===j&&p.state==='凍結'))return;
@@ -469,7 +520,7 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
     });
     candidates.sort((a,b)=>b.score-a.score||(a.due??Infinity)-(b.due??Infinity)||a.job.localeCompare(b.job));
    }
-   entry={holds,best:r.name==='ThreadDeck'?null:candidates[0]};
+   entry={holds,best:retiredOffice(r.name)?null:candidates[0]};
   }
   evaluated.set(r.name,entry);
   if(entry.best)ranked.push({name:r.name,url:linksByName.get(r.name),...entry.best});
@@ -478,9 +529,10 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
  ranked.sort((a,b)=>b.score-a.score||(a.due??Infinity)-(b.due??Infinity)||a.name.localeCompare(b.name,'ja'));
  const complete=data.length===ds.length;
  const total={deliveries:keys.length,letters:unique(keys).length,cases:unique(keys.map(job)).length};
- const inconsistent=complete&&(total.deliveries!==index.pending||total.letters!==index.uniquePending||total.cases!==index.cases);
+ const physical=keys.concat(archiveKeys);
+ const inconsistent=complete&&(physical.length!==index.pending||unique(physical).length!==index.uniquePending||unique(physical.map(job)).length!==index.cases);
  if(inconsistent)issue('全体','索引と内訳不一致。最新版で再集計');
- const report={asOf:index.recorded,checked:new Date(now).toISOString(),priority:ranked,holds:blocked,
+ const report={asOf:index.recorded,checked:new Date(now).toISOString(),priority:ranked,holds:blocked,closed,
   columns:['担当','未受領便','未受領案件','状態未確認案件','注記'],counts,
   total:complete&&!inconsistent?total:null,confirmed:data.length&&!inconsistent?total:null,warnings,
   review:previous?[...affected]:['初回'],changedCases:previous?[...changes]:[]};
@@ -516,7 +568,9 @@ export function formatOverview({report:r,links},inbox){
  for(const [i,p] of r.priority.entries()){
   row(p.name,i+1,p.job+' '+p.reason+(p.due?'（期限 '+localTime(p.due)+'）':''));
  }
+ for(const item of r.closed??[])rows.delete(item.name);
  for(const name of rows.keys())row(name,'—','—');
+ for(const item of r.closed??[])out.push('','廃止済み　'+cell(item.name)+'　'+item.count+'便を処理済み扱い（未処理0便・受領履歴は保持）');
  out.push('','便・案件は未受領分です。状態未確認は停滞や完了を意味しません。');
  const groups=new Map();
  for(const [name,job,state,reason,next,resume,step] of r.holds){
@@ -541,6 +595,11 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  const markdown=args.at(-1)==='--markdown';
  if(markdown)args.pop();
  const [idx,org,old,at,dir,meta,flag]=args,get=p=>JSON.parse(readFileSync(p,'utf8'));
+ if(idx==='retirement'){
+  const p=retirementPlan(get(org),readFileSync(old,'utf8'),at);
+  console.log(JSON.stringify({notice:p.notice,target:p.index.org_version}));
+  process.exit(0);
+ }
  if(idx==='batch'){
   const p=batchPlan(get(org),readFileSync(old,'utf8'),get(at));
   const preview={kind:'batch',groups:p.groups,lines:p.lines,target:p.index.org_version,sha256:p.index.org_sha256};

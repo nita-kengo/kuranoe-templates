@@ -89,7 +89,18 @@ function verify(db){
  assert.equal(rows(db,'PRAGMA foreign_key_check').length,0);
  for(const r of rows(db,'SELECT original,digest FROM mail'))assert.equal(hash(r.original),r.digest);
 }
+// Retirement closes the route only. The signed ledger, receipts and original
+// jobs are historical evidence, never acknowledgements by another owner.
+export const retiredOffice=name=>name==='ThreadDeck';
 export function inspect(path,owner,month){
+ const result=inspectArchive(path,owner,month);
+ if(!retiredOffice(owner))return result;
+ return {...result,pending:[],jobs:[],retired:true,closed:result.pending.map(({key})=>({
+  key,recipient:owner,reason:'部門廃止により処理済み',date:'2026-12-15'
+ }))};
+}
+// Raw counts are required for cross-ledger audits and restoring old backups.
+export function inspectArchive(path,owner,month){
  const db=open(path,owner,false,true);
  try{verify(db);return {owner,pending:rows(db,'SELECT key,sender,subject FROM inbox ORDER BY (SELECT m.rowid FROM mail m WHERE m.key=inbox.key)'),
  jobs:rows(db,'SELECT * FROM jobs WHERE state<>?', '完了'),history:month?rows(db,'SELECT * FROM history WHERE month=?',month):undefined}}
@@ -232,6 +243,7 @@ export function bind(owner,path,verifiedNames=[]) {
    assert(Array.isArray(to)&&to.length>0&&to.every(n=>n&&n===n.trim()&&!/[\n\r、,，]/.test(n)));
    assert(subject?.trim()&&!/[\n\r]/.test(subject)&&body?.trim()&&!/^(案件\s|送信元\s|宛先\s|過去ログ参照 )/m.test(body));
    const dest=[...new Set(to)],key=caseId+'/'+number;
+   assert(!dest.some(retiredOffice),'ThreadDeck は廃止済み');
    assert(dest.every(t=>known(t)),'unknown recipient');
    const lines=['案件 '+caseId+' ／ 便 '+String(number).padStart(2,'0')+' ／ 未処理','送信元　'+owner,'宛先　'+dest.join('、'),'件名　'+subject,...body.split('\n')];
    assert(parents.every(p=>p.startsWith(caseId+'/')&&Number(p.split('/')[1])<number&&Number(p.split('/')[1])>0));
@@ -265,6 +277,7 @@ export function bind(owner,path,verifiedNames=[]) {
    })
   },
   deliver(key,to,destination){
+   assert(!retiredOffice(to),'ThreadDeck は廃止済み・再配信不可');
    const msg=me(db=>{
     const m=one(db,'SELECT * FROM sent WHERE key=? AND recipient=? AND sender=?',key,to,owner);
     assert(m && m.source==='direct' && owner!=='ThreadDeck','no live outgoing route');

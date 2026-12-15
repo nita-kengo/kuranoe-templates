@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdirSync,renameSync,mkdtempSync,existsSync,rmdirSync} from 'node:fs';
 import {join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {hash,filename,jobVersion,directoryNotice} from './work-ledger.mjs';
+import {hash,filename,jobVersion,directoryNotice,retiredOffice} from './work-ledger.mjs';
 import {nextName,rememberRole} from './role.mjs';
 import {prepareLink} from './handover-link.mjs';
 import policyCompiler from './project-policy.cjs';
@@ -153,9 +153,9 @@ export async function view(s){
  const cx=new DatabaseSync(ledger.path,{readOnly:true});
  try{
   cx.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
-  const letters=cx.prepare('select m.key,m.job,m.sender,m.subject,m.original,m.digest from inbox m join mail x using(key) where m.recipient=? order by x.rowid').all(s.who);
+  const letters=retiredOffice(s.who)?[]:cx.prepare('select m.key,m.job,m.sender,m.subject,m.original,m.digest from inbox m join mail x using(key) where m.recipient=? order by x.rowid').all(s.who);
   for(const r of letters)assert(hash(r.original)===r.digest);
-  const jobs=['next','resume'].includes(s.purpose)?cx.prepare("select * from jobs where state<>'完了' or job in (select job from inbox) order by job").all().map(r=>({
+  const jobs=!retiredOffice(s.who)&&['next','resume'].includes(s.purpose)?cx.prepare("select * from jobs where state<>'完了' or job in (select job from inbox) order by job").all().map(r=>({
    job:r.job,state:r.state,assignee:r.assignee,next:r.next_step,hold:r.hold_reason,resume:r.resume_when,version:jobVersion(r),...(s.purpose==='resume'?{decision:r.decision,artifact:r.artifact}:{})
   })):[];
   const history={purpose:s.purpose,letters:s.purpose==='overview'?{}:Object.fromEntries(letters.map(l=>[l.key,l.digest])),jobs:Object.fromEntries(jobs.map(j=>[j.job,hash(JSON.stringify(j))]))};

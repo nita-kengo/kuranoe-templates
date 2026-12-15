@@ -5,7 +5,10 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {bind,hash,filename,init} from './work-ledger.mjs';
 import {stage,audit,reconcile,deadline} from './direct-ledger.mjs';
-import {overview} from './ledger-overview.mjs';
+import {overview,formatOverview,verifyPublishedLinks} from './ledger-overview.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {directoryDigest} from './workspace.mjs';
+import {inspect} from './work-ledger.mjs';
 const a='開発統括',b='業務改善室',c='取締役会',z='ThreadDeck';
 const now=Date.parse('2026-01-01T08:30:00+09:00');
 function setup(t){
@@ -123,13 +126,14 @@ test('凍結と受領の境界、保留中に届いた便、別担当への影�
  const {idx,tree,send,update}=setup(t);
  let ix=update(idx,b,{action:'record',data:{event:'hold',job:'DEV-888',kind:'test',text:'確認',state:'本人判断待ち',hold:'判断',resume:'指示',assignee:c}}).after;
  const first=overview(ix,tree,{now});
- const current=send(ix,[b,z]).after;
+ assert.throws(()=>send(ix,[b,z]),/廃止/);
+ const current=send(ix,[b]).after;
  const changed=overview(current,tree,{now,previous:first.cache});
  assert.deepEqual(changed.report.priority.map(p=>p.name),[b]);
  assert.match(changed.report.priority[0].reason,/保留維持/);
  assert.ok(changed.report.review.includes(c));
- assert.equal(changed.report.total.deliveries,2);
- assert.equal(changed.report.counts.find(r=>r[0]===z)[1],1);
+ assert.equal(changed.report.total.deliveries,1);
+ assert.equal(changed.report.counts.find(r=>r[0]===z)[1],0);
  const late=overview(current,tree,{now:now+1800000,previous:changed.cache});
  assert.match(late.report.priority[0].reason,/24時間以内/);
  assert.equal(late.report.holds[0][2],'本人判断待ち');
@@ -186,4 +190,44 @@ test('DEV-049 照合欄の追記だけで現行リンクを無効化しない。
  const final=syncAppendix(synced,first,second,12,hash(second),a);
  assert.equal(final.org_directory_sha256,synced.org_directory_sha256);
  assert.notEqual(final.org_sha256,synced.org_sha256);
+});
+
+test('廃止前の同報は旧宛先分だけ処理済み。受領済み履歴・原本・他の宛先は維持',t=>{
+ const {idx,tree,path,dir}=setup(t);
+ const key='DEV-811/1';
+ for(const who of [a,b,z]){
+  const db=new DatabaseSync(path(who));
+  try{
+   for(const seq of [1,2,3]){
+    if(who===b&&seq!==1)continue;
+    const k='DEV-811/'+seq,original='旧便'+seq;
+    db.prepare('INSERT INTO mail VALUES(?,?,?,?,?,?,?,?)').run(k,'DEV-811',seq,a,'件名',original,hash(original),'direct');
+    for(const dest of who===a?(seq===1?[b,z]:[z]):[who])
+     db.prepare('INSERT INTO route VALUES(?,?,?)').run(k,dest,who===a?'out':'in');
+   }
+   if(who===z){
+    db.prepare('INSERT INTO jobs(job,state) VALUES(?,?)').run('DEV-811','凍結');
+    db.prepare('INSERT INTO journal VALUES(?,?,?,?,?,?)').run('ack','DEV-811','受領','旧記録','owner','2026-11-01');
+    db.prepare('INSERT INTO receipts VALUES(?,?,?,?)').run('DEV-811/3',z,'ack','2026-11');
+   }
+  }finally{db.close()}
+  idx.departments.find(d=>d.name===who).sha256=hash(readFileSync(path(who)));
+ }
+ const raw=readFileSync(path(z)),source=audit(idx,dir),view=overview(source,tree,{now,dir,rebuild:true});
+ const x=inspect(path(z),z,'2026-11');
+ assert.equal(x.pending.length,0);assert.deepEqual(x.closed.map(m=>m.key),[key,'DEV-811/2']);
+ assert.deepEqual(x.history.map(m=>m.key),['DEV-811/3']);assert.equal(x.jobs.length,0);
+ assert.deepEqual(inspect(path(b),b).pending.map(m=>m.key),[key]);
+ assert.deepEqual(view.report.total,{letters:1,cases:1,deliveries:1});
+ assert.deepEqual(view.report.counts.find(v=>v[0]===z).slice(1,4),[0,0,0]);
+ assert.equal(view.report.closed[0].count,2);assert.equal(view.links.get(z),null);
+ assert(!view.report.holds.some(h=>h[0]===z));assert.equal(view.report.priority[0].name,b);
+ assert.match(formatOverview(view),/廃止済み　ThreadDeck　2便を処理済み扱い/);
+ assert.doesNotMatch(formatOverview(view),/\[ThreadDeck\]/);
+ source.org_directory_sha256=directoryDigest(tree,source.departments);
+ assert.equal(verifyPublishedLinks(source,tree,view.links),true);
+ assert.equal(overview({...source,pending:1},tree,{now}).report.total,null);
+ const stale=overview(source,tree,{now,live:{[z]:null}});
+ assert.equal(stale.report.total,null);assert.equal(stale.report.closed.length,0);
+ assert.deepEqual(readFileSync(path(z)),raw);
 });

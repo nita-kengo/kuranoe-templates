@@ -33,7 +33,7 @@ const links=t=>Array.from(roster(t).matchAll(/^\s*-\s+\[([^\]\n]+)\]\((https:\/\
 // the validated DEV-049 appendix. Whitespace at EOF is normalized by render().
 export function directoryDigest(tree,departments){
  const {base}=split(tree);
- const pairs=departments.map(d=>d.handoverPending?[d.name,d.url,d.handoverPending.key,d.handoverPending.template]:[d.name,d.url]).sort(([a],[b])=>a<b?-1:a>b?1:0);
+ const pairs=departments.map(d=>d.retirement?[d.name,d.url,d.retirement]:d.handoverPending?[d.name,d.url,d.handoverPending.key,d.handoverPending.template]:[d.name,d.url]).sort(([a],[b])=>a<b?-1:a>b?1:0);
  return digest(JSON.stringify([base.trimEnd(),pairs]));
 }
 export function sameDirectory(index,tree){
@@ -100,7 +100,7 @@ export function rejectConflict(tree,{who,url},cwd=process.cwd()){
 }
 export function render(tree,index){
  assert(!index.operation,'unconfirmed');
- const {base,rows}=split(tree),items=links(base),deps=index.departments.filter(d=>!d.handoverPending);
+ const {base,rows}=split(tree),items=links(base),deps=index.departments.filter(d=>!d.handoverPending&&!d.retirement);
  assert.equal(items.length,deps.length);
  for(const d of deps)assert(cid(d.url)&&items.filter(x=>x[1]===cid(d.url)).length===1);
  for(const r of index.urlIdPairs||[]){
@@ -110,6 +110,9 @@ export function render(tree,index){
   rows.push(['現行',r.owner,id,r.workspace,r.source,r.at,r.owner]);
  }
  for(const r of rows){
+  if(r[1]==='ThreadDeck'&&index.departments.some(d=>d.name===r[1]&&d.retirement)){
+   r[0]='旧';r[6]='終了';continue;
+  }
   const current=deps.find(d=>d.name===r[6]);
   if(r[0]==='旧')continue;
   if(!items.some(x=>x[1]===r[2]))r[0]='旧';

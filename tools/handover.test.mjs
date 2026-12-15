@@ -892,3 +892,33 @@ test('表示名例外は候補の一意性・本人の明示・両原文・所�
  m.original=m.paired=m.original.replace(/後継URL確認中　.*$/,'後継直通URL　'+url(9));m.digest=hash(m.original);
  assert.equal(review({...input,declaration:m}).reason,'conflict');
 });
+
+import {retirementPlan} from './ledger-overview.mjs';
+test('廃止は指定部門だけ。取締役会の受領・版指定の事前通知・旧台帳の保存を確認',t=>{
+ const src=setup(t),{path}=src,name='ThreadDeck',file=filename(name);
+ init(path(file),name);
+ const depts=src.ix.departments.concat({name,url:url(8),file,library_file_id:name,version:2});
+ const base=src.original.replace('## 作業フォルダ','  - [ThreadDeck]('+url(8)+')\n\n## 更新履歴\n\n旧記録\n\n## 作業フォルダ');
+ const before=render(base,{departments:depts,urlIdPairs:[{owner:name,url:url(8),registered:url(8),workspace:'c'.repeat(64),at:'t',source:'direct',event:'old'}]});
+ const ix=rebase({...src.ix,departments:depts},before);
+ const key=fixtureMail(path,lead,board,8,'部門廃止　ThreadDeck　2026-12-15','部門廃止届').key;
+ const plan=retirementPlan(ix,before,key);
+ assert.throws(()=>retirementPlan(ix,before+' ',key));
+ const h={kind:'retirement',change:{name,key},notice:fixtureMail(path,board,lead,9,plan.notice).key};
+ const raw=readFileSync(path(file));
+ const r=publishTest(src,ix,before,h,[board,lead,name],s=>{
+  assert.throws(()=>directoryStep({...s,handover:{...h,change:{name:app,key}}}));
+  assert.throws(()=>directoryStep({...s,handover:{...h,notice:'DEV-033/10'}}));
+  assert.throws(()=>directoryStep({...s,handover:{...h,change:{name,key:'DEV-033/6'}}}));
+ });
+ assert.match(r.tree,/ThreadDeck（廃止・2026年12月15日）/);
+ assert(!r.tree.split('## 更新履歴')[0].includes(url(8)));
+ assert(r.tree.includes('旧記録')&&r.tree.includes(url(8))&&r.tree.includes(url(3)));
+ assert.deepEqual(split(r.tree).rows.find(v=>v[1]===name),['旧',name,url(8).split('/').at(-1),'c'.repeat(64),'direct','t','終了']);
+ assert.equal(render(r.tree,r.index),r.tree);
+ assert.equal(overview(r.index,r.tree).links.get(name),null);
+ assert.equal(overview(r.index,r.tree,{dir:path(),rebuild:true}).report.warnings.length,0);
+ assert.deepEqual(readFileSync(path(file)),raw);
+ assert.throws(()=>retirementPlan(r.index,r.tree,key));
+ assert.deepEqual(r.index.departments.slice(0,3),r.audited.departments.slice(0,3));
+});

@@ -93,6 +93,7 @@ function advance(r,event,now,tick){
   const wait=waitTime(r,now,tick);
   if(wait)return {status:'wait',ms:wait,next:position(r,i)};
   const item=r.queue[i];
+  if(item.name==='ThreadDeck')return end(r,'廃止済みの宛先');
   if(!direct.test(item.url))return end(r,'直通先未確認');
   r.body??=tagged(now);
   return stage(r,'open');
@@ -136,7 +137,7 @@ export function step(s,event,clock=()=>[Date.now(),monotonic()]){
    const list=read('one');
    if(old?.unconfirmed?.length&&list?.at===old.at)return {status:'blocked',previous:report(old),reason:'投稿未確認の一覧・再送禁止'};
    if(!list?.complete)return {status:event.fetched?'unavailable':'need_list'};
-   const queue=list.rows.filter(x=>x.count>0).sort((a,b)=>b.count-a.count||a.index-b.index);
+   const queue=list.rows.filter(x=>x.name!=='ThreadDeck'&&x.count>0).sort((a,b)=>b.count-a.count||a.index-b.index);
    const urls=queue.filter(x=>x.url).map(x=>x.url);
    const r={run:randomUUID(),revision:s.revision,at:list.at,source:event.fetched?'1':'saved',status:'running',
     queue,sent:[],unconfirmed:[],resets:0,last:old?.last??null,tick:old?.tick??null};

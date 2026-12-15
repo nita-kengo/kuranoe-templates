@@ -320,6 +320,13 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   async previewHandover(link,previous=[]){return (await prepareHandover(link,previous)).preview},
   snapshot:()=>host.laneSnapshot(input),
   sequence:caseId=>host.sequence({...input,caseId}),
+  async previewRetirement(key){
+   if(input.who!=='取締役会'||acting||transition||!/^DEV-033\/[1-9]\d*$/.test(key))throw Error('board request required');
+   const {base,tree,pending}=await host.laneSnapshot(input);
+   if(pending?.length)throw Error('unresolved delivery');
+   return JSON.parse(await shell('node --experimental-sqlite --disable-warning=ExperimentalWarning '+
+    quote(pkg.codeDir+'/ledger-overview.mjs')+' retirement '+quote(base.path)+' '+quote(tree.path)+' '+quote(key)));
+  },
   async publishRepositories(key){
    if(input.who!=='取締役会'||acting||transition||!/^DEV-033\/[1-9]\d*$/.test(key))throw Error('board notice required');
    const r=await inspect('board');
@@ -352,6 +359,9 @@ module.exports.signal=async function signal(notify,owner,d){
     !/^件名　(通常交代届|後継URL補足)　/.test(lines[3])||!lines.at(-1).startsWith('後継直通URL　'))return;
  try{await notify(d.key)}catch{/* Board reconciliation handles missed events. */}
 };
+// Reject a whole mixed draft before allocating a number or touching a DB.
+module.exports.retiredRecipient=to=>[to].flat().some(n=>typeof n==='string'&&
+ n.normalize('NFKC').replace(/\s+/gu,'').toLowerCase()==='threaddeck');
 module.exports.outbox=function outbox(host,input,notify){
  const receipts=new Map();
  async function send(ref,to,subject,body,issueOptions){
@@ -360,6 +370,7 @@ module.exports.outbox=function outbox(host,input,notify){
    throw Error('invalid send arguments');
   const caseId=ref.split('/')[0];
   const draft={caseId,to:Array.isArray(to)?[...to]:[to],subject,body,...(ref===caseId?{}:{parents:[ref]})};
+  if(module.exports.retiredRecipient(draft.to))return {status:'stopped',diagnostic:'retired_recipient',retry:false};
   const extra=issueOptions===undefined?{}:{issue:true,progress:issueOptions.progress,recover:issueOptions.recover};
   const r=await host.dispatch({...input,draft,...extra});
   if(r.status!=='verified')return {status:r.status,key:r.key,operation:r.operation,owner:r.owner,diagnostic:r.diagnostic,retry:false};

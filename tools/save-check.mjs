@@ -246,6 +246,16 @@ function verifyDirectoryProofs(h,proposal,proofs){
   verifyNotice(h,proposal,paired(h.notice,board,lead));
   return;
  }
+ if(h.kind==='retirement'){
+  const key=h.change.key;
+  const request=paired(key,lead,board),approval=paired(h.notice,board,lead);
+  assert.deepEqual(request.split('\n').filter(l=>l.startsWith('部門廃止　')),['部門廃止　ThreadDeck　2026-12-15']);
+  assert.deepEqual(approval.split('\n').filter(l=>l.startsWith('廃止照合　')),[proposal.notice]);
+  const cx=new DatabaseSync(proofs.get(board).path,{readOnly:true});
+  try{need(cx.prepare('select 1 from history where key=? and recipient=?').get(key,board),'receive retirement first')}
+  finally{cx.close()}
+  return;
+ }
  if(h.kind==='direct-links'){
   // An independently delivered, version-bound publication notice is mandatory.
   const notice=paired(h.notice,board,lead);
