@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {bind,hash,filename,init} from './work-ledger.mjs';
 import {stage,audit,reconcile,deadline} from './direct-ledger.mjs';
-import {overview,formatOverview,verifyPublishedLinks} from './ledger-overview.mjs';
+import {overview,formatOverview,verifyPublishedLinks,preparationSnapshot} from './ledger-overview.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {directoryDigest} from './workspace.mjs';
 import {inspect} from './work-ledger.mjs';
@@ -35,6 +35,27 @@ function setup(t){
   to,subject:'要回答',body:'回答期限　2026-01-02 09:00\n本文は集計しない'}});
  return {idx,dir,path,live,tree,send,update};
 }
+test('従来の採番のまま移行準備数と現役の未移行名を一覧に表示。版・集計が違えば未確認',t=>{
+ const {idx,tree}=setup(t);
+ idx.lanes={schema:1,epoch:'test'};
+ const current=()=>overview(idx,tree,{now});
+ assert.equal(current().report.senderPreparation,null);
+ assert.throws(()=>preparationSnapshot(idx,[false,true,null,false]));
+ idx.senderPreparation=preparationSnapshot(idx,[false,true,false,false]);
+ const mixed=current();
+ assert.deepEqual(mixed.report.senderPreparation,{activeCount:3,readyCount:1,remaining:[a,c]});
+ assert.match(formatOverview(mixed),/3部署中1部署が準備済み/);
+ assert.match(formatOverview(mixed),/未移行の2部署　開発統括、取締役会\n/);
+ idx.senderPreparation.remaining.reverse();
+ assert.equal(current().report.senderPreparation,null);
+ idx.senderPreparation=preparationSnapshot(idx,[true,true,true,false]);
+ assert.match(formatOverview(current()),/未移行の部署はありません/);
+ idx.lanes.epoch='different';
+ assert.equal(current().report.senderPreparation,null);
+ idx.lanes.schema=2;
+ assert.equal(current().report.senderPreparation,undefined);
+ assert.doesNotMatch(formatOverview(current()),/移行準備/);
+});
 test('初回、変更なし、照会中の同報、期限通過、宛先別の受領。原文・差分・生IDを出さない',t=>{
  const {idx,tree,dir,path,send,update,live}=setup(t);
  const first=overview(idx,tree,{now});

@@ -477,6 +477,38 @@ export function directoryView(index,tree,stamp){
 export function senderSnapshotDigest(index,body){
  return hash(JSON.stringify([index.departments.map(d=>[d.name,d.library_file_id,d.version,d.sha256,d.pendingKeys]),body]));
 }
+// Only the all-ledger projection can attest which DBs have the new shape.
+// A missing result cannot turn a zero-letter department into a prepared one.
+const activeOffice=d=>!d.retirement&&!retiredOffice(d.name)&&!d.frozen;
+const prepDigest=(ix,body)=>senderSnapshotDigest(ix,['preparation',ix.lanes.epoch,ix.org_sha256,body]);
+export function preparationSnapshot(ix,staged){
+ assert(ix.lanes?.schema===1&&!ix.senderMode&&staged.length===ix.departments.length);
+ const remaining=[];
+ let activeCount=0;
+ for(const [i,d] of ix.departments.entries()){
+  if(!activeOffice(d))continue;
+  assert.equal(typeof staged[i],'boolean','unverified preparation status');
+  activeCount++;
+  if(!staged[i])remaining.push(d.name);
+ }
+ const body={activeCount,readyCount:activeCount-remaining.length,remaining};
+ return {...body,digest:prepDigest(ix,body)};
+}
+function attachPreparation(ix,report){
+ if(ix.lanes?.schema!==1)return;
+ const {activeCount,readyCount,remaining,digest}=ix.senderPreparation??{};
+ const active=ix.departments.filter(activeOffice).map(d=>d.name);
+ const body={activeCount,readyCount,remaining};
+ if(!ix.senderMode&&report.total&&active.length===activeCount&&num(readyCount)&&
+   Array.isArray(remaining)&&unique(remaining).length===remaining.length&&
+   remaining.every(n=>active.includes(n))&&remaining.length+readyCount===activeCount&&
+   digest===prepDigest(ix,body)){
+  report.senderPreparation=body;
+ }else{
+  report.senderPreparation=null;
+  report.warnings.push(['全体','部署別採番の移行準備を確認できません']);
+ }
+}
 function attachSenderOverview(index,report){
  const checked=index.senderOverview;
  if(checked===undefined&&!index.departments.some(d=>Array.isArray(d.pendingKeys)&&
@@ -621,6 +653,7 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
   total:complete&&!inconsistent?total:null,confirmed:data.length&&!inconsistent?total:null,warnings,
   review:previous?[...affected]:['初回'],changedCases:previous?[...changes]:[]};
  attachSenderOverview(index,report);
+ attachPreparation(index,report);
  return {report,links:linksByName,cache:{fingerprints,owners,evaluated}};
 }
 const cell=x=>String(x??'未確認').replace(/\s+/gu,' ').trim()
@@ -640,6 +673,11 @@ export function formatOverview({report:r,links},inbox){
  const t=r.total||r.confirmed;
  const totals=t?'延べ'+t.deliveries+'便、重複を除くと'+t.letters+'便・'+t.cases+'案件':'集計未確認';
  out.push('**'+localTime(r.checked)+'（日本時間）　未受領'+(r.total?'':t?'（確認分のみ）':'（全体未確定）')+'**　'+totals,'');
+ if(r.senderPreparation){
+  const {activeCount,readyCount,remaining}=r.senderPreparation;
+  out.push('**部署別採番の移行準備**　'+activeCount+'部署中'+readyCount+'部署が準備済みです。現在は従来の採番方式です。','',
+   remaining.length?'未移行の'+remaining.length+'部署　'+remaining.map(cell).join('、'):'未移行の部署はありません。','');
+ }
  // One linked row per department, including zeroes. Null is never a zero.
  const rows=new Map(r.counts.map(c=>[c[0],c]));
  if(rows.size!==r.counts.length)throw Error('ambiguous department');

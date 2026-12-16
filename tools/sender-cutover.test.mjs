@@ -4,7 +4,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdtempSync,rmSync,readFileSync,writeFileSync,copyFileSync,chmodSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,basename} from 'node:path';
-import {planCutover,verifyCutover} from './sender-cutover.mjs';
+import {planCutover,verifyCutover,stagedLedger,readState} from './sender-cutover.mjs';
 import {counterName,registry,sequence,seal,observe} from './ledger-lanes.mjs';
 import {filename,hash,init,bind,inspect} from './work-ledger.mjs';
 import {senderRequest,senderSchema} from './sender-delivery.mjs';
@@ -121,7 +121,31 @@ function example(t){
   next.senderMode.assignments=next.senderMode.prior=assignments;
   put('index',basename(base.path),JSON.stringify(next),base.version+1);
  }
- return {apply,scope,plan,io,fence,backups,pending,start,pendingSender,addOwner};
+ function revise(name,mutate){
+  const r=files.get(id(name)),path=join(mkdtempSync(join(dir,'owner-')),basename(r.path));
+  copyFileSync(r.path,path);chmodSync(path,0o600);
+  mutate(path);
+  const version=r.version+1,operation=hash(name+version);
+  seal(path,{owner:name,id:r.id,epoch,operation,previous:r.sha256,version,pairs:[]});
+  return save(proof(r.id,path,version));
+ }
+ const stage=name=>revise(name,path=>{
+  const db=new DatabaseSync(path);
+  try{assert(migrateMail(db).changed);db.exec(senderSchema)}finally{db.close()}
+ });
+ function legacyMail(){
+  const key=job+'/18';
+  const sent=revise(A,path=>bind(A,path).send({caseId:job,number:18,to:[B],subject:'準備中',body:'架空'}));
+  revise(B,path=>{
+   bind(A,sent.path).deliver(key,B,path);
+   const op=bind(B,path);
+   assert(op.receive(key,'旧方式で受領',op.read(key).digest));
+  });
+  const {body}=parse(files.get('c'+slot).path);body.revision++;body.next[job]=19;
+  writeCounter(slot,body);
+ }
+ return {apply,scope,plan,io,fence,backups,pending,start,pendingSender,addOwner,stage,legacyMail,revise};
+
 }
 test('所有部署単位の封印と直後の読戻し。旧便、月別受領、廃止台帳を維持しDEV-033のみ旧採番',async t=>{
  const f=example(t);
@@ -213,4 +237,57 @@ test('切替後の新設は固定コードと移行済みDBを要求。追加部
  await f.apply('pause');await assert.rejects(f.plan('restore'));await f.apply('resume');
  const g=example(t);await g.start();g.addOwner(false);
  await assert.rejects(g.plan('inspect'),/new owner not migrated/);
+});
+
+test('旧索引に新旧台帳が混在する間も旧採番と受領を維持し、現役だけを登録順に集計する',async t=>{
+ const f=example(t),s=f.scope('inspect');
+ const progress=async()=>{
+  const {activeCount,readyCount,remaining}=await f.plan('inspect');
+  return [activeCount,readyCount,remaining];
+ };
+ f.fence.legacyStopped=f.fence.writesStopped=false;
+ assert.deepEqual(await progress(),[2,0,[A,B]]);
+ assert(!stagedLedger(s.rows[0].path));
+ const a=f.stage(A);assert(stagedLedger(a.path));
+ assert.equal(readState(a,epoch).digest,readState(s.rows[0],epoch).digest);
+ assert.deepEqual(await progress(),[2,1,[B]]);
+ f.legacyMail();
+ const mixed=f.scope('inspect');
+ assert.deepEqual(mixed.base,s.base);
+ assert.deepEqual(sequence({...mixed,caseId:job,counter:mixed.counters[parseInt(hash(job).slice(0,8),16)%2]}),{number:19});
+ assert.deepEqual(await progress(),[2,1,[B]]);
+ f.fence.legacyStopped=f.fence.writesStopped=true;
+ await assert.rejects(f.plan('prepare'),/partial/);
+ f.stage(B);assert.deepEqual(await progress(),[2,2,[]]);
+ const before=f.scope('inspect').rows;
+ for(const k of ['legacyStopped','writesStopped','clientsReady','backupsVerified','directoryLegacyOnly']){
+  f.fence[k]=false;await assert.rejects(f.plan('prepare'));f.fence[k]=true;
+ }
+ await f.apply('prepare');await assert.rejects(f.plan('migrate'));
+ f.fence.legacyStopped=false;await assert.rejects(f.plan('activate'));f.fence.legacyStopped=true;
+ await f.apply('activate');await f.apply('pause');
+ await assert.rejects(f.plan('restore'));await f.apply('rollback');
+ const after=f.scope('inspect');
+ assert.deepEqual(after.rows,before);
+ assert.equal(registry(after).lanes.schema,1);
+ assert.deepEqual(await progress(),[2,2,[]]);
+ await f.apply('prepare');await f.apply('activate');f.pendingSender(true);
+ assert.equal((await f.plan('inspect')).reversible,false);
+ await f.apply('pause');await assert.rejects(f.plan('rollback'));
+});
+test('事前移行の途中・新便・進捗の断片・不正な構造を旧方式で受け入れない',async t=>{
+ for(const sql of ['DROP TABLE sender_deferred_progress','DROP INDEX sender_unconfirmed',
+  'DROP INDEX mail_job_sender_seq', "INSERT INTO sender_deferred_progress VALUES('x','2026-12-16')",
+  "UPDATE mail SET key='DEV-048/統17'"]){
+  const f=example(t);f.stage(A);
+  const r=f.revise(A,p=>{
+   const db=new DatabaseSync(p);
+   try{db.exec('PRAGMA foreign_keys=OFF;'+sql)}finally{db.close()}
+  });
+  assert.throws(()=>stagedLedger(r.path));
+  await assert.rejects(f.plan('inspect'));
+ }
+ const f=example(t);f.stage(A);f.stage(B);f.pendingSender();
+ assert.throws(()=>stagedLedger(f.scope('inspect').rows[0].path),/sender records/);
+ await assert.rejects(f.plan('inspect'));await assert.rejects(f.plan('prepare'));
 });

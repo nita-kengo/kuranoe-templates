@@ -1,7 +1,8 @@
 // DEV-048, offline candidates only. The host owns the exclusive writer fence,
 // immutable backups, authenticated binding and individual authorizations. No
 // letter, index flag or seal can stand in for those independent checks.
-// prepare -> migrate (each active owner) -> activate. To stop, pause first.
+// Pre-staged: prepare -> activate. Otherwise prepare -> migrate per owner
+// -> activate. To stop either path, pause first.
 // A rollback restores only untouched business data, at a NEW sealed revision.
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -13,6 +14,8 @@ import {registry,office,checkOffice,hydrate,observe,counter,seal,sealed,proposal
 import {senderCodes,parseKey} from './sender-id.mjs';
 import {senderSchema,verifySenderRow} from './sender-delivery.mjs';
 import {migrateMail} from './sender-migration.mjs';
+import {ledgerShape} from './sender-shape.mjs';
+export {stagedLedger} from './sender-shape.mjs';
 import policy from './project-policy.cjs';
 const fp=x=>hash(JSON.stringify(x));
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -25,33 +28,15 @@ const ownerActions=['migrate','restore'];
 const adminActions=['inspect','prepare','activate','pause','resume','rollback'];
 const fresh=f=>assert(hex(f.token)&&Number.isSafeInteger(f.expiresAt)&&Date.now()<f.expiresAt,'expired fence');
 const noSidecars=p=>assert(lstatSync(p).isFile()&&!['-wal','-shm','-journal'].some(s=>existsSync(p+s)),'open snapshot');
-const tbl=db=>db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE name GLOB 'sender_*' ORDER BY name").all();
-function senderTables(){
- const db=new DatabaseSync(':memory:');
- try{db.exec(senderSchema);return tbl(db)}finally{db.close()}
-}
-const schema=senderTables();
-function readState(r,epoch,next={}){
+export function readState(r,epoch,next={}){
  noSidecars(r.path);
  const db=new DatabaseSync(r.path,{readOnly:true});
  try{
   db.exec('PRAGMA trusted_schema=OFF;PRAGMA query_only=ON;BEGIN');
   const all=q=>db.prepare(q).all();
-  assert.equal(all("SELECT 1 FROM sqlite_schema WHERE type='trigger'").length,0,'unknown trigger');
+  const modern=ledgerShape(db);
   assert.equal(all('PRAGMA integrity_check')[0].integrity_check,'ok');
   assert.deepEqual(all('PRAGMA foreign_key_check'),[]);
-  const modern=tbl(db).length>0;
-  assert.deepEqual(tbl(db),modern?schema:[],'unknown sender schema');
-  const indexes=all('PRAGMA index_list(mail)');
-  assert.equal(indexes.length,2,'unknown mail indexes');
-  for(const i of indexes){
-   const columns=db.prepare('SELECT name FROM pragma_index_info(?) ORDER BY seqno').all(i.name).map(x=>x.name);
-   if(i.origin==='pk')assert.deepEqual(columns,['key']);
-   else{
-    assert(!i.partial&&(modern?i.name==='mail_job_sender_seq'&&!i.unique:i.origin==='u'&&i.unique));
-    assert.deepEqual(columns,modern?['job','sender','seq']:['job','seq']);
-   }
-  }
   let used=false;
   for(const {key} of all('SELECT key FROM mail')){
    const {job,code,number}=parseKey(key);
@@ -113,6 +98,7 @@ function inspect(s,ix,f){
   legacyPending+=Object.keys(c.pending).length;
   Object.assign(expected,c.next);
  }
+ const staged=!!m&&m.backups.some(x=>x.staged===true);
  let unchanged=!!m&&m.backups.length===rows.length&&fp(m.counters)===fp(counters.map(ref))&&fp(m.tree)===fp(ref(tree));
  const states=ix.departments.map((d,i)=>{
   const r=rows[i],retired=retiredOffice(d.name);
@@ -131,8 +117,11 @@ function inspect(s,ix,f){
    const old=m.backups[i];
    assert(old.id===r.id&&old.file===d.file&&hex(old.digest)&&hex(old.sha256)&&
     Number.isSafeInteger(old.version)&&old.version>=0&&r.version>=old.version,'wrong backup');
+   const prepared=staged&&!retired;
+   assert(prepared?old.staged===true&&state.modern:old.staged===undefined,'inconsistent preparation');
    let exact=snapshot.digest===old.digest;
-   if(r.version===old.version)exact&&=r.sha256===old.sha256&&!state.modern;
+   if(r.version===old.version)exact&&=r.sha256===old.sha256&&state.modern===prepared;
+   else if(prepared)exact=false;
    else{
     const proof=sealed(r.path),operation=fp([m.cutoverId,state.modern?'migrate':'restore',old]);
     exact&&=(state.modern||phase==='read-only')&&proof.operation===operation&&r.version===old.version+(state.modern?1:2)&&
@@ -140,16 +129,18 @@ function inspect(s,ix,f){
    }
    if(retired||phase==='prepared')assert(exact,'migration order or content changed');
    unchanged&&=exact;
-  }else assert(!state.modern,'unexpected migration');
+  }else assert(!state.used,'sender records in legacy mode');
   return {...state,snapshot,retired,pairs};
  });
  const observed=observe({...ix,senderMode:m??{phase:'prepared',assignments:f.assignments,prior:f.prior}},[...rows,...counters]);
  const pending=observed.pending.length;
  if(!pending)assert.deepEqual(expected,next,'legacy counters disagree');
  if(phase==='prepared')assert(unchanged,'changed during migration');
- const allReady=states.every(x=>x.retired||x.modern),allLegacy=states.every(x=>!x.modern);
+ const active=states.filter(x=>!x.retired),remaining=ix.departments.filter((d,i)=>!states[i].retired&&!states[i].modern).map(d=>d.name);
+ const allReady=!remaining.length,allLegacy=active.every(x=>!x.modern);
+ const progress={activeCount:active.length,readyCount:active.length-remaining.length,remaining};
  const reversible=unchanged&&!pending&&!states.some(x=>x.used);
- return {states,phase,allReady,allLegacy,reversible,pending,legacyPending,senderPending:pending-legacyPending};
+ return {states,phase,allReady,allLegacy,progress,staged,reversible,pending,legacyPending,senderPending:pending-legacyPending};
 }
 async function current(io,receipts){
  const {rows}=await io.current(structuredClone(receipts));
@@ -205,15 +196,18 @@ export async function planCutover(io,input){
  const state=inspect(s,ix,f);
  const {phase,allReady,allLegacy,reversible,pending,legacyPending,senderPending}=state;
  fresh(f);
- if(action==='inspect')return {phase,allReady,allLegacy,reversible,legacyPending,senderPending};
+ if(action==='inspect')return {phase,allReady,allLegacy,...state.progress,reversible,legacyPending,senderPending};
  assert(!pending&&stopped(f)&&f.backupsVerified===true,'unresolved operation, backup or writer fence');
  if(['prepare','migrate','activate','resume'].includes(action)){
   assert(f.clientsReady===true&&f.directoryLegacyOnly===true,'clients not ready');
  }
  switch(action){
   case 'prepare':{
-   assert(phase==='legacy'&&allLegacy);
-   const assignments=f.assignments,origin=ref(base),backups=state.states.map(x=>x.snapshot);
+   assert(phase==='legacy'&&(allLegacy||allReady),'finish partial preparation first');
+   // Pin each starting shape inside the cutover digest. A short cutover never
+   // replaces an owner ledger, including when returning to legacy numbering.
+   const assignments=f.assignments,origin=ref(base),backups=state.states.map(x=>
+    x.modern?{...x.snapshot,staged:true}:x.snapshot);
    const cutoverId=fp([ix.lanes.epoch,origin,ref(tree),counters.map(ref),backups,assignments]);
    ix.lanes.schema=2;
    ix.senderMode={schema:1,phase:'prepared',legacyJob:'DEV-033',assignments,prior:assignments,
@@ -224,9 +218,9 @@ export async function planCutover(io,input){
   case 'activate':assert(phase==='prepared'&&allReady);m.phase='active';break;
   case 'pause':assert(['prepared','active'].includes(phase));m.pausedFrom=phase;m.phase='read-only';break;
   case 'resume':assert(phase==='read-only'&&m.pausedFrom==='active'&&allReady);delete m.pausedFrom;m.phase='active';break;
-  case 'restore':assert(phase==='read-only'&&reversible&&state.states[i].modern,'unsafe restore');break;
+  case 'restore':assert(phase==='read-only'&&!state.staged&&reversible&&state.states[i].modern,'unsafe restore');break;
   case 'rollback':
-   assert(phase==='read-only'&&reversible&&allLegacy,'unsafe rollback');
+   assert(phase==='read-only'&&reversible&&(state.staged?allReady:allLegacy),'unsafe rollback');
    ix.senderPrior=m.assignments;delete ix.senderMode;ix.lanes.schema=1;break;
  }
  const dir=mkdtempSync(join(dirname(remote.path),'cutover-')),path=join(dir,basename(remote.path));

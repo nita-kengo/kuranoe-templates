@@ -11,7 +11,7 @@ import {hash,bind,jobVersion,filename,appointmentDraft,handoverRequest,handoverC
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
 import {rememberRole} from './role.mjs';
 import {rejectConflict} from './workspace.mjs';
-import {verifyRoster} from './ledger-overview.mjs';
+import {verifyRoster,preparationSnapshot} from './ledger-overview.mjs';
 import {checkInitialSchema} from './sender-directory.mjs';
 import {verifySuccession,identify} from './handover-link.mjs';
 import {collectSample,includeSamples,periodTotals,allowReport,columns} from './efficiency.mjs';
@@ -19,6 +19,7 @@ import policy from './project-policy.cjs';
 import {senderCodes,parseKey} from './sender-id.mjs';
 import {senderRequest,verifySenderRow} from './sender-delivery.mjs';
 import {readSenderOverview} from './sender-overview.mjs';
+import {stagedLedger} from './sender-shape.mjs';
 export {registry,seal,officeCandidate,counter,proposal,sealed};
 function requireLegacy(ix,k){
  if(ix.senderMode)assert(k==='DEV-033'&&ix.senderMode.phase==='active','sender dispatch required');
@@ -83,6 +84,11 @@ export function hydrate(ix,d,r){
  }
  const row=summary({...d,version:r.version,sha256:r.sha256},dirname(r.path),true);
  assert.equal(row.sha256,r.sha256);
+ if(ix.lanes?.schema===1&&!ix.senderMode){
+  const staged=stagedLedger(r.path);
+  assert(!staged||!(d.retirement||d.name==='ThreadDeck'),'retired department changed');
+  return {row,pairs,staged};
+ }
  return {row,pairs};
 }
 const job=k=>typeof k==='string'&&/^[A-Z][A-Z0-9-]*-\d+$/.test(k);
@@ -220,6 +226,7 @@ export function migrate(s){
   const joined=collect(s);
   assert(!joined.pending.length,'delivery incomplete');
   const flat=parse(joined.path);
+  delete flat.senderPreparation;
   if(mode==='rollback')for(const [i,d] of ix.departments.entries()){
    const active=office(rows[i]);
    assert(!active||active.to===d.url,'unpublished office');
@@ -284,23 +291,27 @@ export function collect(s){
    if(hash(raw)===s.prior.digest&&prior.scope===scope&&Array.isArray(prior.parts))old=prior.parts;
   }catch{}
  }
- const parts=[];
+ const parts=[],staged=[];
  ix.urlIdPairs??=[];
  const seen=new Set(ix.urlIdPairs.map(x=>x.event));
  ix.departments=ix.departments.map((d,i)=>{
   const r=rows[i],k=json([d.name,r.id,r.version,r.backing,r.sha256]);
   let item;
-  if(r.backing&&old[i]?.k===k){
+  if(r.backing&&old[i]?.k===k&&(ix.lanes.schema!==1||typeof old[i].staged==='boolean')){
    live(r,d.library_file_id,d.file);
    assert(['-wal','-journal','-shm'].every(x=>!existsSync(r.path+x)),'open database');
    item=old[i];reused++;
   }else item={k,...hydrate(ix,d,r)};
+  staged.push(item.staged);
   parts.push(r.backing&&!item.row.pending&&!item.row.unchecked?item:null);
   for(const pair of item.pairs)if(!seen.has(pair.event)){seen.add(pair.event);ix.urlIdPairs.push(pair)}
   return item.row;
  });
  const dir=work(s.base.path),path=join(dir,name);
  totals(ix);
+ // This progress belongs to the disposable projection only. Ordinary
+ // snapshots, exports and the shared index must never receive a cached flag.
+ if(ix.lanes.schema===1)ix.senderPreparation=preparationSnapshot(ix,staged);
  if(ix.senderMode){
   const m=ix.senderMode;
   ix.senderOverview=readSenderOverview(ix,rows,senderCodes(ix.departments,m.assignments,m.prior));

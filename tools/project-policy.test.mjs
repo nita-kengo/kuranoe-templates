@@ -158,6 +158,35 @@ test('音声入力の句点は登録済みの単独合図に1個だけ。選択�
  assert.throws(()=>policy.compile(src.replace('「。」が1つ','「。」が2つ')),/正本参照/);
  assert.throws(()=>policy.compile(src.replace('「次の1件」','「次。」')),/正本参照/);
 });
+test('旧索引の事前移行は現任の次と業務改善室の巡回開始に限定し、一覧は進捗の照合のみ',()=>{
+ const who='業務改善室',owner='開発統括';
+ const plan=(text,who,options={})=>policy.plan(p,p.stamp,policy.classify(p,text,{...options,who}),who);
+ assert.doesNotMatch(p.prompt,/事前移行|senderMode/);
+ for(const word of ['次','二','次の1件。','次の送り状','次に進みましょう','２。 // メモ','次 // 20261216-123456-01234567']){
+  const r=plan(word,owner);
+  assert.equal(r.access,'owner');
+  assert.match(r.detail,/現任.*未受領0件.*自部署の台帳だけを事前移行.*lanes\.schema=1.*senderMode がない.*移行済みなら保存を省く.*版指定で保存・再読.*従来の案件別採番/);
+ }
+ const series=plan('順次進行。',who);
+ assert.equal(series.access,'series');
+ assert.match(series.detail,/自室の台帳だけを事前移行.*移行済みなら保存を省く.*最新の「1」を一度取得.*未受領0件を含む/);
+ assert.match(series.detail,/業務改善室自身.*ThreadDeck.*凍結中の部署.*除外.*未受領便数の降順.*同数は表示順.*10分以上.*再送せず/);
+ for(const [word,name] of [['1',who],['一覧',owner],['一',who]]){
+  const r=plan(word,name);
+  assert.equal(r.access,'read');
+  assert.match(r.detail,/事前移行の進捗.*未確認.*事前移行を含む台帳や状態の更新を行わない/);
+ }
+ for(const [word,options] of [['順次進行',{}],['２。',{awaitingNumber:true}],['次',{inEnvelope:true}],['次 // タグ',{quoted:true}]]){
+  assert.equal(plan(word,owner,options).access,'notify');
+ }
+ assert.match(policy.help(p,who),/自室を除き.*未移行.*10分以上/);
+ for(const [from,to] of [['現任の会話','任意の会話'],['自部署の台帳だけを事前移行','全台帳を事前移行'],
+  ['移行済みなら保存を省く','移行済みなら再保存する'],['最新の「1」を一度取得','前回の一覧を再利用'],
+  ['未受領0件を含む','未受領0件を除く'],['業務改善室自身と廃止した','廃止した'],
+  ['事前移行を含む台帳や状態の更新を行わない','照会中に事前移行する']]){
+  assert(src.includes(from));assert.throws(()=>policy.compile(src.replace(from,to)),/正本参照/);
+ }
+});
 test('R16 採番は索引の方式に従う。移行中の書込みを禁止し、発便や受領の権限を増やさない',()=>{
  const card=p.cards['送信'];
  assert.match(card,/lanes\.schema=1 で senderMode がない場合.*案件ごとに便番号を予約/);

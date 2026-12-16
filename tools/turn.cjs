@@ -191,14 +191,37 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   return inspect('check',cursor,previous,{stamp,text,
    options:{awaitingNumber:!!awaitingNumber,quoted:!!quoted,inEnvelope:!!inEnvelope}},memo);
  }
- async function begin(message,{stamp,...context}={},cursor,previous=[]){
+ async function begin(message,{stamp,...context}={},cursor,previous=[],recheck=false){
   if(!pkg.guides||!/^[a-f0-9]{64}$/.test(stamp))throw Error('正本参照・設定印または手順を確認');
   const started=Date.now();
   // A fresh full view is required to accept a contiguous inbox, including
   // previously seen letters. No additional subprocess or routing lookup.
   const memo={stamp,rememberOne:input.who==='業務改善室'&&/^[1１]。?(?:[ \t　]*\/\/[^\r\n\u2028\u2029]*)?$/u.test(module.exports.commandInput(message,input.who))};
-  const {plan,...first}=await forMessage(message,context,undefined,previous,stamp,memo);
+  let {plan,...first}=await forMessage(message,context,undefined,previous,stamp,memo);
   if(!plan?.version)throw Error('正本参照・自動処理停止。規則と確定版を照合してください');
+  // A reconnection (including end/after) must never initiate a migration.
+  // Only a new, authenticated owner command can stage this owner's file.
+  if(!recheck&&first.status==='checked'&&first.senderStage?.status==='required'&&
+     (first.command==='next'&&plan.access==='owner'||first.command==='series'&&plan.access==='series'&&input.who==='業務改善室')&&
+     !transition&&!acting&&!titleHint&&!input.pending&&!origin.appointment&&!origin.stopped&&
+     !origin.test&&!origin.revoked&&origin.conversationUrl===input.url&&
+     !context.quoted&&!context.inEnvelope&&(!first.alerts||first.alerts.status==='checked')){
+   const {quoted=false,inEnvelope=false,awaitingNumber=false}=context;
+   const stage=await host.stageOwner({...input,stamp,message:{stamp,
+    text:module.exports.commandInput(message,input.who),
+    options:{quoted:!!quoted,inEnvelope:!!inEnvelope,awaitingNumber:!!awaitingNumber}}});
+   if(!['verified','ready','deferred','skip'].includes(stage?.status)){
+    const error=Error('再照合が必要・台帳の事前移行');
+    error.stage=stage;throw error;
+   }
+   // Never let a delivery during staging disappear behind the earlier cursor.
+   delete memo.prior;
+   const {plan:verified,...fresh}=await forMessage(message,context,undefined,previous,stamp,memo);
+   if(fresh.status!=='checked'||fresh.command!==first.command||verified?.version!==plan.version||
+      ['verified','ready'].includes(stage.status)&&fresh.senderStage?.status!=='ready')
+    throw Error('再照合が必要・移行後の受信欄');
+   first={...fresh,senderStage:stage};
+  }
   if(first.command==='help'&&first.greeting){
    const lines=plan.detail.split('\n');
    if(lines[0]!==input.who+'です。')throw Error('名乗りの版を確認');
@@ -237,8 +260,8 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    " <<'SERIES'\n"+JSON.stringify({s,event})+"\nSERIES";
   return JSON.parse(await shell(cmd,16000));
  }
- async function seriesStart(stamp){
-  const first=await seriesStep({type:'start'});
+ async function seriesStart(stamp,refresh=false){
+  const first=await seriesStep({type:'start',refresh});
   if(first.status!=='need_list')return first;
   const v=await forMessage('1',{},undefined,[],stamp,{stamp,rememberOne:true});
   if(v.command!=='overview'||v.status!=='checked'||!v.savedOne?.complete||v.incomplete?.length)

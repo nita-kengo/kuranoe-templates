@@ -644,6 +644,92 @@ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
   const result=await collectLanes({base,tree,pins,who,url,ownerId});
   return result?{...result,base,tree}:{base,tree,path:base.path};
  };
+ // Owner-only preparation leaves numbering and delivery on their current
+ // route. Reclassify the actual turn and check the live office before any
+ // replacement. No request may provide a path, a plan or a second ledger.
+ save.stageOwner=async input=>{
+  const need=x=>{if(!x)throw Error('invalid owner preparation')};
+  const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+  let attempted=false,advanced=false,operation;
+  try{
+   const b=JSON.parse(JSON.stringify(input));
+   const {pins,who,url,ownerId,pending,confirmedUrl,stamp,message}=b;
+   checkSource(b,'stageOwner');
+   need(source?.kind==='manual'&&source.designatedOwner===who&&source.conversationUrl===url&&
+    !transition&&!source.acting&&!source.appointment&&!source.stopped&&!source.revoked&&!source.test&&
+    !source.quoted&&!source.inEnvelope&&!source.awaitingNumber&&!source.senderReceipt&&
+    !pending&&!b.titleHint&&(!confirmedUrl||confirmedUrl===url)&&hex(stamp)&&message?.stamp===stamp&&
+    typeof message.text==='string'&&who&&url&&ownerId&&pins?.idx&&pins.org&&
+    new Set([pins.idx,pins.org,ownerId]).size===3);
+   const binding={pins,who,url,ownerId,pending,confirmedUrl};
+   const route=await invoke('route',{...binding,privateDir,message});
+   need(route.plan?.version&&!route.plan.blocked);
+   if(route.command!=='next'&&!(route.command==='series'&&who==='業務改善室'))return {status:'skip'};
+   need(route.plan.access===(route.command==='next'?'owner':'series'));
+   await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
+   const ids=[pins.idx,pins.org,ownerId];
+   const [base,tree,ledger]=await group(ids);
+   const prepare=async payload=>JSON.parse(await shell(node+quote(codeDir+'/sender-stage.mjs')+
+    " <<'OWNER'\n"+JSON.stringify({...binding,source,stamp,message,base,tree,...payload})+"\nOWNER",6000));
+   const result=await prepare({ledger});
+   if(result.status==='skip')return {status:'skip'};
+   if(result.status==='deferred')return {status:'deferred',retry:false};
+   const latest=async()=>{
+    try{return await current([ledger,base,tree])}
+    catch(e){
+     // Only a proven newer owner version under the unchanged registry
+     // is a harmless race. Missing or contradictory evidence stops work.
+     if(e.message==='inputs changed, read again'){
+      const rows=await group(ids);
+      if([base,tree].every((r,i)=>rows[i].version===r.version&&rows[i].sha256===r.sha256)&&
+         Number.isSafeInteger(rows[2].version)&&rows[2].version>ledger.version){
+       const view=await invoke('view',{...binding,privateDir,source,base:rows[0],tree:rows[1],ledger:rows[2],
+        purpose:'next',series:route.command==='series'});
+       advanced=typeof view==='string';
+      }
+     }
+     throw e;
+    }
+   };
+   if(result.status==='ready'){await latest();return {status:'ready',version:ledger.version}}
+   need(result.status==='staged'&&hex(result.operation)&&typeof tools.mcp__codex_apps__library_replace_library_file==='function');
+   operation=result.operation;
+   const {plan}=result,p=plan.request,folder=ledger.path.slice(0,ledger.path.lastIndexOf('/')+1);
+   need(plan.phase==='lane'&&plan.action==='stageOwner'&&plan.before===ledger.sha256&&hex(plan.after)&&
+    p.library_file_id===ownerId&&p.expected_current_version===ledger.version&&
+    p.file.startsWith(folder)&&/^sender-stage-[A-Za-z0-9]{6}\/$/.test(p.file.slice(folder.length,p.file.lastIndexOf('/')+1))&&
+    p.file.split('/').pop()===ledger.path.split('/').pop());
+   const verify=async()=>{
+    checkSource(binding,'stageOwner');
+    const checked=await lane('validate',{plan,remote:ledger});
+    // A lost response must not lead to a second attempt at the same
+    // immutable version, even through a freshly opened host connection.
+    const lock=await python(`import hashlib
+root,data=json.load(sys.stdin)
+key=hashlib.sha256(json.dumps([data["id"],data["version"]]).encode()).hexdigest()
+p=os.path.join(root,"sender-stage-"+key+".json")
+try:
+ fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+except FileExistsError: print("unknown")
+else:
+ with os.fdopen(fd,"w") as f:
+  json.dump(data,f); f.flush(); os.fsync(f.fileno())
+ print("claimed")`,[privateDir,{id:ownerId,version:ledger.version,operation,before:plan.before,after:plan.after}]);
+    attempted=true;need(lock.trim()==='claimed');
+    return checked;
+   };
+   const saved=await writer({tools,read,latest,verify,log,mark},
+    {phase:'lane',remote:ledger,intent:{id:operation,action:'stageOwner'}});
+   need(saved.id===ownerId&&saved.sha256===plan.after&&saved.version===ledger.version+1);
+   const proof=await prepare({ledger:saved,expected:operation,previous:ledger});
+   need(proof.status==='ready'&&proof.operation===operation);
+   await current([base,tree,saved]);
+   return {status:'verified',operation,version:saved.version};
+  }catch{
+   if(attempted)return {status:'reconcile',operation,retry:false};
+   return {status:advanced?'deferred':'stopped',retry:false};
+  }
+ };
  // The operator supplies an authenticated lease provider when opening
  // this connection. A template, draft, chat, or ledger cannot install one.
  save.senderCutover=async input=>{

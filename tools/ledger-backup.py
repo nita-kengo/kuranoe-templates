@@ -66,8 +66,14 @@ def guard(old,new,verified=None):
             db.execute('PRAGMA trusted_schema=OFF')
             db.execute('ATTACH DATABASE ? AS candidate',((new/s['file']).resolve().as_uri()+'?mode=ro',))
             db.execute('PRAGMA query_only=ON')
+            # Inbox order is the mail rowid. Individual ledgers acquire
+            # sender tables before there is a senderMode in the index.
+            migrated='senderMode' in after or db.execute(
+                "SELECT 1 FROM main.sqlite_schema WHERE name='sender_delivery' "
+                "UNION ALL SELECT 1 FROM candidate.sqlite_schema WHERE name='sender_delivery' LIMIT 1"
+            ).fetchone()
             for table in TABLES:
-                cols='rowid,*' if table=='mail' and 'senderMode' in after else '*'
+                cols='rowid,*' if table=='mail' and migrated else '*'
                 q=f'SELECT {cols} FROM main.{table} EXCEPT SELECT {cols} FROM candidate.{table} LIMIT 1'
                 require(db.execute(q).fetchone() is None,'loss/change in '+name+' '+table)
             # Confirmed operations and historical progress deferrals are
@@ -95,8 +101,7 @@ def restore(archive,out,base=None):
         directory=json.loads(idx)
         if meta['kind']=='delta':
             require(base and digest((base/INDEX).read_bytes())==meta['baseHash'],'wrong full backup')
-            baseline=inspect(base)
-            parents=rows(baseline)
+            parents=rows(inspect(base))
         else:
             require(meta['kind'] in ('full','monthly'),'unknown backup type')
             parents={}
@@ -122,7 +127,9 @@ def restore(archive,out,base=None):
             require(digest(data)==r['sha256'],'restore mismatch '+name)
             (out/f).write_bytes(data)
         (out/INDEX).write_bytes(idx)
-        if parents and any(k in d for d in (baseline,directory) for k in ('senderMode','senderPrior')):
+        # A legacy index alone cannot tell whether a delta crosses a
+        # per-office migration. Recheck continuity against the full base.
+        if parents:
             guard(base,out)
         else:
             inspect(out)

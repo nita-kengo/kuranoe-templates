@@ -11,6 +11,7 @@ import {hash,bind,filename,inspect,inspectArchive,retiredOffice} from './work-le
 import {parseKey,senderCodes} from './sender-id.mjs';
 import {senderSchema,deferredProgress,verifySenderRow} from './sender-delivery.mjs';
 import {readSenderOverview} from './sender-overview.mjs';
+import {stagedLedger} from './sender-shape.mjs';
 const now=()=>new Date(Date.now()+32400000).toISOString().slice(0,19)+'+09:00';
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
 const save=(p,x)=>writeFileSync(p,JSON.stringify(x)+'\n',{flag:'wx'});
@@ -82,10 +83,15 @@ export function totals(idx){
 // anchors are removed. A delivered but still unconfirmed send is not a
 // commit. Deferred owner progress, on the other hand, must survive restore.
 const senderTables=db=>db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE name GLOB 'sender_*' ORDER BY name").all();
+// Migrating an empty sender registry in one ledger never changes the
+// numbering policy. An export may contain both shapes in this period.
+function checkLegacyLedger(path,name){
+ assert(!stagedLedger(path)||!retiredOffice(name),'retired ledger migrated');
+}
 function senderArchive(idx){
  const m=idx.senderMode;
  if(m===undefined){
-  assert(idx.senderOverview===undefined&&idx.senderEpoch===undefined,'missing sender registry');
+  assert((!idx.lanes||idx.lanes.schema===1)&&idx.senderOverview===undefined&&idx.senderEpoch===undefined,'missing sender registry');
   if(idx.senderPrior!==undefined)senderCodes(idx.departments,idx.senderPrior,idx.senderPrior);
   return;
  }
@@ -144,11 +150,12 @@ export function audit(index,dir){
  const idx=structuredClone(index),find=registry(idx),out=new Map(),incoming=new Map(),seen=new Map(),numbers={};
  const archive=senderArchive(idx);
  idx.departments=idx.departments.map(d=>{
+  if(!archive)checkLegacyLedger(join(dir,d.file),d.name);
   const row=summary(d,dir);assert.equal(d.sha256,row.sha256,d.name);
   const db=new DatabaseSync(join(dir,d.file),{readOnly:true});
   try{
    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
-   const modern=checkSenderArchive(db,d,idx.senderMode,archive);
+   const modern=archive&&checkSenderArchive(db,d,idx.senderMode,archive);
    const scan=db.prepare('SELECT key,job,seq,sender,digest,source,recipient,direction FROM route JOIN mail USING(key)');
    for(const r of typeof scan.iterate==='function'?scan.iterate():scan.all()){
     find(r.recipient);find(r.sender);
@@ -196,6 +203,7 @@ export function read(index,dir,owner,url){
  assert.equal(d.url,url,'conversation mismatch');
  const p=join(dir,d.file);
  assert.equal(sha(p),d.sha256,'version mismatch');
+ if(!index.senderMode)checkLegacyLedger(p,owner);
  return {...inspect(p,owner),mode:index.mode,updating:index.operation?.changes.some(x=>x.name===owner)||false};
 }
 function active(index,owner,url){
@@ -284,6 +292,7 @@ export function stage(index,dir,owner,url,req,output,actual){
  for(const n of names){
   const row=find(n),src=join(dir,row.file);assert.equal(sha(src),row.sha256,'stale '+n);
   copyFileSync(src,p(n));chmodSync(p(n),0o600);assert.equal(sha(p(n)),row.sha256);
+  if(!idx.senderMode&&!idx.lanes)checkLegacyLedger(p(n),n);
   inspect(p(n),n);
  }
  const actor=bind(owner,p(owner),idx.departments.filter(d=>d.appointed).map(d=>d.name));let key;
@@ -347,6 +356,7 @@ export function reconcile(index,dir,owner,url,id,live){
   if(v.version===c.version&&digest===c.before){missing.push(c.name);continue}
   assert(v.version===c.version+1&&digest===c.after,'unexpected update');
   assert(!missing.includes(owner),'outbox must be saved first');
+  if(!idx.senderMode)checkLegacyLedger(p,c.name);
   Object.assign(row,summary(row,dir,true),{version:v.version});
  }
  if(missing.length)return {missing};

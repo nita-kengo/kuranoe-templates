@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {saveOne,step} from './series.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {createHash} from 'node:crypto';
+import {saveOne,step,identify} from './series.mjs';
 import entry from './turn-call.cjs';
 import chatPost from './chat-post.cjs';
 const who='業務改善室';
@@ -167,4 +169,55 @@ test('廃止前に保存した一覧からもThreadDeckを除外し、残りの�
  const out=await k.driveSeries({perform:q=>client.series(q),reconnect:async()=>assert.fail('unexpected reconnect'),sleep:async ms=>x.advance(ms)});
  assert.equal(out.status,'completed');assert.equal(out.remaining,0);
  assert.deepEqual(b.visits,[link(2),link(3)]);assert.equal(b.clicks[1][1]-b.clicks[0][1],600000);
+});
+test('未受領便と未移行を合わせて一度ずつ、同数は一覧順。自部署・廃止・凍結・準備済みの0便は除外',t=>{
+ const x=fixture(t),v=list(5);
+ v.report.counts=[[name(1),1],[name(2),3],[name(3),0],[name(4),0],[name(5),0],[who,5],['ThreadDeck',0],['凍結',2]];
+ v.report.total.deliveries=11;
+ v.report.priority=[{name:name(4)}];
+ v.links.set(who,x.s.url);
+ v.report.senderPreparation={activeCount:6,readyCount:2,remaining:[name(2),name(3),name(4),who]};
+ assert.equal(saveOne(x.s,v,[{name:'凍結',frozen:true}]).complete,true);
+ assert.equal(x.call({type:'start'}).status,'need_list');
+ const {run,total}=x.call({type:'start',fetched:true});
+ assert.equal(total,4);
+ const baseline={count:1,digest:'d'.repeat(16)};
+ const order=[name(2),name(1),name(4),name(3)];
+ for(const [i,n] of order.entries()){
+  const open=x.call({type:'next',run}).task;
+  assert.equal(open.name,n);
+  if(i===0){
+   saveOne(x.s,list(0));
+   assert.equal(x.call({type:'start',refresh:true}).status,'blocked');
+  }
+  const send=x.call({type:'ready',run,token:open.token,baseline}).task;
+  const out=x.call({type:'posted',run,token:send.token,body:send.body,matches:1,before:baseline.digest});
+  if(i===order.length-1)assert.deepEqual(out.sent.map(r=>r.name),order);
+  else{assert.equal(out.ms,600000);x.advance(600000)}
+ }
+ assert.equal(x.call({type:'start',refresh:true}).status,'need_list');
+});
+test('旧一覧は一度だけ取り直す。移行状況未確認・矛盾・自スレのURLは投稿しない',t=>{
+ const x=fixture(t),v=list(1),scope=identify(x.s);
+ saveOne(x.s,v);
+ const db=new DatabaseSync(join(x.s.privateDir,'series',scope,'progress.sqlite'));
+ try{
+  const one=JSON.parse(db.prepare("SELECT data FROM saved WHERE k='one'").get().data);
+  delete one.schema;
+  one.rows=one.rows.map(({name,count,url,index})=>({name,count,url,index}));
+  const data=JSON.stringify(one);
+  db.prepare("UPDATE saved SET data=?,digest=? WHERE k='one'").run(data,createHash('sha256').update(scope+'one'+data).digest('hex'));
+ }finally{db.close()}
+ assert.equal(x.call({type:'start'}).status,'need_list');
+ assert.equal(x.call({type:'start',fetched:true}).status,'unavailable');
+ for(const bad of [null,{activeCount:1,readyCount:0,remaining:['不明']},{activeCount:2,readyCount:0,remaining:[name(1),name(1)]}]){
+  v.report.senderPreparation=bad;
+  assert.equal(saveOne(x.s,v).complete,false);
+  assert.equal(x.call({type:'start',fetched:true}).status,'unavailable');
+ }
+ v.report.senderPreparation={activeCount:1,readyCount:1,remaining:[]};
+ v.links.set(name(1),x.s.url);
+ saveOne(x.s,v);
+ assert.equal(x.call({type:'start',refresh:true}).status,'need_list');
+ assert.equal(x.call({type:'start',fetched:true}).reason,'直通先の重複');
 });

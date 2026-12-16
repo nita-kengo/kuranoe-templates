@@ -5,6 +5,10 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {bind,hash,filename,init} from './work-ledger.mjs';
 import {stage,audit,reconcile,read} from './direct-ledger.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {senderSchema} from './sender-delivery.mjs';
+import {migrateMail} from './sender-migration.mjs';
+import {stagedLedger} from './sender-shape.mjs';
 const a='開発統括',b='業務改善室',c='取締役会',z='ThreadDeck';
 const msg={action:'send',data:{caseId:'DEV-800',number:1,subject:'題',body:'内容',to:[b,c]}};
 function setup(t){
@@ -111,4 +115,35 @@ test('廃止宛ての単独送信、混在同報、再配信は全件無変更',
  assert.throws(()=>sender.deliver('DEV-800/1',z,path(z)),/廃止/);
  assert.deepEqual([a,b,c,z].map(n=>hash(readFileSync(path(n)))),before);
  assert.equal(prepare(idx,a,msg).operation.key,'DEV-800/1');
+});
+test('準備済み・未移行の双方に旧番号で同報し、返信と受領履歴を移行後も維持する',t=>{
+ const {dir,path,prepare,commit,check,live,idx}=setup(t);
+ let ix=idx;
+ function migrate(owner){
+  const db=new DatabaseSync(path(owner));
+  try{assert(migrateMail(db).changed);db.exec(senderSchema)}finally{db.close()}
+  const row=ix.departments.find(d=>d.name===owner);
+  row.version=++live[owner].version;
+  row.sha256=hash(readFileSync(path(owner)));
+ }
+ migrate(a);migrate(b);
+ const send=prepare(ix,a,msg);
+ for(const n of [a,b,c])commit(n);
+ ix=check(send,a).index;
+ assert.equal(send.operation.key,'DEV-800/1');
+ assert.deepEqual([a,b,c,z].map(n=>stagedLedger(path(n))),[true,true,false,false]);
+ for(const n of [b,c]){
+  const key=send.operation.key,digest=bind(n,path(n)).read(key).digest;
+  const receive=prepare(ix,n,{action:'receive',data:{key,digest,summary:'確認済み'}});
+  commit(n);ix=check(receive,n).index;
+ }
+ const reply=prepare(ix,c,{action:'send',data:{...msg.data,number:2,to:[a],parents:[send.operation.key]}});
+ commit(c);commit(a);ix=check(reply,c).index;
+ migrate(c);
+ assert.deepEqual(read(ix,dir,a,'c/'+a).pending.map(m=>m.key),['DEV-800/2']);
+ const result=audit(ix,dir);
+ assert.equal(result.received,2);assert.equal(result.pending,1);
+ assert.equal(result.senderMode,undefined);assert.deepEqual(result.nextNumbers,{'DEV-800':3});
+ migrate(z);
+ assert.throws(()=>audit(ix,dir),/retired ledger migrated/);
 });

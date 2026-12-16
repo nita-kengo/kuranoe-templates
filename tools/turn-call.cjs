@@ -90,7 +90,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
  async function connect(){
   const {binding,origin,privateDir,transferHelper,message,context}=state.options;
   turn=await open({tools,repo,revision,privateDir,binding,origin,transferHelper,effort});
-  session=await turn.begin(message,context,undefined,state.seen);
+  session=await turn.begin(message,context,undefined,state.seen,!!state.version);
   if(!session.version||!session.proof().cursor||state.version&&session.version!==state.version||
      state.command&&state.command!==session.view.command)throw Error('適用版・分類の不一致');
   state.version=session.version;
@@ -222,7 +222,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
      if(resumed.alerts||!resumed.sameInbox)out.recheck=resumed;
     }
     if(state.command==='series'&&out.status==='checked'){
-     out.series=await turn.seriesStart(state.options.context.stamp);
+     out.series=await turn.seriesStart(state.options.context.stamp,!!out.senderStage);
      if(out.series.status==='running')state.seriesRun=out.series.run;
     }
     return out;
@@ -432,6 +432,8 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    return out;
   }catch(e){
    if(!state)state={revision};
+   if(e?.stage&&['stopped','reconcile'].includes(e.stage.status))
+    return fault('stageOwner',e.stage);
    // Never serialize transport objects, stack traces or arbitrary errors.
    const safe=/^(発言元|正本参照|保護中|記録対象|受信結果|受信原文|適用版|自部署の処理指示|未処理便あり|受領未確認|再照合が必要)/u;
    const diagnostic=e?.diagnostic??(safe.test(e?.message)?e.message.slice(0,100):'検査または接続を確認');

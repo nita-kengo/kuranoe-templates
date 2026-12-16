@@ -18,7 +18,7 @@ const groups=[
  {roles:['backup'],files:['ledger-backup.py'],tests:['save-check','ledger-runtime','sender-backup']},
  {roles:['directory','publisher','risk','service','lab','signal','poll'],files:['ledger-alert.py','ledger-alert-host.cjs'],tests:['ledger-alert','save-check','inbox-check']},
  {roles:['signal','poll','directory','publisher','risk','service','lab'],files:['inbox-check.mjs','overview-check.mjs','ledger-files.cjs','ledger-files-session.mjs'],tests:['inbox-check','handover','ledger-overview','thread-inbox-overview','save-check']},
- {roles:gate.required.map(r=>r.role),files:['sender-id.mjs','sender-channel.cjs','sender-directory.mjs','sender-cutover-host.cjs','sender-channel.mjs','sender-cutover.mjs','sender-benchmark.mjs','sender-adapter.mjs','sender-migration.mjs','sender-delivery.mjs','sender-overview.mjs','ledger-runtime.mjs','work-ledger.mjs','direct-ledger.mjs','ledger-lanes.mjs','ledger-parallel.mjs','ledger-delta.mjs','thread-inbox.mjs','workspace.mjs','ledger-release.cjs','compat-check.mjs'],all:true}
+ {roles:gate.required.map(r=>r.role),files:['sender-shape.mjs','sender-stage.mjs','sender-id.mjs','sender-channel.cjs','sender-directory.mjs','sender-cutover-host.cjs','sender-channel.mjs','sender-cutover.mjs','sender-benchmark.mjs','sender-adapter.mjs','sender-migration.mjs','sender-delivery.mjs','sender-overview.mjs','ledger-runtime.mjs','work-ledger.mjs','direct-ledger.mjs','ledger-lanes.mjs','ledger-parallel.mjs','ledger-delta.mjs','thread-inbox.mjs','workspace.mjs','ledger-release.cjs','compat-check.mjs'],all:true}
 ];
 export function plan(paths){
  const tests=new Set(['compat-check.test.mjs','ledger-runtime.test.mjs']),roles=new Set();

@@ -48,14 +48,22 @@ function transaction(s,fn){
 }
 // Use the same priority-first order as formatOverview, then all unranked rows.
 // Incomplete responses replace the cache with an explicit unusable marker.
-export function saveOne(s,{report,links}){
+export function saveOne(s,{report,links},departments){
  const counts=new Map(report.counts.map(([name,count])=>[name,count]));
  const order=[...new Set([...report.priority.map(x=>x.name),...counts.keys()])];
- const rows=order.map((name,index)=>({name,count:counts.get(name),url:links.get(name)??null,index}));
- const complete=!!report.total&&!s.incomplete?.length&&counts.size===report.counts.length&&
+ const excluded=new Set([office,'ThreadDeck',...(report.closed??[]).map(x=>x.name)]);
+ for(const d of departments??[])if(d.retirement||d.frozen)excluded.add(d.name);
+ const prep=report.senderPreparation;
+ const pending=new Set(Array.isArray(prep?.remaining)?prep.remaining:[]);
+ const valid=prep===undefined||!!prep&&Array.isArray(prep.remaining)&&pending.size===prep.remaining.length&&
+  [...pending].every(n=>counts.has(n)&&(!excluded.has(n)||n===office))&&
+  Number.isSafeInteger(prep.readyCount)&&prep.readyCount>=0&&prep.activeCount===prep.readyCount+pending.size;
+ const rows=order.map((name,index)=>({name,count:counts.get(name),url:links.get(name)??null,index,
+  eligible:!excluded.has(name),needsStage:pending.has(name)}));
+ const complete=valid&&!!report.total&&!s.incomplete?.length&&counts.size===report.counts.length&&
   order.length===counts.size&&rows.every(x=>Number.isSafeInteger(x.count)&&x.count>=0)&&
   report.total.deliveries===rows.reduce((a,x)=>a+x.count,0);
- const snap={at:report.checked,complete,rows};
+ const snap={schema:2,at:report.checked,complete,rows};
  transaction(s,(_,write)=>write('one',snap));
  return {at:snap.at,complete,count:rows.length};
 }
@@ -136,17 +144,28 @@ export function step(s,event,clock=()=>[Date.now(),monotonic()]){
    if(old&&(old.status==='running'||old.uncertain))return {status:'blocked',previous:report(old)};
    const list=read('one');
    if(old?.unconfirmed?.length&&list?.at===old.at)return {status:'blocked',previous:report(old),reason:'投稿未確認の一覧・再送禁止'};
-   if(!list?.complete)return {status:event.fetched?'unavailable':'need_list'};
-   const queue=list.rows.filter(x=>x.name!=='ThreadDeck'&&x.count>0).sort((a,b)=>b.count-a.count||a.index-b.index);
+   // Old 'one' snapshots cannot distinguish ready departments from zero
+   // counts. Never discard 'current' or a prior uncertainty to refresh one.
+   if(list?.schema!==2||!list.complete||!Array.isArray(list.rows)||
+      !list.rows.every(x=>typeof x.eligible==='boolean'&&typeof x.needsStage==='boolean'))
+    return {status:event.fetched?'unavailable':'need_list'};
+   if(!event.fetched&&(event.refresh===true||list.rows.some(x=>x.needsStage)))return {status:'need_list'};
+   const queue=list.rows.filter(x=>x.eligible&&x.name!==office&&x.name!=='ThreadDeck'&&(x.count>0||x.needsStage))
+    .sort((a,b)=>b.count-a.count||a.index-b.index);
    const urls=queue.filter(x=>x.url).map(x=>x.url);
    const r={run:randomUUID(),revision:s.revision,at:list.at,source:event.fetched?'1':'saved',status:'running',
     queue,sent:[],unconfirmed:[],resets:0,last:old?.last??null,tick:old?.tick??null};
-   if(new Set(urls).size!==urls.length)end(r,'直通先の重複');
+   if(new Set(urls).size!==urls.length||urls.includes(s.url))end(r,'直通先の重複');
    if(!queue.length)end(r,null);
    write('current',r);
    return report(r);
   }
   if(!old||event.run!==old.run||old.revision!==s.revision)return {status:'stale',retry:false};
+  const target=old.queue[cursor(old)];
+  if(old.status==='running'&&event.type!=='report'&&(target?.name===office||target?.url===s.url)){
+   const blocked=end(old,'自スレ宛ての投稿禁止',true);
+   write('current',old);return blocked;
+  }
   const out=advance(old,event,now,tick);
   write('current',old);
   return out;

@@ -1362,22 +1362,25 @@ test('DEV-033 交代一括入口は再接続でも同じ原文を一度だけ届
 
 });
 
-test('順次進行の短い入口で数値一覧の保存と再利用、ヘルプ、固定後の再集計なしを確認',async t=>{
+test('順次進行の短い入口で数値一覧を保存し、準備中は開始前だけ再取得。固定後の再集計なし',async t=>{
  const f=await callFixture(t,'new'),{settings,x}=f,k=await f.make();
  const first=await k.begin('１。 // 保存する一覧のための長めのコメント',settings);
  assert.equal(first.command,'overview',JSON.stringify(first).slice(0,200));
  assert(first.savedOne?.complete,JSON.stringify(first.savedOne));assert.equal(first.savedOne.count,4);
+ assert.match(first.overview,/4部署中0部署が準備済み/);
+ assert.match(first.overview,/未移行の4部署　開発統括、取締役会、WalkHeading、業務改善室/);
  const end=await k.end();assert.equal(end.status,'checked');
  const info=await k.begin('--?//説明が必要',settings);assert.equal(info.command,'help');assert.match(info.detail,/順次進行、/);
  assert.equal((await k.series()).status,'stopped');await k.end();
  const begin=await k.begin('順次進行、　// 20261215-090000-12345678',settings);
  assert.equal(begin.command,'series',JSON.stringify(begin).slice(0,200));
- assert.equal(begin.series.source,'saved');assert.equal(begin.series.checked,end.savedOne.at);assert.equal(begin.series.total,2);
+ assert.equal(begin.series.source,'1');assert(begin.series.checked>=end.savedOne.at);assert.equal(begin.series.total,3);
  const reads=x.reads.length;
  const action=await f.reopen().series();
+ assert.equal(action.task.name,board);
  assert.match(action.task.body,/^次 \/\/ \d{8}-\d{6}-[A-F0-9]{8}$/);
  const r=await f.reopen().series({type:'error',token:action.task.token,reason:'draft'});
- assert.equal(r.status,'stopped');assert.equal(r.remaining,2);
+ assert.equal(r.status,'stopped');assert.equal(r.remaining,3);
  assert.equal(x.reads.length,reads);assert.deepEqual(x.writes,[]);
  assert.equal((await f.reopen().end()).pending,3);
 });
@@ -1385,8 +1388,8 @@ test('順次進行は初回だけ一覧を補い、一般部署と説明では�
  const f=await callFixture(t,'new'),k=await f.make();
  const a=await k.begin('順次進行。',f.settings);
  assert.equal(a.series?.source,'1',JSON.stringify(a).slice(0,180));
- assert.equal(a.series.total,2);const task=(await k.series()).task;
- assert.equal((await k.series({type:'error',reason:'cancel',token:task.token})).remaining,2);
+ assert.equal(a.series.total,3);const task=(await k.series()).task;
+ assert.equal((await k.series({type:'error',reason:'cancel',token:task.token})).remaining,3);
  await k.end();
  const g=await callFixture(t,'normal'),other=await g.make();
  const b=await other.begin('順次進行',g.settings);
@@ -1843,4 +1846,43 @@ test('後継の残部再開：同報途中で応答が途絶えたら停止し�
  assert.equal((await host.successorRecovery(resume)).status,'verified');
  assert.equal(x.map.get(first),saved);
  assert.deepEqual(x.writes,[first,...remaining,counter]);
+});
+
+test('現任の次は一回だけ自台帳を準備し、旧番号の配達と受領を維持する',async t=>{
+ const f=await callFixture(t,'normal'),{x,settings}=f,k=await f.make();
+ delete settings.binding.pending;
+ for(const [word,flags] of [['次',{quoted:true}],['二',{awaitingNumber:true}],['一覧',{}],['次の説明',{}],['次',{inEnvelope:true}]]){
+  const view=await k.begin(word,{...settings,...flags});
+  assert.equal(view.status,'checked');assert.equal(view.senderStage,undefined);await k.end();
+ }
+ assert.deepEqual(x.writes,[]);
+ const first=await k.begin('次 // 20261216-001122-12345678',settings);
+ assert.equal(first.senderStage?.status,'verified',JSON.stringify(first).slice(0,300));
+ assert.equal(first.pending,0);assert.deepEqual(x.writes,[app]);
+ assert.equal((await f.reopen().end()).pending,0);
+ const mail=await x.mail.send('DEV-701',app,'移行中','一部署のみ準備');
+ assert.equal(mail.status,'verified');assert.equal(mail.key,'DEV-701/4');
+ const again=f.reopen(),v=await again.begin('次。',settings);
+ assert.equal(v.senderStage?.status,'ready');assert.equal(v.pending,1);
+ assert.equal((await again.receive({[mail.key]:'旧番号を受領'})).status,'verified');
+ assert.equal((await again.end()).pending,0);
+ assert.equal(x.writes.filter(i=>i===app).length,3); // stage, delivery, receipt
+ assert.equal(read(x.map.get('idx').path).lanes.schema,1);
+ const audit=await again.begin('一覧',settings);
+ assert.deepEqual(audit.senderPreparation,{activeCount:4,readyCount:1,remaining:[lead,board,office]});
+ assert.equal((await again.end()).pending,0);
+ assert.equal(x.writes.filter(i=>i===app).length,3);
+});
+test('業務改善室の順次進行で自部署だけ準備し、未移行の空の宛先も含む。試験は送信前に打ち切る',async t=>{
+ const f=await callFixture(t,'new'),{x,settings}=f,k=await f.make();
+ delete settings.binding.pending;
+ const start=await k.begin('順次進行',settings);
+ assert.equal(start.senderStage?.status,'verified',JSON.stringify(start).slice(0,400));
+ assert.equal(start.series?.source,'1');assert.equal(start.series?.total,3);
+ assert.deepEqual(x.writes,[office]);assert.equal(start.pending,3);
+ const task=await k.series();
+ assert.equal(task.task.name,board);
+ assert.equal((await k.series({type:'error',reason:'cancel',token:task.task.token})).remaining,3);
+ assert.equal((await k.end()).pending,3);
+ assert.deepEqual(x.writes,[office]);
 });

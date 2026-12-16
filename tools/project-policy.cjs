@@ -9,10 +9,10 @@ const check=(ok,where)=>{if(!ok)throw Error('正本参照・自動処理停止 '
 const scopes='常時 着任 常時 着任 設定 実機 一覧 台帳 常時 一覧 送信 常時 常時 次 次 送信 着任 方針 常時 常時 順次進行 コマンド'.split(' ');
 const required=['名乗りを最初の一文 見出しより先に 現行担当記録 未確認を未登録と答えない 自スレ名 本人の最新指定 推測で名乗らない 全スレで常時 着手前・作業中・再開時 停止や本人への質問より先に 過去の会話 登録情報を照合 権限を別に確認','作業フォルダのハッシュ 他の識別値は収集しない 重複値だけ 現行担当記録 保存・再読後',
  '着手前 停止・範囲指定','追加の「次」は不要','設定先ごと 非公開 新規スレ','受付状況 自動デバッガ 返送漏れ',
- '現行URL リンク未確認','版・ハッシュ 代理受領 旧Google文書 未確定','単独 選択','全担当分 読み取り専用 0件扱いしない',
- '3案件 必須返信','回答前 未確認 月別受領履歴','単独 送り状本文','登録順 返信全文 保留','受領履歴 追加分',
+ '現行URL リンク未確認','版・ハッシュ 代理受領 旧Google文書 未確定','単独 選択','全担当分 読み取り専用 0件扱いしない 事前移行の進捗 未確認',
+ '3案件 必須返信','回答前 未確認 月別受領履歴','単独 送り状本文','登録順 返信全文 保留 現任 自部署の台帳だけを事前移行 版指定で保存・再読 従来の案件別採番','受領履歴 追加分',
  '予約 再読 未送信 下書き 継続して許可する 都度確認せず 停止・取消 完了せり lanes.schema=1 lanes.schema=2 senderMode.schema=1 senderMode.phase=active DEV-033 案件と送信元ごと 通常書き込みを禁止 親便のキー全体','初回 専用スレ 重複登録 会話一覧 会話ID・正式名・本人発言 確認中 既存届は再送しない 独立して照合','未反映 正本','代理受領 本人判断待ち 凍結解除',
- 'turn.begin 正本 〈組織図ID〉 〈索引ID〉','単独発言 順次進行 表示順 10分以上 再送せず','単独発言 コマンド --help --? 判定表'];
+ 'turn.begin 正本 〈組織図ID〉 〈索引ID〉','単独発言 順次進行 自室の台帳だけを事前移行 最新の「1」を一度取得 未受領0件を含む 業務改善室自身 凍結中の部署 表示順 10分以上 再送せず','単独発言 コマンド --help --? 判定表'];
 const byId=n=>'R'+String(n).padStart(2,'0');
 const stages={R01:'role',R21:'series',R22:'help',R09:'overview',R13:'next',R12:'start/end',R15:'after',R19:'protect',R14:'receive',R16:'send',R10:'read-only',R08:'bind'};
 function compile(source){
@@ -111,15 +111,15 @@ function compile(source){
  return {version:sha(JSON.stringify(hashes)),hashes,stamp,prompt,cards,program,trace};
 }
 const GRAMMAR={
- 'R21':'ba4cbed4892b1101d9677fcb8bd1c300b9dd3db77e23fe789cd559a8f6f27da7',
+ 'R21':'29a50b6be28d95b63c13d9709eae6b38f1414e5a2c14a44e32b75f7ad63add4c',
  'R22':'1034f409b5f3022903b5ce2bdc608aaa5ea9a1b38752e9b51a2a8005ec48cb2e',
 
  "R08": "7f6f0bcfee5a79a4ca76fd5f24604ad55a3e98e9a4c47ce609d585f93a79691a",
  "R09": "f14e405595277074269551582254fc592e9e762ec86b6f0cc8c8070ce2351bcb",
- "R10": "b9977c83d5a3154b467e36f55267fdb3714e316a9895a79a86210dd1db9a9357",
+ "R10": "9e00a24ec588b6f95cb417da2a96cdc8355449b26c824e80ee1de1e5ee172f95",
  "R12": "8ca8410dfd232e11a3d433329bf6efd2b5881b1a96ecd8722e9eef04762d06bb",
  "R13": "bfa813d897d98dda7944de52b8a82422577b863eb9e40f19b3baed4e47b14a55",
- "R14": "d14235c96ebba798b19a4907f6900d8809907c2c07ddb30c6c426ab47ae4919e",
+ "R14": "5eb214cb52092552f7923cf6053cab95e9cd0e5eb84d970c488b2543548aa529",
  "R15": "e12dc460730adbcd64af614f51f8bb5f6da4cf9a71a092bd6885207ce8b2ab2c",
  "R16": "7b40ef0afae5b2791caa49a40289dff8e762f4395ac030c553a8c7ff680eb502",
  "R19": "d6785e7effb0036b8447ef2fc860d216d4bd5f336a4509dd94ef19541db88edc"
@@ -160,8 +160,8 @@ function greeting(name){
  return name+'です。';
 }
 function help(p,who){
- const groups={overview:'一覧を表示',next:'自部署の未受領をすべて処理し、残件へ進む',
-  series:'未受領が多い順に各スレへ「次」を1回ずつ送信（10分以上の間隔）',help:'省略コマンドを表示'};
+ const groups={overview:'一覧と台帳の移行状況を表示',next:'旧索引では自部署の台帳を事前移行し、未受領をすべて処理して残件へ進む',
+  series:'自室を除き未受領が多い順に「次」を1回ずつ送信（旧索引では未移行の0件部署も対象、間隔は10分以上）',help:'省略コマンドを表示'};
  const intro=who?greeting(who)+'\n':'';
  return intro+Object.entries(groups).map(([command,label])=>{
   const words=Object.keys(p.program.routes).filter(s=>classify(p,s,{who})===command);

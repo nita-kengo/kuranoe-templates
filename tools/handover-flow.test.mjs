@@ -1,4 +1,4 @@
-// handover-reviewed 070df34bc7de4245bfa7390edfcaf879a787c32626abb15d67c2e8cba4b81479
+// handover-reviewed 60b0a7a3be21d474ec0dc9eaa7f036319bda0de0988c2cd149a5eaefdac4f7f7
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -86,7 +86,17 @@ test('手順の改訂漏れ・定型文の不一致・照合値だけの更新�
  const read=f=>readFileSync(resolve(import.meta.dirname,f),'utf8');
  checkHandover();
  for(const [f,word] of [['PROJECT-RULES.md','R17 着任'],['WORK-LEDGER.md','交代届の作成と照合\n'],
+  ['PROJECT-RULES.md','R13 の同義合図・R22 の識別子付き'],
+  ['PROJECT-RULES.md','自室の台帳だけを事前移行'],
+  ['WORK-LEDGER.md','事前移行で保存できるのは現任の自部署台帳1件だけ'],
+  ['WORK-LEDGER.md','業務改善室自身には投稿しない'],
+  ['WORK-LEDGER.md','schema 1 は自部署台帳の事前移行後も案件別'],
   ['WORK-LEDGER.md','移行中の draining、prepared、read-only'],
+  ['SENDER-MIGRATION.md','事前移行の途中では切替不可'],
+  ['SENDER-MIGRATION.md','未移行なら0件も含め'],
+  ['../COMMON-DEVELOPMENT.md','各部署の移行を代行しない'],
+  ['../START-HERE.md','自室と廃止部署は除き'],
+  ['../BACKUP-RESTORE.md','途中復旧では一覧を取り直さず'],
   ['../COMMON-DEVELOPMENT.md','新方式の通常便は案件と送信元ごとに'],
   ['../START-HERE.md','交代届など DEV-033 は数値キーを維持'],
   ['../BACKUP-RESTORE.md','送信元台帳の sender_delivery'],

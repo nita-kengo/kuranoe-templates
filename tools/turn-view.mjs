@@ -226,6 +226,14 @@ export async function view(s){
   persist(d,cursor+'.json',content);
   remember(s,stamp);
   const result={status:'checked',pending:letters.length,cursor,letters:letters.filter(l=>prior?.letters[l.key]!==l.digest)};
+  // hydrate already checked the entire schema against this exact sealed file.
+  // This flag only avoids an unnecessary host call. Never use it as authority.
+  if((s.purpose==='next'||s.series)&&!s.officeKey&&!s.pending&&!s.local?.titleHint){
+   const ix=get(base.path),owner=ix.departments.find(d=>d.name===s.who);
+   if(ix.lanes?.schema===1&&!ix.senderMode&&!ix.operation&&!owner?.frozen&&
+      !owner?.retirement&&!owner?.handoverPending&&!retiredOffice(s.who))
+    result.senderStage={status:cx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sender_delivery'").get()?'ready':'required'};
+  }
   // A new handover survives a lost host session. This hint is never an
   // appointment or authorization. It is scoped to the published successor.
   const activeOffice=['check','next','resume'].includes(s.purpose)&&s.source?.kind==='manual'&&
@@ -333,16 +341,19 @@ export async function view(s){
   }
   if(s.purpose==='overview'){
    if(s.incomplete?.length)result.incomplete=s.incomplete;
-   const current=overview(get(s.projection??base.path),readFileSync(tree.path,'utf8'),{stamp:{idx:base,org:tree}});
+   const snapshot=get(s.projection??base.path);
+   const current=overview(snapshot,readFileSync(tree.path,'utf8'),{stamp:{idx:base,org:tree}});
    if(s.local?.rememberOne&&s.who==='業務改善室'){
     checkOffice(s,ledger);
-    result.savedOne=saveOne(s,current);
+    result.savedOne=saveOne(s,current,snapshot.departments);
    }
    result.overview=formatOverview(current,{owner:s.who,pending:letters.length,letters});
    // Compare only after rebuilding the live view. Both the projection time
    // (asOf) and the display time change on a read. Keep actual due dates,
    // all deadline bands (including lower-ranked jobs) and every warning.
    const {checked,asOf,...report}=current.report;
+   if(report.senderPreparation!==undefined)
+    result.senderPreparation=result.incomplete?null:report.senderPreparation;
    result.overviewChecked=checked;
    if(!result.incomplete&&report.total&&result.savedOne?.complete!==false&&
       report.warnings.every(([,why])=>why==='リンク未確認')){

@@ -2,16 +2,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {mkdtempSync,rmSync,copyFileSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
+import {mkdtempSync,rmSync,copyFileSync,readFileSync,writeFileSync,existsSync,chmodSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {bind,init,filename,hash} from './work-ledger.mjs';
 import {audit,stage} from './direct-ledger.mjs';
-import {counterName,migrate} from './ledger-lanes.mjs';
+import {counterName,migrate,seal} from './ledger-lanes.mjs';
 import {directoryDigest,render} from './workspace.mjs';
 import {senderSchema,sendBySender,recoverBySender} from './sender-delivery.mjs';
 import {migrateMail} from './sender-migration.mjs';
+import {stagedLedger} from './sender-shape.mjs';
+import {stageOwner} from './sender-stage.mjs';
+import {watchReport,watchStep} from './save-check.mjs';
+import watch from './ledger-watch.cjs';
+import policy from './project-policy.cjs';
 
 const [a,b,x,spare]=['開発統括','業務改善室','取締役会','試験室'];
 const names=[a,b,x,spare],index='Kuranoe-Work-Index.json',job='DEV-048',epoch=hash('fixture');
@@ -19,7 +24,7 @@ const id=n=>'id-'+n,code=n=>'ABXY'[names.indexOf(n)],key=n=>job+'/'+code(n)+'1';
 const sha=p=>hash(readFileSync(p)),load=dir=>JSON.parse(readFileSync(join(dir,index)));
 const save=(p,data)=>writeFileSync(p,JSON.stringify(data));
 const backup=(...args)=>execFileSync('python3',['-I',join(import.meta.dirname,'ledger-backup.py'),...args],{stdio:'pipe'});
-function fixture(t){
+function fixture(t,prepared=names){
  const root=mkdtempSync(join(tmpdir(),'sender-backup-'));
  t.after(()=>rmSync(root,{recursive:true,force:true}));
  const at=f=>join(root,f),path=n=>at(filename(n)),actor=n=>bind(n,path(n),names);
@@ -54,7 +59,7 @@ function fixture(t){
  }
  const previous=snapshot(false);
  save(join(previous,'manifest.json'),{indexVersion:1});
- for(const n of names)edit(n,db=>{migrateMail(db);db.exec(senderSchema)});
+ for(const n of prepared)edit(n,db=>{migrateMail(db);db.exec(senderSchema)});
  const host={read,authorize:()=>true,resolve:id,seal:()=>true,
   commit({owner,expected,path:src,phase}){
    if(host.interrupt&&phase==='confirm')throw Error('pause before confirmation');
@@ -66,8 +71,88 @@ function fixture(t){
   assert.equal(r.status,host.interrupt?'reconcile':'verified');
   return ()=>recoverBySender(host,{...scope,mode:'finish',operation:r.operation});
  };
- return {at,snapshot,previous,send,host,edit,actor,assignments,touch};
+ const evidence=()=>({base:receipt('idx',at(index)),tree:receipt('org',org),pins:{idx:'idx',org:'org'},
+  who:a,ownerId:id(a),url:departments[0].url,rows:names.map(read),counters});
+ return {at,snapshot,previous,send,host,edit,actor,assignments,touch,evidence};
 }
+// Only the owner's file advances. Keep the initial anchor and both counters
+// fixed across all preparations and the old-format receipt.
+function legacyFixture(t){
+ const f=fixture(t,[]),base=f.evidence().base;
+ const change=(owner,fn)=>{
+  const prev=f.host.read(owner);
+  fn();
+  const {id,version,path}=f.host.read(owner);
+  seal(path,{id,version,owner,epoch,previous:prev.sha256,operation:hash(owner+version),pairs:[]});
+ };
+ const prepare=who=>{
+  const {base,tree,pins}=f.evidence(),ledger=f.host.read(who),stamp=policy.current().stamp;
+  const url=JSON.parse(readFileSync(base.path)).departments.find(d=>d.name===who).url;
+  const s={base,tree,pins,ledger,who,ownerId:id(who),url,stamp,message:{stamp,text:'次',options:{}},
+   source:{kind:'manual',designatedOwner:who,conversationUrl:url}};
+  const result=stageOwner(s);
+  assert.equal(result.status,'staged');
+  copyFileSync(result.plan.request.file,ledger.path);chmodSync(ledger.path,0o600);f.touch(who);
+  assert.deepEqual(stageOwner({...s,ledger:f.host.read(who)}),{status:'ready'});
+ };
+ const plan=()=>{
+  const s=f.evidence();assert.deepEqual(s.base,base);
+  return {...s,proofs:[...s.rows,...s.counters]};
+ };
+ const snapshot=()=>migrate({...plan(),expected:base.version,mode:'export'}).dir;
+ return {...f,plan,prepare,change,snapshot};
+}
+test('旧索引のまま順次準備し、混在時の完全版と全員準備後の差分から受領履歴を復元できる',t=>{
+ const f=legacyFixture(t),{at}=f;
+ f.prepare(x);
+ const mixed=f.snapshot();
+ assert.deepEqual(names.map(n=>stagedLedger(join(mixed,filename(n)))),[false,false,true,false]);
+ assert.equal(load(mixed).senderMode,undefined);
+ backup('save','full',mixed,f.previous,f.previous,'1',at('mixed.zip'));
+ backup('restore',at('mixed.zip'),at('base'));
+ f.change(x,()=>{
+  const inbox=f.actor(x),k=job+'/1';
+  assert(inbox.receive(k,'確認済み',inbox.read(k).digest));f.touch(x);
+ });
+ for(const n of [a,b,spare])f.prepare(n);
+ const ready=f.snapshot(),ix=load(ready);
+ assert.equal(ix.senderMode,undefined);assert.equal(ix.senderOverview,undefined);
+ assert.deepEqual(ix.nextNumbers,{[job]:2});assert.equal(ix.pending,0);assert.equal(ix.received,1);
+ backup('save','delta',ready,at('base'),at('base'),'1',at('ready.zip'));
+ backup('restore',at('ready.zip'),at('restored'),at('base'));
+ for(const [src,dst] of [[mixed,at('base')],[ready,at('restored')]])
+  for(const file of [index,...names.map(filename)])assert.deepEqual(readFileSync(join(src,file)),readFileSync(join(dst,file)));
+ f.change(x,()=>f.edit(x,db=>db.exec('UPDATE mail SET rowid=rowid+10')));
+ const reordered=f.snapshot();
+ assert.throws(()=>backup('save','full',reordered,at('restored'),at('base'),'1',at('bad.zip')),/loss\/change.*mail/);
+ assert(!existsSync(at('bad.zip')));
+});
+test('監視は旧索引と準備済み台帳の版差を許し、旧採番の報告を維持して異常な表は拒否する',async t=>{
+ const f=legacyFixture(t);
+ const assess=()=>watchStep(f.plan());
+ const tick=()=>watch.tick({save:{observeReservation:assess},input:{who:a},
+  load:()=>({state:watch.empty(),version:0}),commit:()=>assert.fail('unexpected alert')});
+ assert.equal(assess().phase,'clear');
+ f.prepare(a);
+ assert.equal((await tick()).status,'checked');
+ const s=f.plan(),event={key:'alert',owner:b,closed:'access_restored',detectedAt:1};
+ const report=watchReport({...s,ledger:s.rows[0],event,number:2});
+ assert.equal(report.status,'ready');assert.equal(report.request.data.number,2);
+ assert.equal(assess().phase,'clear');
+ for(const n of [b,x,spare])f.prepare(n);
+ assert.equal((await tick()).status,'checked');
+ f.change(b,()=>f.edit(b,db=>db.exec('DROP TABLE sender_deferred_progress')));
+ assert.throws(assess);
+ assert.throws(f.snapshot);
+});
+test('旧索引に新方式の確定便や未確認の発行記録を混ぜても監査・保存できない',async t=>{
+ const f=fixture(t);
+ await f.send(a);
+ assert.throws(()=>f.snapshot(false));
+ const prepared=fixture(t,[a]);
+ prepared.edit(a,db=>db.exec("INSERT INTO sender_delivery VALUES('unverified','DEV-048','A',1,'DEV-048/1','{}','pending','t',NULL)"));
+ assert.throws(()=>prepared.snapshot(false));
+});
 test('正式な書出しで旧1・A1・B1と保留中の進捗を完全保存し、受領後の差分を復元する',async t=>{
  const f=fixture(t),{at,host}=f;
  await f.send(a);
