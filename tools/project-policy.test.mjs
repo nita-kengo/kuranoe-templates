@@ -158,6 +158,21 @@ test('音声入力の句点は登録済みの単独合図に1個だけ。選択�
  assert.throws(()=>policy.compile(src.replace('「。」が1つ','「。」が2つ')),/正本参照/);
  assert.throws(()=>policy.compile(src.replace('「次の1件」','「次。」')),/正本参照/);
 });
+test('R16 採番は索引の方式に従う。移行中の書込みを禁止し、発便や受領の権限を増やさない',()=>{
+ const card=p.cards['送信'];
+ assert.match(card,/lanes\.schema=1 で senderMode がない場合.*案件ごとに便番号を予約/);
+ assert.match(card,/lanes\.schema=2 で senderMode\.schema=1 かつ senderMode\.phase=active.*DEV-033 だけ.*案件と送信元ごと/);
+ assert.match(card,/その他の移行段階では通常書き込みを禁止/);
+ assert.match(card,/親便のキー全体.*受領・実行の権限は変わらない/);
+ assert.doesNotMatch(p.prompt,/senderMode|lanes\.schema/);
+ for(const token of ['DEV-700/AB1','DEV-033/1','senderMode.phase=active'])
+  assert.equal(policy.classify(p,token),'other');
+ for(const [from,to] of [['senderMode.phase=active','senderMode.phase=prepared'],
+  ['DEV-033 だけ','全便'],['通常書き込みを禁止','通常書き込みを許可'],
+  ['送信控えと同時に予約を保存','宛先の台帳で予約を保存']]){
+  assert(card.includes(from));assert.throws(()=>policy.compile(src.replace(from,to)),/正本参照/);
+ }
+});
 test('組織図更新は取締役会への名乗り付き一行のみ。完了通知・引用・便・別部署では起動しない',()=>{
  const who='取締役会',name='◯【担当】アプリ基盤プロジェクト14',msg=name+'スレ、引継いたします。更新願います。';
  assert.equal(classifyCommand(msg,{who}),'directory');

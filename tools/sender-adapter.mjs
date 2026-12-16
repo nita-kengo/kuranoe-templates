@@ -30,20 +30,38 @@ function inspectFile(r,fn){
 const clock=expiresAt=>assert(Number.isSafeInteger(expiresAt)&&Date.now()<expiresAt,'expired request');
 function scopeCheck({binding:b,origin:o,stamp,expiresAt},input){
  clock(expiresAt);
- assert(stamp===policy.current().stamp&&b?.pins?.idx&&b.pins.org&&b.ownerId&&b.who&&!b.titleHint&&
-  o?.kind==='manual'&&o.designatedOwner===b.who&&direct(o.conversationUrl)&&direct(b.url)&&
+ assert(stamp===policy.current().stamp&&b?.pins?.idx&&b.pins.org&&b.ownerId&&b.who&&!b.titleHint&&o&&direct(b.url)&&
   !o.stopped&&!o.revoked&&!o.appointment&&!o.test&&!o.quoted&&!o.inEnvelope&&!o.awaitingNumber);
- const h=o.succession;
+ const h=o.succession,r=o.senderReceipt;
+ if(o.kind==='scheduled'){
+  const {plan:p,run:t}=o,valid=x=>typeof x==='string'&&x.trim().length>0;
+  assert(input.mode==='send'&&permitted(input,['mode','draft'])&&input.draft&&
+   !h&&!r&&!o.acting&&!b.pending&&(b.confirmedUrl===undefined||b.confirmedUrl===b.url)&&
+   valid(p?.taskId)&&valid(t?.runId)&&t.taskId===p.taskId&&
+   valid(b.who)&&p.owner===b.who&&t.owner===b.who&&p.targetUrl===b.url&&t.conversationUrl===b.url&&
+   valid(b.ownerId)&&p.ownerId===b.ownerId&&
+   (o.conversationUrl===undefined||o.conversationUrl===b.url)&&
+   (o.designatedOwner===undefined||o.designatedOwner===b.who));
+  return;
+ }
+ assert(o.kind==='manual'&&o.designatedOwner===b.who&&direct(o.conversationUrl));
  if(input.mode==='send'){
-  assert(permitted(input,['mode','draft','progress'])&&input.draft&&!h);
-  if(o.acting)assert(o.acting===true&&b.pending===true&&!b.confirmedUrl&&o.conversationUrl!==b.url);
-  else assert(!b.pending&&b.url===o.conversationUrl&&(b.confirmedUrl===undefined||b.confirmedUrl===b.url));
+  assert(permitted(input,['mode','draft','progress'])&&input.draft&&!h&&!r);
  }else{
   assert(permitted(input,['mode','operation'])&&['inspect','resume','finish'].includes(input.mode)&&hex(input.operation));
-  assert(h&&!o.acting&&b.pending===true&&!b.confirmedUrl&&h.ownerId===b.ownerId&&
-   (h.expectedOffice===null||hex(h.expectedOffice))&&o.conversationUrl!==b.url&&
-   h.observation?.opened?.userMatched===true&&!h.observation.opened.quoted&&!h.observation.opened.forwarded);
+  if(h){
+   assert(!r&&!o.acting&&b.pending===true&&!b.confirmedUrl&&h.ownerId===b.ownerId&&
+    (h.expectedOffice===null||hex(h.expectedOffice))&&o.conversationUrl!==b.url&&
+    h.observation?.opened?.userMatched===true&&!h.observation.opened.quoted&&!h.observation.opened.forwarded);
+   return;
+  }
+  // A host-owned receipt from this conversation only authorizes looking up
+  // a prior operation. Never reserve when the source row cannot be proved.
+  assert(r&&r.owner===b.who&&r.ownerId===b.ownerId&&r.conversationUrl===o.conversationUrl&&
+   r.operation===input.operation&&r.request);
  }
+ if(o.acting)assert(o.acting===true&&b.pending===true&&!b.confirmedUrl&&o.conversationUrl!==b.url);
+ else assert(!b.pending&&b.url===o.conversationUrl&&(b.confirmedUrl===undefined||b.confirmedUrl===b.url));
 }
 function ordinary(d){
  // Keep the whole directory case on the former route during cutover.
@@ -81,7 +99,7 @@ export async function dispatchSender(io,scope,input){
    const verified=hydrate(ix,department(name),r);
    inspectFile(r,()=>{});
    if(name===owner){
-    if(mode==='send'){
+    if(!o.succession){
      assert(!department(owner).handoverPending||o.acting);
      checkOffice(s,r);
     }else{
@@ -106,6 +124,7 @@ export async function dispatchSender(io,scope,input){
    });
    const r=original.request;
    assert(r.owner===owner&&r.ownerId===ownerId&&r.code===code&&r.epoch===epoch);
+   if(!o.succession)assert.deepEqual(o.senderReceipt.request,r);
    assert.deepEqual(r.recipientIds,r.draft.to.map(n=>department(n).library_file_id));
   }
   const draft=original?.request.draft??input.draft;
@@ -133,7 +152,7 @@ export async function dispatchSender(io,scope,input){
   };
   const identity={owner,ownerId,code,epoch};
   const host={
-   deferProgress:recovery,
+   deferProgress:!!o.succession,
    resolve:n=>department(n).library_file_id,
    authorize:async ctx=>{
     if(!await authorize(ctx))return false;

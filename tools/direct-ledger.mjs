@@ -8,6 +8,9 @@ import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 import {hash,bind,filename,inspect,inspectArchive,retiredOffice} from './work-ledger.mjs';
+import {parseKey,senderCodes} from './sender-id.mjs';
+import {senderSchema,deferredProgress,verifySenderRow} from './sender-delivery.mjs';
+import {readSenderOverview} from './sender-overview.mjs';
 const now=()=>new Date(Date.now()+32400000).toISOString().slice(0,19)+'+09:00';
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
 const save=(p,x)=>writeFileSync(p,JSON.stringify(x)+'\n',{flag:'wx'});
@@ -75,22 +78,89 @@ export function totals(idx){
  assert.equal(idx.received+idx.pending,idx.deliveries);
  idx.recorded=now();return idx;
 }
+// An exported sender snapshot keeps the epoch even after the live lane
+// anchors are removed. A delivered but still unconfirmed send is not a
+// commit. Deferred owner progress, on the other hand, must survive restore.
+const senderTables=db=>db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE name GLOB 'sender_*' ORDER BY name").all();
+function senderArchive(idx){
+ const m=idx.senderMode;
+ if(m===undefined){
+  assert(idx.senderOverview===undefined&&idx.senderEpoch===undefined,'missing sender registry');
+  if(idx.senderPrior!==undefined)senderCodes(idx.departments,idx.senderPrior,idx.senderPrior);
+  return;
+ }
+ assert(m?.schema===1&&Array.isArray(m.prior)&&['prepared','active','draining','read-only'].includes(m.phase),'invalid sender registry');
+ const codes=senderCodes(idx.departments,m.assignments,m.prior);
+ if(idx.senderPrior!==undefined)senderCodes(idx.departments,m.assignments,idx.senderPrior);
+ const epoch=idx.lanes?.epoch??idx.senderEpoch;
+ assert(typeof epoch==='string'&&/^[a-f0-9]{64}$/.test(epoch)&&
+  (!idx.lanes||idx.lanes.schema===2)&&(idx.senderEpoch===undefined||idx.senderEpoch===epoch),'missing sender epoch');
+ // A later appointment may extend the registry. It cannot rewrite any of
+ // the assignments or backup references frozen at the original cutover.
+ if(m.cutoverId!==undefined||m.initialAssignments!==undefined||m.backups!==undefined){
+  assert(m.legacyJob==='DEV-033'&&m.backups.length>0&&m.backups.length<=idx.departments.length&&
+   m.initialAssignments.length>=m.backups.length&&m.cutoverId===hash(JSON.stringify(
+    [epoch,m.origin,m.tree,m.counters,m.backups,m.initialAssignments])),'sender cutover mismatch');
+  assert.deepEqual(m.assignments.slice(0,m.initialAssignments.length),m.initialAssignments,'cutover assignment changed');
+  assert.deepEqual(m.assignments,m.prior,'sender baseline changed');
+  for(const old of m.backups){
+   const d=idx.departments.find(x=>x.library_file_id===old.id);
+   assert(d&&old.file===d.file&&old.version<=d.version&&(old.version!==d.version||old.sha256===d.sha256),'cutover reference changed');
+  }
+ }
+ const db=new DatabaseSync(':memory:');
+ try{db.exec(senderSchema);return {codes,epoch,tables:senderTables(db)}}finally{db.close()}
+}
+function checkSenderArchive(db,d,mode,archive){
+ const tables=senderTables(db);
+ if(!tables.length){
+  assert(mode?.phase!=='active'||(retiredOffice(d.name)&&d.retirement?.date==='2026-12-15'),'incomplete sender migration');
+  assert(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='mail_job_sender_seq'").get(),'incomplete sender migration');
+  return false;
+ }
+ assert(archive&&!retiredOffice(d.name),'unexpected sender tables');
+ assert.deepEqual(tables,archive.tables,'unknown sender schema');
+ assert(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger'").get(),'unexpected sender trigger');
+ const indexes=db.prepare('PRAGMA index_list(mail)').all();
+ const columns=i=>db.prepare('SELECT name FROM pragma_index_info(?) ORDER BY seqno').all(i.name).map(x=>x.name).join(',');
+ assert(indexes.length===2&&indexes.some(i=>i.origin==='pk'&&columns(i)==='key')&&
+  indexes.some(i=>i.name==='mail_job_sender_seq'&&!i.unique&&!i.partial&&columns(i)==='job,sender,seq'),'unmigrated mail');
+ assert(!db.prepare("SELECT 1 FROM sender_delivery WHERE phase!='confirmed' OR json_extract(request,'$.epoch') IS NOT ? LIMIT 1").get(archive.epoch),
+  'unconfirmed sender delivery or wrong epoch');
+ assert(!db.prepare('SELECT 1 FROM sender_delivery GROUP BY job,code HAVING count(*)!=max(seq) LIMIT 1').get(),'sender sequence gap');
+ const deferred=new Set(deferredProgress(db).map(p=>p.operation));
+ for(const {key,operation} of db.prepare("SELECT key,operation FROM sender_delivery WHERE json_extract(request,'$.progress') IS NOT NULL").all()){
+  if(deferred.has(operation))continue;
+  const {request:{progress:p}}=verifySenderRow(db,key);
+  const j=db.prepare('SELECT * FROM journal WHERE event=?').get('job:'+p.event);
+  const fields=[p.state,p.decision,p.next,p.assignee||d.name,p.hold,p.resume,p.artifact].map(x=>x??null);
+  assert(j&&j.job===p.job&&j.kind===p.kind&&j.source==='owner'&&j.original===JSON.stringify({text:p.text,fields}),
+   'missing sender progress or deferral');
+ }
+ return true;
+}
 // Full audit is for migration and recovery. Normal updates read only the participating ledgers.
 export function audit(index,dir){
  const idx=structuredClone(index),find=registry(idx),out=new Map(),incoming=new Map(),seen=new Map(),numbers={};
+ const archive=senderArchive(idx);
  idx.departments=idx.departments.map(d=>{
   const row=summary(d,dir);assert.equal(d.sha256,row.sha256,d.name);
   const db=new DatabaseSync(join(dir,d.file),{readOnly:true});
   try{
+   db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
+   const modern=checkSenderArchive(db,d,idx.senderMode,archive);
    const scan=db.prepare('SELECT key,job,seq,sender,digest,source,recipient,direction FROM route JOIN mail USING(key)');
    for(const r of typeof scan.iterate==='function'?scan.iterate():scan.all()){
-    find(r.recipient);find(r.sender);assert.equal(r.key,r.job+'/'+r.seq);
+    find(r.recipient);find(r.sender);
+    const {job,code,number}=parseKey(r.key);
+    assert(job===r.job&&number===r.seq,'mail key mismatch');
+    if(code===null)numbers[job]=Math.max(numbers[job]||1,number+1);
+    else assert(modern&&archive.codes[r.sender]===code&&job!=='DEV-033','unverified sender');
     const sig=JSON.stringify([r.sender,r.digest,r.source]);
     if(seen.has(r.key))assert.equal(seen.get(r.key),sig,'nonunique number');
     seen.set(r.key,sig);
     const k=JSON.stringify([r.key,r.recipient]),m=r.direction==='in'?incoming:out;
     assert(!m.has(k));m.set(k,sig);
-    numbers[r.job]=Math.max(numbers[r.job]||1,r.seq+1);
    }
   }finally{db.close()}
   return row;
@@ -98,6 +168,13 @@ export function audit(index,dir){
  assert.deepEqual(incoming,out,'delivery mismatch');
  idx.nextNumbers=numbers;
  assert.equal(totals(idx).letters,seen.size);
+ if(archive){
+  const rows=idx.departments.map(d=>({id:d.library_file_id,version:d.version,sha256:d.sha256,path:join(dir,d.file)}));
+  const checked=readSenderOverview(idx,rows,archive.codes);
+  assert(checked.status==='checked'&&!checked.undelivered.length,'sender delivery mismatch');
+  if(idx.senderOverview!==undefined)assert.deepEqual(idx.senderOverview,checked,'stale sender overview');
+  idx.senderOverview=checked;
+ }
  return idx;
 }
 // Optional one-time projection during a normal commit. Never mutate the input or a ledger.
@@ -123,6 +200,7 @@ export function read(index,dir,owner,url){
 }
 function active(index,owner,url){
  assert.equal(index.mode,'direct');assert(index.cutover?.at);
+ assert(!index.senderMode||index.lanes?.schema===2&&index.senderMode.phase==='active','offline sender snapshot');
  assert(owner!=='ThreadDeck','frozen');
  const find=registry(index);assert.equal(find(owner).url,url,'conversation mismatch');return find;
 }
@@ -194,6 +272,7 @@ export function stage(index,dir,owner,url,req,output,actual){
  assert(!['owner','sender','recipient','path','actor','url'].some(k=>Object.hasOwn(data,k)));
  const names=[owner];
  if(action==='send'){
+  assert(!idx.senderMode||data.caseId==='DEV-033','sender dispatch required');
   assert.equal(data.number,idx.nextNumbers[data.caseId]??1,'number conflict');
   assert(data.to.length>0&&!data.to.includes(owner)&&new Set(data.to).size===data.to.length);
   assert(!data.to.some(retiredOffice),'ThreadDeck は廃止済み');

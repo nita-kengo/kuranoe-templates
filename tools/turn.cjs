@@ -1,11 +1,11 @@
 // Code-mode entry. The checkout and the exact main commit are supplied by
 // the host. Never use a checkout, identity or cursor from an envelope.
-module.exports=async function open({tools,repo,revision,privateDir,binding,origin,transferHelper,onHandoverDelivery,effort}){
+module.exports=async function open({tools,repo,revision,privateDir,binding,origin,transferHelper,onHandoverDelivery,effort,context,stamp:initialStamp}){
  // Manual designation comes from the conversation, independently of the selected registration.
  const input=JSON.parse(JSON.stringify(binding));
  origin=origin&&JSON.parse(JSON.stringify(origin));
  const transition=origin?.succession!==undefined,acting=origin?.acting===true;
- let preview;
+ let preview,policyStamp=context?.stamp??initialStamp;
  if(origin?.kind!=='manual'||!origin.designatedOwner||origin.designatedOwner!==input.who||
     (acting?transition||input.pending!==true||!origin.conversationUrl||origin.conversationUrl===input.url||input.confirmedUrl!==undefined:
      transition?input.pending!==true||!origin.conversationUrl||origin.conversationUrl===input.url||
@@ -205,6 +205,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    lines[0]=first.greeting;
    plan.detail=lines.join('\n');
   }
+  if(first.status==='checked')policyStamp=stamp;
   const active=first.command==='overview'?'overview':['next','directory'].includes(first.command)?'next':'check';
   let seen=[...previous];
   const next=async last=>{
@@ -303,7 +304,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   return JSON.parse(await shell(cmd));
  }
  return {efficiency:period=>host.efficiency({...input,period}),directoryPermit,successorRecovery,postStep,seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
-  ...module.exports.outbox(host,input,onHandoverDelivery),
+  ...module.exports.outbox(host,input,onHandoverDelivery,()=>policyStamp),
   async changed(versions){
    const {org,idx}=input.pins;
    const files=['Kuranoe-Work-Index.json','Kuranoe-Organization-Tree.md'];
@@ -396,7 +397,7 @@ module.exports.predecessorPermit=function predecessorPermit(input,origin,view,da
  const direct=/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
  const bare=t=>t.replace(/^[○◯〇●◎❍■□◆◇★☆]+/u,'');
  if(rows.length!==1||item.delivered!==false||item.protected||item.reason==='protected'||
-    !/^[A-Z][A-Z0-9-]*-\d+\/[1-9]\d*$/.test(item.key)||!direct.test(origin.conversationUrl)||
+    !/^[A-Z][A-Z0-9-]*-\d+\/(?:[A-Z]{1,12}|\p{Script=Han}{1,4})?[1-9]\d*$/u.test(item.key)||!direct.test(origin.conversationUrl)||
     !direct.test(view.predecessor)||view.predecessor===origin.conversationUrl||
     expectedOffice===null&&view.predecessor!==input.url||
     typeof title!=='string'||!bare(title)||title!==title.trim()||title.length>256||
@@ -424,17 +425,17 @@ module.exports.signal=async function signal(notify,owner,d){
 // Reject a whole mixed draft before allocating a number or touching a DB.
 module.exports.retiredRecipient=to=>[to].flat().some(n=>typeof n==='string'&&
  n.normalize('NFKC').replace(/\s+/gu,'').toLowerCase()==='threaddeck');
-module.exports.outbox=function outbox(host,input,notify){
+module.exports.outbox=function outbox(host,input,notify,stamp=()=>undefined){
  const receipts=new Map();
  async function send(ref,to,subject,body,issueOptions){
-  if(typeof ref!=='string'||!/^([A-Z][A-Z0-9-]*-\d+)(?:\/[1-9]\d*)?$/.test(ref)||
+  if(typeof ref!=='string'||!/^([A-Z][A-Z0-9-]*-\d+)(?:\/(?:[A-Z]{1,12}|\p{Script=Han}{1,4})?[1-9]\d*)?$/u.test(ref)||
      !(typeof to==='string'||Array.isArray(to))||typeof subject!=='string'||typeof body!=='string')
    throw Error('invalid send arguments');
   const caseId=ref.split('/')[0];
   const draft={caseId,to:Array.isArray(to)?[...to]:[to],subject,body,...(ref===caseId?{}:{parents:[ref]})};
   if(module.exports.retiredRecipient(draft.to))return {status:'stopped',diagnostic:'retired_recipient',retry:false};
   const extra=issueOptions===undefined?{}:{issue:true,progress:issueOptions.progress,recover:issueOptions.recover,replies:issueOptions.replies};
-  const r=await host.dispatch({...input,draft,...extra});
+  const r=await host.dispatch({...input,draft,...extra,...(stamp()?{stamp:stamp()}:{})});
   if(r.status!=='verified')return {status:r.status,key:r.key,operation:r.operation,owner:r.owner,diagnostic:r.diagnostic,retry:false};
   const d=r.delivery;
   if(!d?.rechecked||d.state!=='delivered'||!d.key.startsWith(caseId+'/')||

@@ -10,6 +10,7 @@ import {hash,filename,inspect,bind,appointmentDraft,handoverClaim,newDeclaration
 import {reconcile,summary,stage,directoryReservation} from './direct-ledger.mjs';
 import {sameDirectory,render,split,rejectConflict} from './workspace.mjs';
 import {syncAppendix,handoverPlan,directoryProposal} from './ledger-overview.mjs';
+import {checkInitialSchema} from './sender-directory.mjs';
 const names={idx:'Kuranoe-Work-Index.json',org:'Kuranoe-Organization-Tree.md'};
 const sha=p=>hash(readFileSync(p)),json=p=>JSON.parse(readFileSync(p,'utf8'));
 const need=(x,msg)=>{if(!x)throw Error(msg)};
@@ -318,6 +319,7 @@ export function directoryStep(s,write=false){
  live(base,pins.idx,base.version,names.idx,base.sha256);
  live(tree,pins.org,tree.version,names.org,tree.sha256);
  const raw=json(base.path),{operation:op,...ix}=raw,text=readFileSync(tree.path,'utf8');
+ need(!ix.senderMode||ix.senderMode.phase==='active'&&ix.lanes?.schema===2,'migration in progress');
  const row=name=>ix.departments.find(d=>d.name===name);
  need(row(who)?.library_file_id===ownerId&&ownerId&&row(who).url===url,'operator binding');
  if(op&&op.action!=='syncDirectory'){
@@ -388,6 +390,13 @@ export function directoryStep(s,write=false){
   if(ix.lanes&&d.anchor)d=folded.get(name)??hydrate(ix,d,r).row;
   live(r,d.library_file_id,d.version,d.file,d.sha256);
   db(r.path,name,d.sha256);
+  if(ix.lanes?.schema===2&&['registration','appointment'].includes(h?.kind)&&name===h.change.name){
+   const initial=new DatabaseSync(r.path,{readOnly:true});
+   try{
+    initial.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
+    checkInitialSchema(initial,ix);
+   }finally{initial.close()}
+  }
   confirmed.set(name,r);
  }
  if(h)verifyDirectoryProofs(h,proposal,confirmed);
@@ -648,9 +657,14 @@ export function watchReport(s){
   if(found.length){
    need(new Set(found.map(r=>r.key)).size===1&&found.every(r=>r.original.split('\n').slice(4).join('\n')===body),'result conflict');
    assert.deepEqual(found.map(r=>r.recipient).sort(),[...to].sort());
+   if(ix.senderMode){
+    const record=cx.prepare('SELECT phase FROM sender_delivery WHERE key=?').get(found[0].key);
+    if(record&&record.phase!=='confirmed')return {status:'reconcile'};
+   }
    return {status:'verified'};
   }
  }finally{cx.close()}
+ if(ix.senderMode)return {status:'ready',request:{action:'send',data:{caseId:'DEV-048',to,subject,body}}};
  return {status:'ready',request:{action:'send',data:{caseId:'DEV-048',number:ix.lanes?s.number:ix.nextNumbers['DEV-048']??1,to,subject,body}}};
 }
 

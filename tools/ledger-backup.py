@@ -9,6 +9,7 @@ PAGE=4096
 DIRECT=Path(__file__).resolve().with_name('direct-ledger.mjs')
 NODE=['node','--experimental-sqlite','--disable-warning=ExperimentalWarning']
 TABLES=('identity','journal','mail','route','receipts','edges','checkpoints')
+SENDER_TABLES=('sender_delivery','sender_deferred_progress')
 
 def require(ok, reason):
     if not ok:
@@ -24,6 +25,7 @@ def inspect(root, verified=None):
     raw=(root/INDEX).read_bytes()
     idx=json.loads(raw)
     require(idx['mode']=='direct' and idx['cutover']['at'] and 'operation' not in idx,'uncommitted index')
+    require('lanes' not in idx,'export the lanes before archiving')
     for d in rows(idx).values():
         require(d['file']=='Kuranoe-Work-'+digest(d['name'].encode())[:16]+'.sqlite','unexpected ledger path')
         require(digest((root/d['file']).read_bytes())==d['sha256'],'checksum '+d['name'])
@@ -45,6 +47,15 @@ def inspect(root, verified=None):
 def guard(old,new,verified=None):
     before,after=inspect(old,verified),inspect(new,verified)
     require(before['project']==after['project'] and before['cutover']==after['cutover'],'different archive')
+    # A fresh, internally consistent directory cannot reassign a code, even
+    # if the original sender is retired or has never issued a letter.
+    def assignments(idx):
+        entries=idx['senderMode']['assignments'] if 'senderMode' in idx else idx.get('senderPrior',[])
+        return {entry['id']:entry['code'] for entry in entries}
+    require(assignments(before).items()<=assignments(after).items(),'sender assignment changed')
+    if 'senderMode' in before and 'senderMode' in after:
+        require(before['senderEpoch']==after['senderEpoch'],'sender epoch changed')
+        require(before['senderMode'].get('cutoverId')==after['senderMode'].get('cutoverId'),'different sender cutover')
     for name,r in rows(before).items():
         s=rows(after).get(name)
         require(s and r['library_file_id']==s['library_file_id'] and s['version']>=r['version'],'missing or reverted '+name)
@@ -56,8 +67,19 @@ def guard(old,new,verified=None):
             db.execute('ATTACH DATABASE ? AS candidate',((new/s['file']).resolve().as_uri()+'?mode=ro',))
             db.execute('PRAGMA query_only=ON')
             for table in TABLES:
-                q=f'SELECT * FROM main.{table} EXCEPT SELECT * FROM candidate.{table} LIMIT 1'
+                cols='rowid,*' if table=='mail' and 'senderMode' in after else '*'
+                q=f'SELECT {cols} FROM main.{table} EXCEPT SELECT {cols} FROM candidate.{table} LIMIT 1'
                 require(db.execute(q).fetchone() is None,'loss/change in '+name+' '+table)
+            # Confirmed operations and historical progress deferrals are
+            # immutable. A reversible cutover may remove only empty tables.
+            for table in SENDER_TABLES:
+                exists="SELECT 1 FROM {}.sqlite_schema WHERE type='table' AND name=?"
+                if not db.execute(exists.format('main'),(table,)).fetchone():
+                    continue
+                q=f'SELECT * FROM main.{table}'
+                if db.execute(exists.format('candidate'),(table,)).fetchone():
+                    q+=f' EXCEPT SELECT * FROM candidate.{table}'
+                require(db.execute(q+' LIMIT 1').fetchone() is None,'loss/change in '+name+' '+table)
             require(not db.execute('SELECT job FROM main.jobs EXCEPT SELECT job FROM candidate.jobs LIMIT 1').fetchone(),'job lost')
             for job, in db.execute('SELECT job FROM (SELECT * FROM main.jobs EXCEPT SELECT * FROM candidate.jobs)'):
                 require(db.execute('SELECT event FROM candidate.journal WHERE job=? EXCEPT SELECT event FROM main.journal WHERE job=? LIMIT 1',(job,job)).fetchone(),'unlogged job change '+job)
@@ -70,14 +92,16 @@ def restore(archive,out,base=None):
         meta=json.loads(z.read('manifest.json'))
         idx=z.read(INDEX)
         require(digest(idx)==meta['indexHash'],'index hash mismatch')
+        directory=json.loads(idx)
         if meta['kind']=='delta':
             require(base and digest((base/INDEX).read_bytes())==meta['baseHash'],'wrong full backup')
-            parents=rows(inspect(base))
+            baseline=inspect(base)
+            parents=rows(baseline)
         else:
             require(meta['kind'] in ('full','monthly'),'unknown backup type')
             parents={}
         out.mkdir(parents=True)
-        for name,r in rows(json.loads(idx)).items():
+        for name,r in rows(directory).items():
             f=r['file']
             require(f=='Kuranoe-Work-'+digest(name.encode())[:16]+'.sqlite','unexpected name')
             if name not in parents:
@@ -98,7 +122,10 @@ def restore(archive,out,base=None):
             require(digest(data)==r['sha256'],'restore mismatch '+name)
             (out/f).write_bytes(data)
         (out/INDEX).write_bytes(idx)
-        inspect(out)
+        if parents and any(k in d for d in (baseline,directory) for k in ('senderMode','senderPrior')):
+            guard(base,out)
+        else:
+            inspect(out)
         (out/'manifest.json').write_bytes(z.read('manifest.json'))
         return meta
 

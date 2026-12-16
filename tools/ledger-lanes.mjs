@@ -12,13 +12,14 @@ import {audit,summary,stage,totals} from './direct-ledger.mjs';
 import {rememberRole} from './role.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {verifyRoster} from './ledger-overview.mjs';
+import {checkInitialSchema} from './sender-directory.mjs';
 import {verifySuccession,identify} from './handover-link.mjs';
 import {collectSample,includeSamples,periodTotals,allowReport,columns} from './efficiency.mjs';
 import policy from './project-policy.cjs';
 import {senderCodes,parseKey} from './sender-id.mjs';
-import {verifySenderRow} from './sender-delivery.mjs';
+import {senderRequest,verifySenderRow} from './sender-delivery.mjs';
 import {readSenderOverview} from './sender-overview.mjs';
-export {registry,seal,officeCandidate};
+export {registry,seal,officeCandidate,counter,proposal,sealed};
 function requireLegacy(ix,k){
  if(ix.senderMode)assert(k==='DEV-033'&&ix.senderMode.phase==='active','sender dispatch required');
 }
@@ -150,7 +151,7 @@ export function foundingDraft(s){
  registry(s);
  return appointmentDraft(foundingFacts(s));
 }
-function checkFoundingMail(s,r){
+function checkFoundingMail(s,r,ix){
  if(!s.source?.appointment)return;
  const draft=appointmentDraft(foundingFacts(s)),q=s.request;
  assert(!q||q.action==='send','dispatch only');
@@ -159,6 +160,7 @@ function checkFoundingMail(s,r){
  if(notice)assert.deepEqual(proposed,draft,'appointment draft changed');
  else assert(!/^(?:新設届|着任届|通常交代届|交代届|後継URL補足|新設照合)/u.test(proposed.subject),'unexpected notice');
  readDb(r.path,db=>{
+  checkInitialSchema(db,ix);
   if(!r.version){
    assert(notice,'send appointment first');
    for(const table of ['mail','route','receipts','journal','jobs','edges','checkpoints'])
@@ -189,7 +191,7 @@ function registry(s){
   if(ix.senderMode){
    const m=ix.senderMode;
    assert(m.schema===1&&['active','draining','prepared','read-only'].includes(m.phase),'unknown sender mode');
-   senderCodes(ix.departments,m.assignments,m.prior);
+   senderCodes(initial?ix.departments.slice(0,-1):ix.departments,m.assignments,m.prior);
   }
   assert(ix.lanes.schema===(ix.senderMode?2:1)&&hex(ix.lanes.epoch)&&ix.lanes.counters.length>=2);
   ids.push(...ix.lanes.counters.map(r=>r.id));
@@ -209,6 +211,7 @@ function checkFull(ix,dir){
 }
 export function migrate(s){
  const ix=registry(s),{base,rows,tree,counters,mode}=s;
+ assert(!ix.senderMode||mode==='export','sender migration required');
  assert(s.who==='開発統括'&&base.version===s.expected&&rows.length===ix.departments.length);
  const dir=work(base.path);
  copy(tree,dir);
@@ -223,6 +226,7 @@ export function migrate(s){
   }
   for(const r of rows)copy(r,dir);
   for(const d of flat.departments)delete d.anchor;
+  if(flat.senderMode)flat.senderEpoch=flat.lanes.epoch;
   delete flat.lanes;
   checkFull(flat,dir);
   const dst=join(dir,name);put(dst,json(flat)+'\n');
@@ -382,6 +386,7 @@ function officeCandidate(s,ix,inspection=false){
 }
 export function takeOffice(s){
  const ix=registry(s),{who,url,ownerId,ledger:r}=s,d=find(ix,who);
+ assert(!ix.senderMode||ix.senderMode.phase==='active','migration in progress');
  const {active,previous,successor,link,expected,pairs,sent,reviewer}=officeCandidate(s,ix);
  if(active){
   const result={status:'active',operation:active.operation,version:r.version};
@@ -456,6 +461,10 @@ export function succession(s){
 export function sequence(s){
  const ix=registry(s),{caseId:k}=s;
  assert(job(k));
+ if(ix.senderMode&&k!=='DEV-033'){
+  assert.equal(ix.senderMode.phase,'active','migration in progress');
+  return {status:'sender_required'};
+ }
  requireLegacy(ix,k);
  if(!ix.lanes)return {number:ix.nextNumbers[k]??1};
  const i=slot(ix.lanes,k);
@@ -473,7 +482,10 @@ export function observe(ix,proofs){
   assert.equal(snapshot.status,'checked','unconfirmed sender state');
   rows.forEach((d,i)=>readDb(proofs[i].path,db=>{
    const exists=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sender_delivery'").get();
-   if(!exists){assert.notEqual(m.phase,'active','incomplete cutover');return}
+   if(!exists){
+    assert(m.phase!=='active'||(d.name==='ThreadDeck'&&d.retirement?.date==='2026-12-15'),'incomplete cutover');
+    return;
+   }
    for(const {key} of db.prepare('SELECT key FROM sender_delivery').all()){
     const {row}=verifySenderRow(db,key);
     if(row.phase==='confirmed')completed.push(row.operation);
@@ -494,6 +506,7 @@ function route(ix,s){
  const {who,url,request:q}=s;
  assert(ix.lanes);
  if(!q)return {ids:ix.departments.map(d=>d.library_file_id),counters:ix.lanes.counters.map(c=>c.id)};
+ assert(!ix.senderMode||ix.senderMode.phase==='active','migration in progress');
  const {action,data}=q,send=action==='send';
  assert(['send','receive','receiveMany','record'].includes(action));
  const names=send?[who,...data.to]:[who];
@@ -520,10 +533,13 @@ export function targets(s){
  const ix=registry(s),{who,draft}=s;
  assert(ix.lanes&&draft&&job(draft.caseId)&&Array.isArray(draft.to)&&draft.to.length);
  assert(Object.keys(draft).every(k=>['caseId','to','subject','body','parents'].includes(k)));
- requireLegacy(ix,draft.caseId);
+ const scoped=ix.senderMode&&draft.caseId!=='DEV-033';
+ if(scoped)assert(ix.senderMode.phase==='active'&&!s.source?.appointment,'sender not ready');
+ else requireLegacy(ix,draft.caseId);
  const names=[who,...draft.to];
  assert(!names.includes('ThreadDeck')&&names.length===new Set(names).size);
  const ids=names.map(n=>find(ix,n).library_file_id);
+ if(scoped)return {sender:true,ids};
  return {ids,numberId:ix.lanes.counters[slot(ix.lanes,draft.caseId)].id};
 }
 // A requested progress update is owned by the sender. Only the requested
@@ -568,14 +584,8 @@ export function progressAfter(s){
  const result=progressPlan(s,r,caseId,s.progress,s.prior);
  return result.request?{...result,route:route(ix,{...s,request:result.request})}:result;
 }
-export function assign(s){
- const {draft,rows,who}=s,ix=registry(s),target=targets(s);
- assert.deepEqual(rows.map(r=>r.id),target.ids);
- const seq=sequence({...s,caseId:draft.caseId});
- if(seq.status)return seq;
- hydrate(ix,find(ix,who),rows[0]);
- checkFoundingMail(s,rows[0]);
- const existing=readDb(rows[0].path,db=>{
+function checkReplies(s,db){
+ const {draft,who}=s;
   if(s.replies){
    // Cross-check the short entry's ordered selection against owner receipts.
    // A cached checkpoint alone can never authorize a parent or recipient.
@@ -590,6 +600,39 @@ export function assign(s){
    }
    assert(found,'unreviewed reply');
   }
+}
+export function senderProof(s){
+ const ix=registry(s),{ledger,who,operation}=s;
+ assert(ix.senderMode?.phase==='active'&&hex(operation));
+ hydrate(ix,find(ix,who),ledger);
+ return readDb(ledger.path,db=>{
+  const {key}=db.prepare('SELECT key FROM sender_delivery WHERE operation=?').get(operation);
+  const {row,request,original}=verifySenderRow(db,key);
+  assert(row.phase==='confirmed'&&request.ownerId===s.ownerId&&request.owner===who&&request.epoch===ix.lanes.epoch);
+  return {key,digest:hash(original),original};
+ });
+}
+export function senderPlan(s){
+ const ix=registry(s),{who,ownerId,draft,ledger,source,stamp}=s,m=ix.senderMode;
+ assert(m?.phase==='active'&&stamp===policy.current().stamp&&!source?.senderReceipt);
+ const target=targets(s);
+ assert(target.sender&&target.ids[0]===ownerId);
+ hydrate(ix,find(ix,who),ledger);checkOffice(s,ledger);
+ readDb(ledger.path,db=>checkReplies(s,db));
+ const prior=s.progress?progressPlan(s,ledger,draft.caseId,s.progress):null;
+ const progress=prior?{...prior.record,expected:prior.expected}:null;
+ return senderRequest({owner:who,ownerId,epoch:ix.lanes.epoch,code:senderCodes(ix.departments,m.assignments,m.prior)[who],
+  draft,progress,recipientIds:target.ids.slice(1)});
+}
+export function assign(s){
+ const {draft,rows,who}=s,ix=registry(s),target=targets(s);
+ assert.deepEqual(rows.map(r=>r.id),target.ids);
+ const seq=sequence({...s,caseId:draft.caseId});
+ if(seq.status)return seq;
+ hydrate(ix,find(ix,who),rows[0]);
+ checkFoundingMail(s,rows[0],ix);
+ const existing=readDb(rows[0].path,db=>{
+  checkReplies(s,db);
   for(const key of draft.parents??[]){
    assert(key.startsWith(draft.caseId+'/')&&db.prepare('SELECT 1 FROM mail WHERE key=? AND job=?').get(key,draft.caseId),'unknown parent');
   }
@@ -728,7 +771,21 @@ export function successorRecovery(s){
  }
  if(finish)assert.equal(h.expectedOffice,expectedOffice,'competing successor');
  const slots=ix.lanes.counters;
- if(!counters)return {status:'counters',ids:slots.map(a=>a.id)};
+ if(!counters){
+  const start={status:'counters',ids:slots.map(a=>a.id)};
+  if(ix.senderMode){
+   assert(ix.senderMode.phase==='active'&&s.stamp===policy.current().stamp);
+   const items=readDb(ledger.path,db=>db.prepare("SELECT key FROM sender_delivery WHERE phase='pending' ORDER BY rowid").all().map(({key})=>{
+    const {row,request}=verifySenderRow(db,key);
+    assert(request.owner===who&&request.ownerId===owner.library_file_id&&request.epoch===ix.lanes.epoch&&
+      request.code===senderCodes(ix.departments,ix.senderMode.assignments,ix.senderMode.prior)[who]);
+    assert.deepEqual(request.recipientIds,request.draft.to.map(n=>find(ix,n).library_file_id));
+    return {operation:row.operation,key,request};
+   }));
+   return {...start,expectedOffice,previous,predecessor,scoped:items};
+  }
+  return start;
+ }
  assert.equal(counters.length,slots.length);
  const owners=[],ids=new Set();
  let recovery;
@@ -886,7 +943,7 @@ export function build(s){
  // Validate the actual hydrated owner version on every path, including
  // recovery and the final counter advance. A read or a preview grants nothing.
  checkOffice(s,rows[0]);
- checkFoundingMail(s,rows[0]);
+ checkFoundingMail(s,rows[0],ix);
  const send=action==='send',plans=names.map(()=>null);
  if(s.source?.acting&&send&&data.caseId==='DEV-033')
   assert(!/^(通常交代届|後継URL補足)/u.test(data.subject),'use verified handover');
@@ -988,7 +1045,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const ix=registry(s);assert(s.who==='開発統括');
   return {ids:ix.departments.map(d=>d.library_file_id),counters:ix.lanes?.counters.map(r=>r.id)??[]};
  };
- const s=parse(0),fn={efficiency,directoryPermit,foundingDraft,routes,targets,assign,progressAfter,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice,successorRecovery}[process.argv[2]];
+ const s=parse(0),fn={senderProof,senderPlan,efficiency,directoryPermit,foundingDraft,routes,targets,assign,progressAfter,collect,build,migrate,validate,inventory,sequence,succession,takeOffice,verifyOffice,successorRecovery}[process.argv[2]];
  const result=fn(s);
  const body=json(result);
  if(body.length<2800)console.log(body);

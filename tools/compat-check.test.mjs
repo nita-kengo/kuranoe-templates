@@ -10,6 +10,7 @@ test('導線と依存ファイルを照合し、既知の小変更だけ試験�
  assert.ok(partial.roles.includes('poll')&&partial.roles.includes('signal'));
  assert.ok(!partial.tests.includes('handover.test.mjs'));
  const group=plan(['tools/ledger-bridge.cjs','tools/ledger-backup.py']);
+ assert(group.tests.includes('sender-backup.test.mjs'));
  for(const role of ['directory','publisher','backup','lab','risk','service','poll','signal'])assert.ok(group.roles.includes(role));
  for(const p of [[],['tools/new.cjs'],['tools/ledger-backup.py','tools/direct-ledger.mjs'],['tools/WORK-LEDGER.md']]){
   const all=plan(p);assert.ok(all.all&&all.tests.includes('save-check.test.mjs')&&all.tests.includes('handover.test.mjs'));

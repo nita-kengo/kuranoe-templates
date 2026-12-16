@@ -8,7 +8,7 @@ import {sameDirectory,directoryDigest,split,render,waitingForBoard,currentRows,r
 import repos from './repository-directory.cjs';
 import {aliases} from './thread-inbox.mjs';
 import {summary,deadline,attentionDigest,directoryReservation} from './direct-ledger.mjs';
-import {parseKey,validKey} from './sender-id.mjs';
+import {parseKey,validKey,senderCodes} from './sender-id.mjs';
 const job=k=>k.split('/')[0],unique=a=>[...new Set(a)];
 const num=n=>Number.isSafeInteger(n)&&n>=0;
 const ok=r=>Array.isArray(r.pendingKeys)&&unique(r.pendingKeys).length===r.pending&&
@@ -43,8 +43,31 @@ function matchesRoster(ds,tree,links){
   !links.has(d.url)&&stripped.filter(l=>l.startsWith('- '+pendingLine(d.name))&&
     ['','（'].includes(l.slice(2+pendingLine(d.name).length,3+pendingLine(d.name).length))).length===1);
 }
+// A directory change cannot repair a missing or altered sender mapping.
+// Keep the comparison set, including retired IDs, across every succession.
+function directorySenders(ix,writing=false){
+ const m=ix.senderMode;
+ if(m===undefined&&(!ix.lanes||ix.lanes.schema===1))return;
+ assert(ix.lanes?.schema===2&&m?.schema===1&&Array.isArray(m.prior)&&
+  (m.legacyJob===undefined||m.legacyJob==='DEV-033')&&
+  ['active','draining','prepared','read-only'].includes(m.phase),'unverified sender directory');
+ senderCodes(ix.departments,m.assignments,m.prior);
+ if(writing){
+  assert.equal(m.phase,'active','sender directory is not active');
+  assert.equal(m.prior.length,m.assignments.length,'incomplete sender baseline');
+ }
+ return m;
+}
+// Six base-26 letters, derived only from the immutable ledger ID. A collision
+// requires an explicit alternative in the independently verified DEV-033 notice.
+function candidateCode(id){
+ let n=parseInt(hash('kuranoe-sender-v1:'+id).slice(0,12),16),code='';
+ for(let i=0;i<6;i++){code=String.fromCharCode(65+n%26)+code;n=Math.floor(n/26)}
+ return code;
+}
 export function verifyRoster(ix,tree){
  const ds=ix.departments;
+ directorySenders(ix);
  for(const k of ['name','url','file','library_file_id'])assert(ds.every(d=>d[k])&&new Set(ds.map(d=>d[k])).size===ds.length,'duplicate or missing '+k);
  assert(ds.every(d=>d.file===filename(d.name))&&sameDirectory(ix,tree)&&matchesRoster(ds,tree,linkMap(ix,tree)),'inconsistent active roster');
  return true;
@@ -126,6 +149,7 @@ function checkIdentity(index,oldTree,d,identity,to){
  return '　本人指定照合　'+hash(JSON.stringify([project,ownerId,formalName,displayHash,declarationHash,to]));
 }
 function applyHandover(index,oldTree,{name,from,to,key,date,identity},steps){
+ if(directorySenders(index,true))seq(key);
  const id=url=>url?.match(/^https:\/\/chatgpt\.com\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/)?.[1];
  const pause=to===null,a=id(from),b=id(to),ds=index.departments,d=ds.find(x=>x.name===name);
  const version=Number(index.org_version)+1,links=linkMap(index,oldTree);
@@ -207,6 +231,8 @@ function applyHandover(index,oldTree,{name,from,to,key,date,identity},steps){
 // A new child office starts with the already saved, independently identified empty ledger.
 export function registrationPlan(ix,old,c){
  const {name,parent,url,id,version,sha256,key,date}=c;
+ const mode=directorySenders(ix,true);
+ const explicit=mode&&Object.hasOwn(c,'senderCode');
  const first=c.appointment;
  if(first){
   const {role,project}=first;
@@ -216,7 +242,8 @@ export function registrationPlan(ix,old,c){
   assert([...liveSection(old).matchAll(/\]\(https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})/g)].every(m=>m[1]===project));
   assert(!ix.departments.some(d=>bareTitle(d.name)===bareTitle(name))&&!retiredUrl(url),'duplicate office');
  }
- assert.deepEqual(c,{name,parent,url,id,version,sha256,key,date,...(first?{appointment:first}:{})});
+ assert.deepEqual(c,{name,parent,url,id,version,sha256,key,date,...(first?{appointment:first}:{}),
+  ...(explicit?{senderCode:c.senderCode}:{})});
  const ds=ix.departments,parentRow=ds.find(d=>d.name===parent);
  assert(ix.mode==='direct'&&ix.cutover?.at&&!ix.operation&&sameDirectory(ix,old)&&hash(old)===ix.org_sha256);
  assert((first||Object.hasOwn(aliases,name))&&name!=='ThreadDeck'&&parentRow&&!parentRow.handoverPending&&parent!=='ThreadDeck');
@@ -241,8 +268,19 @@ export function registrationPlan(ix,old,c){
  assert(Number.isSafeInteger(target)&&target>0);
  const index={...ix,departments,org_version:String(target),org_sha256:hash(tree),org_directory_sha256:directoryDigest(tree,departments)};
  assert(matchesRoster(departments,tree,linkMap(index,tree)));
+ let allocation='';
+ if(mode){
+  seq(key);
+  const code=explicit?c.senderCode:candidateCode(id);
+  const assignments=[...mode.assignments,{id,code}];
+  // Compare against the entire current mapping before extending its baseline.
+  // No fallback or automatic renumbering on a duplicate ID or code.
+  senderCodes(departments,assignments,mode.assignments);
+  index.senderMode={...mode,assignments,prior:structuredClone(assignments)};
+  allocation='　送信元コード　'+code;
+ }
  const notice='新設照合　'+[name,parent,key,url,id,version,sha256,date,target,ix.org_sha256,index.org_sha256].join('　')+
-  (first?'　着任届　'+hash(appointmentDraft(c).body):'');
+  (first?'　着任届　'+hash(appointmentDraft(c).body):'')+allocation;
  return {tree,index,notice};
 }
 // The order of offices comes from the first declaration, never from object
@@ -369,6 +407,8 @@ export function retirementPlan(ix,old,key){
  return {tree,index,notice};
 }
 export function directoryProposal(ix,old,h){
+ if(directorySenders(ix,true)&&!['batch','repositories'].includes(h.kind))
+  assert(seq(h.notice)>seq(h.change.key),'notice must follow declaration');
  if(h.kind==='retirement'){
   const {key}=h.change;
   assert.deepEqual(h,{kind:'retirement',change:{name:'ThreadDeck',key},notice:h.notice});

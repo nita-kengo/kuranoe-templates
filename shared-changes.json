@@ -219,43 +219,57 @@
   {
     "id": "dev048-transfer-20261211-1",
     "title": "台帳の取得環境を自動判定し、受領前に接続を検証",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "details": "同一版の接続一式と実行側の tools で公式転送補助を選択する。checkAccess で原本と月別履歴を照合する。保存条件は維持する。"
   },
   {
     "id": "dev048-read-check-20261211-2",
     "title": "台帳の読取検査を保存接続から分離",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "details": "2.2.0 で取得経路と版指定保存の有無を個別確認し、別名の取得機能にも公式転送補助を使用できる。独立検査は書込不可。正式受領には通常の版指定保存・再読・確定が必要。"
   },
   {
     "id": "dev048-files-materialize-20261211",
     "title": "取得票と正式な固定IDの対応、属性欠落時の自部署受領に対応",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "details": "2.3.0 では正式なメタデータと取得票を照合し、独立に確認できる原本と条件付き保存・再読がある場合だけ、専用入口で自部署が受領できる。"
   },
   {
     "id": "dev048-response-compatibility-20261211",
     "title": "提供元の応答変更に備えた互換性検査",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "details": "2.3.1では成功・属性適用フラグの型を確認し、項目の追加・省略・並べ替えと、更新応答が不明な場合の挙動を継続検査する。"
   },
   {
     "id": "dev048-files-receive-upload-20261211",
     "title": "自部署受領でローカルファイルの版指定置換を選択",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "details": "2.4.0で直接置換と公式アップロード補助の入力形式に対応。受領の各段階で保存先、期待版、保存後の原本を照合する。"
   },
   {
     "id": "dev048-reservation-watch-board-handover",
     "title": "更新予約の監視・確定復旧と取締役会自身の交代",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "details": "確定済みの実ファイルから索引を復旧し、独立した障害通知と毎時点検を接続する。"
   },
   {
     "id": "dev048-manual-work-recovery-20261212",
     "title": "台帳の接続障害で代表にモード・モデル確認と後継スレ作成を案内",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "details": "台帳の取得・保存機能が欠けたときに使用。共通マニュアル・開始案内・復元手順から代表用手順を開き、障害票の作成・照合時の案内、通常の競合時の扱い、表示名の変更時の再検証を確認する。"
   },
   {
@@ -292,67 +306,89 @@
     "id": "dev048-verified-reuse-2026-12-13",
     "title": "変更のない処理を依存入力ごとに照合",
     "details": "共通手順と開発基盤に適用。tools/REUSE.md を参照し、新着・期限・権限・現物・再検査を維持して変更なし、変更あり、確認不能を分けて検証。アプリ別の採用は担当が管理する。",
-    "repositories": ["kuranoe-templates"]
+    "repositories": [
+      "kuranoe-templates"
+    ]
   },
   {
     "id": "dev033-project-chat-link-20261213",
     "title": "着任時に新スレの本人用直通URLを照合",
     "details": "同一部署の交代時に共通入口の previewHandover で直通先を確認する。未確認時は届出先が調べ、旧URL・別部署・同名・重複補足の拒否を handover.test.mjs で検証。アプリ側の改修は不要。",
-    "repositories": ["kuranoe-templates"]
+    "repositories": [
+      "kuranoe-templates"
+    ]
   },
   {
     "id": "dev033-successor-title-20261214",
     "title": "後継スレの名前を本人が先に設定した場合の二重確認を省略",
     "details": "着任 R17 で本人による正式名と後継の明示を確認。AI提案時の設定完了待ちと両経路の直通先照合を project-policy.test.mjs と handover.test.mjs で検査。アプリの改修は不要。",
-    "repositories": ["kuranoe-templates"]
+    "repositories": [
+      "kuranoe-templates"
+    ]
   },
   {
     "id": "dev033-successor-owner-20261214",
     "title": "前スレが次スレ名と担当名を一緒に準備",
     "details": "同じ担当の後継では名前の設定と同時に担当も確定。旧記録の読み取りと別部署・古い候補の拒否を handover.test.mjs、受信確認時の候補を save-check.test.mjs で検証。アプリの改修は不要。",
-    "repositories": ["kuranoe-templates"]
+    "repositories": [
+      "kuranoe-templates"
+    ]
   },
   {
     "id": "dev033-current-link-20261214",
     "title": "交代後の現行リンクを部署共通で照合",
     "details": "一覧・担当照合・通常更新で現行欄を優先し、旧リンクと確認中を保護。交代ごとに現行IDと一覧を自動照合。handover.test.mjs で連続・一括・再交代と欠落を確認。組織図点検は各12時間。アプリの変更なし。",
-    "repositories": ["kuranoe-templates"]
+    "repositories": [
+      "kuranoe-templates"
+    ]
   },
   {
     "id": "dev033-signed-handover-20261214",
     "title": "URL付き交代届の条件付き同期を隔離実装",
     "details": "配信確定後の任意の通知、署名検証、取締役会側の事前通知と予約ID固定、復旧を隔離試験。本番の自動起動と権限は無効のまま。アプリの変更なし。",
-    "repositories": ["kuranoe-templates"]
+    "repositories": [
+      "kuranoe-templates"
+    ]
   },
   {
     "id": "dev049-origin-20261214",
     "title": "手動の本人指定と定期監視の対象を別々に確認",
     "details": "処理入口で本人指定と登録を照合。定期の対象・所有者・実行会話の不一致、現行一意の作業フォルダとの矛盾を検出する。入力方法とアプリの変更なし。",
-    "repositories": ["kuranoe-templates"]
+    "repositories": [
+      "kuranoe-templates"
+    ]
   },
   {
     "id": "dev033-title-survey-20261214",
     "title": "後継スレ名の設定確認を回答末尾の二択アンケートに変更",
     "details": "AIによる名前の提案時に、コピー欄と手動変更案内の後で「はい」「いいえ」を文字入力なしで選ぶ。着任の確認形式と合図の分離を project-policy.test.mjs で検査。端末での表示と選択は復元試験で確認する。アプリと常時指示の変更なし。",
-    "repositories": ["kuranoe-templates"]
+    "repositories": [
+      "kuranoe-templates"
+    ]
   },
   {
     "id": "dev033-verified-handover-20261214",
     "title": "同一担当の交代届で新旧の会話を個別に照合",
     "details": "本人が確認した交代で、新しい発言元と旧登録を照合し、下見どおりの通常交代届一通だけを直接配信する。通常の発言元確認、受領、定期処理は維持。ledger-lanes.test.mjs で誤宛先・本文変更・再送の拒否と配信後の再読を検査。アプリの変更なし。",
-    "repositories": ["kuranoe-templates"]
+    "repositories": [
+      "kuranoe-templates"
+    ]
   },
   {
     "id": "dev047-dictation-stop-20261214",
     "title": "音声入力で合図の末尾に付く句点に対応",
     "details": "全スレ共通の単独合図で末尾の「。」を1つ許す。番号選択、引用、送り状、照会の扱いは維持。project-policy.test.mjs と ledger-lanes.test.mjs で分類と受領範囲を検査し、プロジェクト指示を同版に更新する。",
-    "repositories": ["kuranoe-templates"]
+    "repositories": [
+      "kuranoe-templates"
+    ]
   },
   {
     "id": "dev033-office-20261214",
     "title": "同一部署の正式なスレ交代と組織図の更新を分離",
     "details": "本人が確定した担当・正式名と新旧URLを照合し、自部署台帳への一回の保存で旧スレを参照専用にして新スレへ通常業務を引き継ぐ。ledger-lanes.test.mjs で公開前の正式受領・返信・記録、既存届、競合、応答消失と公開後の経路を検査。常時指示・アプリの変更なし。",
-    "repositories": ["kuranoe-templates"]
+    "repositories": [
+      "kuranoe-templates"
+    ]
   },
   {
     "id": "dev016-source-restore-20261214",
@@ -489,7 +525,9 @@
   {
     "id": "dev016-saved-source-20261216",
     "title": "保存済みソースからのビルドと配布ごとの照合、完全復元の実施条件",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "details": "現役・新規を含む開発全体に適用。技術確認は共通側で行う。dev016-source-restore-20261214 の毎回の完全復元を置き換える。COMMON-DEVELOPMENT.md の DEV-016 に従い、保存済みコミットからのビルド、対応の自動記録、配布ごとの現物・署名・版・経路・承認の照合を確認する。旧手順を含め、同一の保存先・方式で確認できた復元成功を初回合格に充当する。完全復元は成功実績がない場合・保存先や方式の変更時・障害時、バックアップは定期抜取。通常時の復元省略と異常時の停止、既存の保留・廃番の維持を隔離試験で確認する。"
   },
   {
@@ -523,5 +561,13 @@
       "kuranoe-templates"
     ],
     "details": "組織図の照合で専用リポジトリが非該当と確認できたシステム管理部門に限り、共通mainを二度検証し、非該当の理由を資料に残す。実装担当の未登録や既存の実装記録の消失は拒否する。アプリ側の更新は不要。"
+  },
+  {
+    "id": "dev048-077-sender-compat-20261216",
+    "title": "送信元別の採番と旧便の照合に対応",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "details": "移行前の索引では現在の発便方式を継続。部署別の移行手順と、通常発便・月別履歴・復旧・監視・世代保存の新旧互換性を追加した。交代・新設届のDEV-033は数字の便番号を維持する。担当・受領・承認の権限は変えない。アプリの再配布は不要。"
   }
 ]

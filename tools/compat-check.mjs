@@ -15,10 +15,10 @@ const groups=[
  {roles:['directory','publisher'],files:['ledger-overview.mjs','workspace.mjs'],tests:['handover','inbox-check','ledger-overview','save-check']},
  {roles:['risk','service','lab','signal','poll'],files:['ledger-host.cjs','ledger-bridge.cjs','ledger-writer.cjs','save-check.mjs'],tests:['handover','save-check','direct-ledger','ledger-alert','ledger-watch','ledger-lanes']},
  {roles:['directory','publisher'],files:['ledger-host.cjs','ledger-bridge.cjs','ledger-writer.cjs','save-check.mjs'],tests:['handover','save-check']},
- {roles:['backup'],files:['ledger-backup.py'],tests:['save-check','ledger-runtime']},
+ {roles:['backup'],files:['ledger-backup.py'],tests:['save-check','ledger-runtime','sender-backup']},
  {roles:['directory','publisher','risk','service','lab','signal','poll'],files:['ledger-alert.py','ledger-alert-host.cjs'],tests:['ledger-alert','save-check','inbox-check']},
  {roles:['signal','poll','directory','publisher','risk','service','lab'],files:['inbox-check.mjs','overview-check.mjs','ledger-files.cjs','ledger-files-session.mjs'],tests:['inbox-check','handover','ledger-overview','thread-inbox-overview','save-check']},
- {roles:gate.required.map(r=>r.role),files:['sender-id.mjs','sender-benchmark.mjs','sender-adapter.mjs','sender-migration.mjs','sender-delivery.mjs','sender-overview.mjs','ledger-runtime.mjs','work-ledger.mjs','direct-ledger.mjs','ledger-lanes.mjs','ledger-parallel.mjs','ledger-delta.mjs','thread-inbox.mjs','workspace.mjs','ledger-release.cjs','compat-check.mjs'],all:true}
+ {roles:gate.required.map(r=>r.role),files:['sender-id.mjs','sender-channel.cjs','sender-directory.mjs','sender-cutover-host.cjs','sender-channel.mjs','sender-cutover.mjs','sender-benchmark.mjs','sender-adapter.mjs','sender-migration.mjs','sender-delivery.mjs','sender-overview.mjs','ledger-runtime.mjs','work-ledger.mjs','direct-ledger.mjs','ledger-lanes.mjs','ledger-parallel.mjs','ledger-delta.mjs','thread-inbox.mjs','workspace.mjs','ledger-release.cjs','compat-check.mjs'],all:true}
 ];
 export function plan(paths){
  const tests=new Set(['compat-check.test.mjs','ledger-runtime.test.mjs']),roles=new Set();
@@ -47,7 +47,7 @@ export function contracts(){
   for(const [,dep] of text(file).matchAll(/(?:from\s*|import\s*\(\s*|require\(\s*)['"]\.\/([^'"]+)['"]/g))
     assert(files.has(dep),'unregistered dependency '+dep);
  }
- for(const file of readdirSync(dir).filter(f=>/^(?:ledger-|direct-ledger|work-ledger|thread-inbox|workspace|save-check|overview-check|inbox-check)/.test(f)&&/\.(?:mjs|cjs|py)$/.test(f)&&!f.endsWith('.test.mjs')))
+ for(const file of readdirSync(dir).filter(f=>/^(?:ledger-|sender-|direct-ledger|work-ledger|thread-inbox|workspace|save-check|overview-check|inbox-check)/.test(f)&&/\.(?:mjs|cjs|py)$/.test(f)&&!f.endsWith('.test.mjs')))
   assert(files.has(file),'register '+file);
  const flow=text('../.github/workflows/ledger-check.yml');
  for(const v of gate.matrix)assert(flow.includes("'"+v+"'"),v);

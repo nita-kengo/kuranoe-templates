@@ -1,4 +1,4 @@
-// handover-reviewed e84b6e42bc8d574a412e99477129759e14b1b1b15dbd87413f54c5e766f1ea5f
+// handover-reviewed 070df34bc7de4245bfa7390edfcaf879a787c32626abb15d67c2e8cba4b81479
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -86,7 +86,12 @@ test('手順の改訂漏れ・定型文の不一致・照合値だけの更新�
  const read=f=>readFileSync(resolve(import.meta.dirname,f),'utf8');
  checkHandover();
  for(const [f,word] of [['PROJECT-RULES.md','R17 着任'],['WORK-LEDGER.md','交代届の作成と照合\n'],
+  ['WORK-LEDGER.md','移行中の draining、prepared、read-only'],
+  ['../COMMON-DEVELOPMENT.md','新方式の通常便は案件と送信元ごとに'],
+  ['../START-HERE.md','交代届など DEV-033 は数値キーを維持'],
+  ['../BACKUP-RESTORE.md','送信元台帳の sender_delivery'],
   ['../BACKUP-RESTORE.md','スレ交代・部門新設の復旧\n']]){
+  assert(read(f).includes(word));
   assert.throws(()=>checkHandover(p=>p===f?read(p).replaceAll(word,word+'追記'):read(p)));
  }
  assert.throws(()=>checkHandover(f=>f==='turn.cjs'?read(f).replaceAll('スレ、引継いたします。更新願います。','別の合図'):read(f)),/更新漏れ/);

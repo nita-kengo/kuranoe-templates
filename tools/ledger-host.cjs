@@ -40,7 +40,8 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms
   }
   const {plan,run}=source||{};
   const present=x=>typeof x==='string'&&x.trim().length>0;
-  if(source?.kind!=='scheduled'||!['record','send','sequence','checkAccess'].includes(action)||
+  const monitor=who==='開発統括'&&plan?.purpose==='ledger-watch'&&run?.purpose==='ledger-watch'&&['watch','reportIncident'].includes(action);
+  if(source?.kind!=='scheduled'||!(monitor||['record','send','sequence','checkAccess'].includes(action))||
      !present(plan?.taskId)||!present(run?.runId)||plan.taskId!==run.taskId||
      !present(who)||plan.owner!==who||run.owner!==who||!present(url)||plan.targetUrl!==url||
      run.conversationUrl!==url||!present(ownerId)||plan.ownerId!==ownerId)stop();
@@ -294,6 +295,98 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
    return {status:'reconcile',operation:id,retry:false};
   }
  }
+ // Authenticated host callbacks stay in the caller. The installed worker
+ // cannot choose an arbitrary ID, callback or replacement target.
+ async function senderRun(s,plan,mode,files,stats,receipt){
+  const {base,tree,pins,who,ownerId,url,stamp,pending,confirmedUrl}=s;
+  const {operation,request}=plan;
+  if(!source||source.senderReceipt||!request||request.owner!==who||request.ownerId!==ownerId||
+    !/^[a-f0-9]{64}$/.test(operation)||!/^[a-f0-9]{64}$/.test(stamp)||
+    typeof tools.write_stdin!=='function')return {status:'stopped',retry:false};
+  const module={exports:{}};
+  Function('module',await shell('cat -- '+quote(codeDir+'/sender-channel.cjs'),16000))(module);
+  const original=JSON.stringify(request);
+  const draft=request.draft,inputs=new Map([base,tree,...files].map(r=>[r.id,r]));
+  const ids=[ownerId,...request.recipientIds],names=[who,...draft.to];
+  if(new Set([...ids,pins.idx,pins.org]).size!==ids.length+2||names.length!==ids.length)throw Error('sender scope');
+  const binding={who,ownerId,url,pins,pending,confirmedUrl};
+  const origin=receipt?{...source,senderReceipt:receipt}:s.scopedOrigin??source;
+  const scope={binding,origin,stamp,expiresAt:Date.now()+180000};
+  const input=mode==='send'?{mode,draft,...(request.progress?{progress:request.progress}:{})}:{mode,operation};
+  const authorize=async a=>{
+   if(a.operation!==operation||JSON.stringify(a.request)!==original||Date.now()>=scope.expiresAt)return false;
+   if(a.target!==undefined&&(!names.includes(a.target)||mode==='inspect'))return false;
+   if(a.target!==undefined&&!(a.phase==='deliver'?a.target!==who&&mode!=='finish':
+      a.target===who&&(a.phase==='confirm'||mode==='send'&&a.phase==='reserve')))return false;
+   checkSource(binding,transition?'successorRecovery':'send',transition);
+   return true;
+  };
+  const result=await module.exports({
+   exec:tools.exec_command,writeStdin:tools.write_stdin,codeDir,authorize,
+   read:async id=>{
+    if(!inputs.has(id)){
+     if(!ids.includes(id))throw Error('outside sender scope');
+     inputs.set(id,await timed(stats,'fetch',()=>read(id)));
+    }
+    return inputs.get(id);
+   },
+   current:rows=>current(rows,stats),
+   replaceLane:async(plan,remote,guards,id)=>{
+    if(operation!==id||mode==='inspect'||!ids.includes(remote.id)||Date.now()>=scope.expiresAt)throw Error('sender denied');
+    const r=await replaceLane(plan,remote,guards,id,stats);
+    inputs.set(r.id,r);return r;
+   }
+  },scope,input);
+  if(result.status==='checked'&&mode==='inspect'&&result.operation===operation&&result.key===plan.key){
+   await current([...inputs.values()],stats);
+   return {operation,key:result.key,delivered:result.delivered,resumable:result.resumable,missing:result.missing,status:'checked'};
+  }
+  if(result.status!=='verified'||result.operation!==operation||!result.rechecked||mode==='inspect')
+   return {status:result.status==='verified'?'reconcile':result.status,operation,key:result.key,retry:false};
+  try{
+   const rows=ids.map(id=>inputs.get(id)),ledger=rows[0];
+   const proof=await lane('senderProof',{base,tree,pins,who,ownerId,url,ledger,operation,source});
+   if(proof.key!==result.key||proof.original!==result.original||plan.key&&plan.key!==proof.key)throw Error('invalid proof');
+   const stamps=rows.map((r,i)=>[names[i],r.version]);
+   await current([base,tree,...rows],stats);
+   if(transition)return {status:'verified',key:proof.key,operation,version:ledger.version,...(result.deferred?{deferred:result.deferred}:{})};
+   return {status:'verified',operation,lane:true,versions:Object.fromEntries(names.map((name,i)=>[name,rows[i]])),
+    delivery:{...proof,stamps,state:'delivered',rechecked:true},...(request.progress?{progress:'verified',progressVersion:ledger.version}:{})};
+  }catch{return {status:'reconcile',key:result.key,operation,retry:false}}
+ }
+ async function senderDispatch(s,target,stats){
+  const {who,url,ownerId,draft,progress,source:origin,recover}=s;
+  if(!origin||origin.senderReceipt||origin.kind==='scheduled'&&(s.issue||recover||progress||s.replies)||
+     !/^[a-f0-9]{64}$/.test(s.stamp))return {status:'stopped',retry:false};
+  const files=await timed(stats,'fetch',()=>many(target.ids),target.ids.length);
+  const ledger=files[0],ticket=id=>privateDir+'/sender-'+id+'.json';
+  let plan,receipt;
+  if(recover){
+   if(!s.issue||!/^([a-f0-9]{64})$/.test(recover))throw Error('invalid recovery');
+   const saved=JSON.parse(await shell('cat -- '+quote(ticket(recover)),60000));
+   if(saved.owner!==who||saved.ownerId!==ownerId||saved.conversationUrl!==origin.conversationUrl||
+      saved.operation!==recover||JSON.stringify(saved.draft)!==JSON.stringify(draft)||
+      JSON.stringify(saved.progress)!==JSON.stringify(progress))throw Error('different sender request');
+   const {request}=saved;
+   receipt={owner:who,ownerId,conversationUrl:origin.conversationUrl,operation:recover,request};
+   plan={operation:recover,request};
+  }else{
+   plan=await lane('senderPlan',{...s,ledger});
+   if(s.issue){
+    const saved={owner:who,ownerId,conversationUrl:origin.conversationUrl,draft,progress,...plan};
+    await python(`p,data=json.load(sys.stdin)
+try:
+ fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+except FileExistsError:
+ with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW)) as f:
+  if json.load(f)!=data: raise ValueError("conflicting operation")
+else:
+ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,[ticket(plan.operation),saved]);
+   }
+  }
+  try{return await senderRun(s,plan,recover?'resume':'send',files,stats,receipt)}
+  catch{return {status:'reconcile',operation:plan.operation,retry:false}}
+ }
  // No new send request, reservation, sender write or delegated receipt.
  save.successorRecovery=async input=>{
   if(!transition||acting)throw Error('verified succession required');
@@ -307,6 +400,11 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const start=await lane('successorRecovery',s);
   if(start.status!=='counters')throw Error('unchecked recovery');
   const counters=await many(start.ids);
+  const chosen=start.scoped?.filter(p=>p.operation===operation)??[];
+  if(mode!=='inspect'&&chosen.length){
+   if(chosen.length!==1)throw Error('ambiguous pending operation');
+   return senderRun(s,chosen[0],mode,[ledger]);
+  }
   const targets=await lane('successorRecovery',{...s,counters});
   if(targets.status!=='recipients')throw Error('unchecked outbox');
   let rows;
@@ -320,6 +418,14 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   const guards=[base,tree,ledger];
   if(mode==='inspect'){
    if(plan.status!=='checked')throw Error('unable to inspect reservations');
+   for(const item of start.scoped??[]){
+    const active={...source,succession:{...source.succession,expectedOffice:start.expectedOffice}};
+    // The office fence is derived from the same independently verified view.
+    const observed=await senderRun({...s,scopedOrigin:active},item,'inspect',[ledger]);
+    if(observed.status!=='checked')throw Error('unverified sender reservation');
+    const {status,...pending}=observed;
+    plan.pending.push(pending);
+   }
    await current([...guards,...rows,...counters]);
    return plan;
   }
@@ -409,6 +515,13 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
    ...(issue?{issue,progress,replies:input.replies}:{})};
   if(announce)draft=await lane('foundingDraft',s);
   const target=await timed(stats,'verify',()=>lane('targets',{...s,draft}));
+  if(input.scheduledOnly&&!target.sender)return {status:'stopped',retry:false};
+  if(target.sender){
+   const result=await senderDispatch({...s,stamp:input.stamp,draft,source,recover},target,stats);
+   stats.elapsedMs=Date.now()-started;
+   try{await log({phase:'dispatch',operation:result.operation,status:result.status,stats})}catch{stats.logFailed=true}
+   return {...result,stats};
+  }
   const ids=[...target.ids,target.numberId];
   const files=await timed(stats,'fetch',()=>many(ids),ids.length);
   let request,route,prior;
@@ -530,6 +643,22 @@ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
   const [base,tree]=await group([pins.idx,pins.org]);
   const result=await collectLanes({base,tree,pins,who,url,ownerId});
   return result?{...result,base,tree}:{base,tree,path:base.path};
+ };
+ // The operator supplies an authenticated lease provider when opening
+ // this connection. A template, draft, chat, or ledger cannot install one.
+ save.senderCutover=async input=>{
+  checkSource(input,'senderCutover');
+  const {who,url,pins,ownerId,pending,confirmedUrl,stamp,action}=input;
+  const gate=tools.senderCutoverGate;
+  if(!gate||source?.kind!=='manual'||!source.conversationUrl||source.succession||source.acting||
+     source.appointment||source.stopped||source.test||source.revoked||input.titleHint||
+     typeof gate.authorize!=='function'||typeof gate.fence!=='function')return {status:'stopped',retry:false};
+  const m={exports:{}};
+  Function('module',await shell('cat -- '+quote(codeDir+'/sender-cutover-host.cjs'),16000))(m);
+  return m.exports({exec:tools.exec_command,codeDir,read,current,replaceLane,
+   authorize:data=>gate.authorize(data),fence:data=>gate.fence(data),
+   ...(typeof gate.backup==='function'?{backup:(...args)=>gate.backup(...args)}:{})},
+   {binding:{who,url,pins,ownerId,pending,confirmedUrl},stamp,origin:source},{action});
  };
  save.laneAdmin=async input=>{
   checkSource(input,'laneAdmin');
@@ -682,6 +811,10 @@ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
   checkSource(input,input.request?.action,input.request?.action==='send');
   const {who,url,ownerId,pins,request,pending,confirmedUrl}=JSON.parse(JSON.stringify(input));
   if(!ownerId||!who||!url||!pins?.idx||!pins.org||!request||pending&&confirmedUrl)throw Error('invalid request');
+  if(request.action==='send'&&request.data&&!Object.hasOwn(request.data,'number')&&!transition){
+   if(!source||source.kind!=='scheduled'||!input.stamp)throw Error('verified scheduled dispatch only');
+   return save.dispatch({who,url,ownerId,pins,pending,confirmedUrl,stamp:input.stamp,draft:request.data,scheduledOnly:true});
+  }
   tools.trace?.next('runtime','runtime_error');
   await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
   tools.trace?.ok('runtime');
@@ -829,11 +962,11 @@ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
   const [base,tree,ledger]=await group([pins.idx,pins.org,ownerId]);
   const s={who,url,ownerId,pins,event,base,tree,ledger};
   const number=await save.sequence({...s,caseId:'DEV-048'});
-  if(!number.number)return {status:'reconcile'};
+  if(!number.number&&number.status!=='sender_required')return {status:'reconcile'};
   s.number=number.number;
   const out=JSON.parse(await shell(node+quote(codeDir+'/save-check.mjs')+" --watch-report <<'PLAN'\n"+JSON.stringify(s)+"\nPLAN"));
   if(out.status!=='ready')return out;
-  return save.runWhenFree({who,url,ownerId,pins,pending:input.pending,request:out.request});
+  return save.runWhenFree({who,url,ownerId,pins,pending:input.pending,request:out.request,stamp:input.stamp});
  };
  // A directory reservation never participates in a mail or DB write.
  // All steps are re-derived from the observed state, including after a crash.

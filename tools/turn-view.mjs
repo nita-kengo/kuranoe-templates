@@ -18,6 +18,8 @@ import repos from './repository-directory.cjs';
 import {saveOne,identify as seriesOwner} from './series.mjs';
 import {collectSample} from './efficiency.mjs';
 import {checkOffice,office,officeReservations,checkedReview} from './ledger-lanes.mjs';
+import {deferredProgress,verifySenderRow} from './sender-delivery.mjs';
+import {senderCodes} from './sender-id.mjs';
 
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
@@ -121,9 +123,34 @@ function boardReview(s,cx,prior,history){
   .map(r=>({owner:r.name,key:r.handoverPending.key,reviewer:r.name==='取締役会'?'開発統括':'取締役会'}));
  return {full:!old,changed,removed,unresolved,...(linkChecks.length?{linkChecks}:{}),noChange:!!old&&!changed.length&&!removed.length};
 }
+// Final checks run on the published owner's snapshot. A delivered copy can
+// already have been received elsewhere while its source is still pending.
+// Deferred progress is a separate blocker and must never prompt redelivery.
+function reviewReservations(cx,ix,s){
+ const reservations=officeReservations(ix,s.who,s.reviewCounters),unrecorded=new Set();
+ const mode=ix.senderMode;
+ const tables=cx.prepare(`SELECT count(*) AS n FROM sqlite_schema WHERE type='table'
+  AND name IN ('sender_delivery','sender_deferred_progress')`).get().n;
+ assert(tables===2||tables===0&&mode?.phase!=='active','incomplete sender tables');
+ const pending=tables?cx.prepare("SELECT key FROM sender_delivery WHERE phase='pending' ORDER BY rowid").all():[];
+ const deferred=deferredProgress(cx).filter(p=>p.status!=='recorded');
+ if(pending.length||deferred.length){
+  assert(mode&&ix.lanes.schema===2,'sender registry required');
+  const code=senderCodes(ix.departments,mode.assignments,mode.prior)[s.who];
+  for(const {key,status,job,event} of [...pending,...deferred]){
+   const {row,request}=verifySenderRow(cx,key);
+   assert(request.owner===s.who&&request.ownerId===s.ownerId&&request.code===code&&request.epoch===ix.lanes.epoch,
+    'sender reservation mismatch');
+   assert.deepEqual(request.recipientIds,request.draft.to.map(n=>ix.departments.find(d=>d.name===n)?.library_file_id));
+   if(request.progress)unrecorded.add(request.progress.job);
+   reservations.push({key,operation:row.operation,...(status?{job,event,progress:status}:{})});
+  }
+ }
+ return {reservations,unrecorded};
+}
 // A later receipt leaves a completed job's state and version untouched. Check
 // all months in append order: a receipt and a decision can share a timestamp.
-function completionReview(cx,who){
+function completionReview(cx,who,unrecorded){
  if(retiredOffice(who))return {receiptReview:[],finished:[]};
  const receiptReview=cx.prepare(`select h.key,j.* from history h
   join journal a on a.event=h.event
@@ -141,7 +168,7 @@ function completionReview(cx,who){
    select max(rowid) from journal where job=j.job and source='owner' and event glob 'job:*'
   ) where j.state='完了' and j.assignee=? and j.updated=p.recorded order by j.job`);
  for(const r of typeof closed.iterate==='function'?closed.iterate(who):closed.all(who)){
-  if(pending.has(r.job))continue;
+  if(pending.has(r.job)||unrecorded?.has(r.job))continue;
   let result;
   try{result=JSON.parse(r.original)}catch{continue}
   const fields=[r.state,r.decision,r.next_step,r.assignee,r.hold_reason,r.resume_when,r.artifact];
@@ -260,6 +287,7 @@ export async function view(s){
    const activeOffice=office(ledger);
    const finalCheck=current&&s.finalCheck&&activeOffice?.to===s.url;
    if(finalCheck&&!s.reviewCounters)return {needCounters:ix.lanes.counters.map(c=>c.id)};
+   const outstanding=finalCheck?reviewReservations(cx,ix,s):null;
    let claim=original;
    if(current&&activeOffice?.notice===notice?.key&&notice&&
       original.split('\n').at(-1)==='後継URL確認中　届出先で会話一覧を照合してください。'){
@@ -270,8 +298,8 @@ export async function view(s){
        extra[0].original.split('\n').slice(4).join('\n')===lines.join('\n'))claim+='\n'+extra[0].original;
    }
    result.resume={who:s.who,expectedOffice:activeOffice?.operation??null,versions:stamp.map(r=>r.version),url:owner.handoverPending?'pending':'registered',
-    ...(finalCheck?{reviewed:!!review&&review.key===notice?.key,reviewedRefs:review?.refs??[],reservations:officeReservations(ix,s.who,s.reviewCounters)}:{}),
-    predecessor:activeOffice?.predecessor??activeOffice?.from??null,...completionReview(cx,s.who),
+    ...(finalCheck?{reviewed:!!review&&review.key===notice?.key,reviewedRefs:review?.refs??[],reservations:outstanding.reservations}:{}),
+    predecessor:activeOffice?.predecessor??activeOffice?.from??null,...completionReview(cx,s.who,outstanding?.unrecorded),
     current,noticeDigest:claim?hash(claim):null,noticeForCurrent:current&&claim?.split('\n').at(-1)==='後継直通URL　'+s.url?notice.key:null,
     reviewerUrl:reviewer&&!reviewer.handoverPending?reviewer.url:null,
     ...(s.who==='ThreadDeck'?{}:{linkCheck:{tool:'handover-link.mjs',reviewer:dest,prior:owner.handoverPending?.key??null}}),
