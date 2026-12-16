@@ -49,8 +49,15 @@ module.exports = async function handoff({tools, ready, binding, origin, privateD
     const frames = [];
     for (let i=0;i<2;i++) {
       const v = await turn.inspect('resume', undefined, previous);
+      const directory = v.repositories;
       need(v.status === 'checked' && v.resume?.who === binding.who && v.resume.current === true &&
-        v.repositories?.status === 'verified' && v.repositories.items.length);
+        Array.isArray(directory?.items));
+      // Only the bound local reader identifies a non-implementation owner.
+      // It rechecks this decision against the complete directory before saving.
+      if (directory.status === 'unregistered') {
+        need(proof.noImplementationOwner === binding.who && directory.source === 'organization' &&
+          directory.items.length === 0);
+      } else need(directory.status === 'verified' && directory.items.length > 0);
       const refs = [], wanted = [...v.repositories.items];
       if (!wanted.some(x => x.repo === 'nita-kengo/kuranoe-templates' && x.branch === 'main'))
         wanted.push({who:binding.who,status:'verified',repo:'nita-kengo/kuranoe-templates',branch:'main'});

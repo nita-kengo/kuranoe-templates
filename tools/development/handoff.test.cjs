@@ -6,12 +6,12 @@ const {tmpdir} = require('node:os');
 const {join} = require('node:path');
 const {refresh} = require('./handoff.cjs');
 
-async function fixture(t) {
+async function fixture(t, who = '試験担当') {
   const {rememberRole} = await import('../role.mjs');
   const dir = fs.mkdtempSync(join(tmpdir(), 'handoff-'));
   t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
   const cwd = '/workspace/scratch/synthetic7';
-  const who = '試験担当', ownerId = 'libfile_' + '1'.repeat(32);
+  const ownerId = 'libfile_' + '1'.repeat(32);
   const url = 'https://chatgpt.com/c/00000000-0000-0000-0000-000000000015';
   const origin = {kind:'manual', designatedOwner:who, historyChecked:true, conversationUrl:url};
   const binding = {who,ownerId,url};
@@ -150,8 +150,76 @@ test('handoff / keep concurrent, tampered, linked and non-private files untouche
   assert.ok(!fs.existsSync(file));
 });
 
-test('handoff / Work Mode adapter uses verified reader and two fresh connector passes', async t => {
-  const {options:o,view,calls} = await fixture(t);
+const management = 'システム管理部門';
+const absent = () => ({status:'unregistered',source:'organization',items:[]});
+
+test('handoff / explicit management exception verifies common main twice and preserves the reference only view', async t => {
+  const {options,view,run,calls} = await fixture(t, management);
+  view.repositories = absent();
+  const saved = await run();
+  assert.equal(saved.status,'saved');
+  assert.equal(saved.implementationStatus,'not_applicable');
+  assert.deepEqual(calls,{views:2,git:2});
+  const raw = fs.readFileSync(saved.file,'utf8');
+  const {data} = JSON.parse(raw);
+  assert.equal(data.referenceOnly,true);
+  assert.equal(data.templates,options.turn.revision);
+  assert.equal(data.repositorySource,'organization');
+  assert.equal(data.implementationStatus,'not_applicable');
+  assert.equal(data.implementationReason,'専用リポジトリ非該当');
+  assert.deepEqual(data.implementation,[]);
+  assert.deepEqual(data.remaining,view.jobs.slice(0,2));
+  assert.deepEqual(data.frozenJobs,['EX-002']);
+  assert.equal(data.pending.length,1);
+  assert.doesNotMatch(raw,/SECRET|chatgpt\.com|libfile_/);
+  assert.deepEqual(await run(),{...saved,status:'same'});
+  options.git = async () => ({commit:{sha:'0'.repeat(40)}});
+  assert.equal((await run()).status,'unconfirmed');
+  assert.equal(fs.readFileSync(saved.file,'utf8'),raw);
+});
+
+test('handoff / missing registrations, incomplete directories and uncertain assignments never imply exemption', async t => {
+  for (const owner of ['AsaYomi専用開発スレ','システム管理部門2','試験担当']) {
+    const {options,view,run,calls} = await fixture(t,owner);
+    view.repositories = absent();
+    options.noImplementationOwner = owner;
+    assert.equal((await run()).status,'unconfirmed');
+    assert.equal(calls.git,0);
+  }
+  const {options,view,run,calls} = await fixture(t,management);
+  const original = view.repositories;
+  for (const patch of [
+    {status:'unconfirmed'}, {status:'directory_unverified'}, {status:'unverified'},
+    {status:'verified'}, {status:'retired'}, {status:undefined}, {items:null},
+    {items:original.items}, {source:'supplement'}, {source:undefined}, {error:true}
+  ]) {
+    view.repositories = {...absent(),...patch};
+    assert.equal((await run()).status,'unconfirmed');
+  }
+  assert.equal(calls.git,0);
+  view.repositories = absent();
+  let pass = 0;
+  const inspect = options.turn.inspect;
+  options.turn.inspect = async () => ({...view,repositories:++pass === 1 ? absent() : original});
+  assert.equal((await run()).status,'unconfirmed');
+  assert.ok(!fs.readdirSync(options.privateDir).some(x => x.startsWith('handoff-')));
+  options.turn.inspect = inspect;
+  const initial = await run();
+  assert.equal(initial.status,'saved');
+  view.repositories = original;
+  const registered = await run();
+  assert.equal(registered.status,'saved');
+  const raw = fs.readFileSync(registered.file,'utf8');
+  const {data} = JSON.parse(raw);
+  assert.equal(data.implementation.length,1);
+  assert.ok(!('implementationStatus' in data));
+  view.repositories = absent();
+  assert.equal((await run()).status,'unconfirmed');
+  assert.equal(fs.readFileSync(registered.file,'utf8'),raw);
+});
+
+async function hostFixture(t,who) {
+  const {options:o,view,calls} = await fixture(t,who);
   const {captured} = require('./handoff.cjs');
   // Use the documented host loading guard on the actual returned source.
   const source = fs.readFileSync(require.resolve('./handoff-host.cjs'), 'utf8');
@@ -163,7 +231,8 @@ test('handoff / Work Mode adapter uses verified reader and two fresh connector p
   const direct = {binding:o.binding,origin:o.origin,privateDir:o.privateDir,ready};
   const location = {cwd:o.cwd,roleDir:o.roleDir};
   const dir = '/tmp/handoff.123456789abc';
-  let changed = false, cleaned = false, payload = '', truncated = false;
+  let payload = '';
+  const flags = {changed:false,cleaned:false,truncated:false};
   view.jobs[0].decision = "確認 ' $(exit 1) " + '試験'.repeat(13000);
   const tools = {
     inspect:o.turn.inspect,
@@ -174,7 +243,7 @@ test('handoff / Work Mode adapter uses verified reader and two fresh connector p
       const ok = output => ({exit_code:0,output});
       if (cmd.startsWith('umask 077; mkdir -p ')) return ok('');
       if (cmd.includes(' show ')) return ok('module.exports=async function open({tools,revision}){return {revision,inspect:tools.inspect}}' +
-        (truncated ? '\n// 700 tokens truncated' : ''));
+        (flags.truncated ? '\n// 700 tokens truncated' : ''));
       if (cmd.includes('mktemp ')) return ok(dir);
       if (cmd.startsWith('umask 077; printf ')) {
         assert.ok(cmd.endsWith(' >> '+dir+'/input'));
@@ -185,28 +254,57 @@ test('handoff / Work Mode adapter uses verified reader and two fresh connector p
         const data = JSON.parse(payload);
         payload = '';
         assert.ok(!JSON.stringify(data).includes('SECRET'));
-        if (changed && data.frames) data.frames[1].refs[0].args.commit_sha = 'wrong';
+        if (flags.changed && data.frames) data.frames[1].refs[0].args.commit_sha = 'wrong';
         return ok(JSON.stringify(await captured(data, location)));
       }
-      if (cmd === 'rm -rf -- '+dir) {cleaned = true;return ok('')}
+      if (cmd === 'rm -rf -- '+dir) {flags.cleaned = true;return ok('')}
       throw Error('unexpected call');
     }
   };
-  truncated = true;
+  return {host,direct,tools,flags,view,calls,o};
+}
+
+test('handoff / Work Mode adapter uses verified reader and two fresh connector passes', async t => {
+  const {host,direct,tools,flags,view,calls,o} = await hostFixture(t);
+  flags.truncated = true;
   assert.equal((await host({...direct,tools})).status,'unconfirmed');
   assert.deepEqual(calls,{views:0,git:0});
-  truncated = false;
+  flags.truncated = false;
   const saved = await host({...direct,tools});
   assert.equal(saved.status,'saved');
-  assert.equal(cleaned,true);
+  assert.equal(flags.cleaned,true);
   assert.deepEqual(calls,{views:2,git:4});
   const raw = fs.readFileSync(saved.file,'utf8');
   assert.equal(JSON.parse(raw).data.remaining[0].decision, view.jobs[0].decision);
-  changed = true;
+  flags.changed = true;
   assert.equal((await host({...direct,tools})).status,'unconfirmed');
   assert.equal(fs.readFileSync(saved.file,'utf8'),raw);
-  changed = false;
+  flags.changed = false;
   o.origin.historyChecked = false;
   assert.equal((await host({...direct,tools})).status,'unconfirmed');
   assert.deepEqual(calls,{views:4,git:8});
+});
+
+test('handoff / Work Mode accepts only a corroborated management exception and refuses stale evidence', async t => {
+  const {host,direct,tools,flags,view,calls} = await hostFixture(t,management);
+  const run = () => host({...direct,tools});
+  for (const patch of [{status:'unverified'},{source:'supplement'},{items:view.repositories.items}]) {
+    view.repositories = {...absent(),...patch};
+    assert.equal((await run()).status,'unconfirmed');
+  }
+  assert.equal(calls.git,0);
+  view.repositories = absent();
+  const saved = await run();
+  assert.equal(saved.status,'saved');
+  assert.equal(saved.implementationStatus,'not_applicable');
+  assert.equal(calls.git,2);
+  const raw = fs.readFileSync(saved.file,'utf8');
+  assert.deepEqual(JSON.parse(raw).data.implementation,[]);
+  flags.changed = true;
+  assert.equal((await run()).status,'unconfirmed');
+  assert.equal(fs.readFileSync(saved.file,'utf8'),raw);
+  const app = await hostFixture(t,'AsaYomi専用開発スレ');
+  app.view.repositories = absent();
+  assert.equal((await app.host({...app.direct,tools:app.tools})).status,'unconfirmed');
+  assert.equal(app.calls.git,0);
 });

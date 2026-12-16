@@ -7,6 +7,12 @@ const {createHash} = require('node:crypto');
 const assert = require('node:assert/strict');
 
 const templates = 'nita-kengo/kuranoe-templates';
+// DEV-048/76. Only an explicit, reviewed assignment qualifies. Neither an
+// empty directory nor a caller-supplied flag establishes a department's role.
+const noImplementationOwners = new Set(['システム管理部門']);
+const noImplementation = (role, old) => noImplementationOwners.has(role.owner) &&
+  (!old || (old.data.implementationStatus === 'not_applicable' &&
+    Array.isArray(old.data.implementation) && old.data.implementation.length === 0));
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const digest = x => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
 const text = x => typeof x === 'string' && x.trim().length > 0;
@@ -68,8 +74,15 @@ function project(v, role) {
     ...(role.owner === '開発統括' ? {alertCount:v.alerts.count} : {})};
 }
 
-async function heads(git, directory, owner, expected) {
-  assert(directory.status === 'verified' && Array.isArray(directory.items) && directory.items.length);
+async function heads(git, directory, role, old, expected) {
+  const owner = role.owner;
+  const exempt = directory.status === 'unregistered';
+  if (exempt) {
+    assert(noImplementation(role, old));
+    assert.deepEqual(directory, {status:'unregistered',source:'organization',items:[]});
+  } else {
+    assert(directory.status === 'verified' && Array.isArray(directory.items) && directory.items.length);
+  }
   const read = async (repo, branch) => {
     const result = await git('fetch_commit', {repo_full_name:repo, commit_sha:branch});
     const sha = result.commit.sha;
@@ -88,7 +101,10 @@ async function heads(git, directory, owner, expected) {
   }
   const main = result.find(x => x.repo === templates && x.branch === 'main');
   assert.equal(main?.sha ?? await read(templates, 'main'), expected);
-  return {templates:expected, implementation:result};
+  return {templates:expected, implementation:result, ...(exempt ? {
+    implementationStatus:'not_applicable', implementationReason:'専用リポジトリ非該当',
+    repositorySource:directory.source
+  } : {})};
 }
 
 function previous(file) {
@@ -125,7 +141,7 @@ async function refresh(options) {
         const v = structuredClone(await turn.inspect('resume', undefined, seen));
         const data = project(v, role);
         stage = 'implementation';
-        return {...data, ...await heads(git, v.repositories, role.owner, turn.revision)};
+        return {...data, ...await heads(git, v.repositories, role, old, turn.revision)};
       };
       const data = await observe();
       const check = await observe();
@@ -138,7 +154,8 @@ async function refresh(options) {
       }
       const sha256 = hash(data);
       const result = {file,sha256,remaining:data.remaining.length,unconfirmed:data.unconfirmed.length,
-        pending:data.pending.length};
+        pending:data.pending.length,
+        ...(data.implementationStatus ? {implementationStatus:data.implementationStatus} : {})};
       stage = 'private';
       assert.deepEqual(previous(file), old);
       if (old?.sha256 === sha256) return {status:'same',...result};
@@ -159,7 +176,8 @@ async function refresh(options) {
 // lookup again against the requested repository, branch and role. Guard
 // against an intervening replacement while the host was gathering evidence.
 function evidence(role, old) {
-  return {status:'ready',role:role.digest,prior:old?.sha256 ?? null};
+  return {status:'ready',role:role.digest,prior:old?.sha256 ?? null,
+    ...(noImplementation(role, old) ? {noImplementationOwner:role.owner} : {})};
 }
 
 async function captured({binding,origin,privateDir,revision,proof,frames}, location={}) {
