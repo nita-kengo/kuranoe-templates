@@ -391,8 +391,10 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    const receipt=step==='send'?turn.sent(r.key):r;
    if(!/^[a-f0-9]{64}$/.test(receipt?.operation)||
       (step==='send'?!receipt.original:!Number.isSafeInteger(r.ownerVersion)))return fault(step,{...r,status:'reconcile'});
+   // Missing sender metadata disables batch replies for that letter. It must
+   // never obscure a confirmed receipt if the subsequent read fails.
    const evidence=step==='receive'?{received:state.view.letters.map(x=>
-    [x.key,x.original.split('\n')[1].replace(/^送信元　/,'')])}:step==='send'?{reply:data[0]}:{};
+    [x.key,/^[^\r\n]*\n送信元　([^\r\n]+)/.exec(x.original)?.[1]||''])}:step==='send'?{reply:data[0]}:{};
    state.receipts.push({step,receipt,...evidence});
    const out={status:'verified',proof:state.receipts.length};
    if(step==='send')Object.assign(out,{key:r.key,original:receipt.original,...(r.boardAction?{boardAction:r.boardAction}:{})});
