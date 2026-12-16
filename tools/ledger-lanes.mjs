@@ -609,11 +609,55 @@ function protectedCase(r,keys){
   return keys.some(k=>['凍結','本人判断待ち'].includes(state.get(k)?.state));
  });
 }
-// A successor may inspect its own locks and advance exactly one counter
-// after a full match. This path cannot stage, deliver or replay a letter.
+// Check the full archive, not just the unread view. An orphaned acknowledgement
+// or conflicting number is evidence of a problem, never evidence of absence.
+function recipientState(ix,r,n,who,key,req){
+ const local=hydrate(ix,find(ix,n),r);
+ const [job,number]=key.split('/');
+ const delivered=proof(r,n,who,key,req.original,req.to);
+ readDb(r.path,db=>{
+  const msg=db.prepare('SELECT key,job,seq FROM mail WHERE key=? OR (job=? AND seq=?)').all(key,job,+number);
+  const receipt=db.prepare('SELECT recipient,month,event FROM receipts WHERE key=?').all(key);
+  const event='ack:'+key;
+  const ack=db.prepare('SELECT job,kind,recorded,source FROM journal WHERE event=?').get(event);
+  if(!delivered){
+   assert(!msg.length&&!receipt.length&&!ack&&!db.prepare('SELECT 1 FROM route WHERE key=? UNION ALL SELECT 1 FROM edges WHERE key=?').get(key,key));
+   return;
+  }
+  assert(msg.length===1&&msg[0].key===key&&msg[0].job===job&&msg[0].seq===+number);
+  if(!ack)assert(!receipt.length);
+  else{
+   assert(ack.job===job&&ack.kind==='受領'&&ack.source==='owner'&&receipt.length===1);
+   const a=receipt[0];
+   assert(a.event===event&&a.recipient===n&&/^\d{4}-(0[1-9]|1[0-2])$/.test(a.month)&&a.month===ack.recorded.slice(0,7));
+   const h=db.prepare('SELECT original,recipient,month FROM history WHERE key=? AND event=?').all(key,event);
+   assert(h.length===1&&h[0].recipient===n&&h[0].month===a.month&&h[0].original===req.original);
+  }
+ });
+ if(delivered)assert.deepEqual(explicitParents(r,key).sort(),[...req.parents].sort());
+ return {delivered,local};
+}
+// The sender copy and original reservation are immutable. Only produce
+// proposals for recipients whose *entire* delivery record is absent.
+function missingPlans(ix,s,key,req,missing){
+ const dir=work(s.base.path),sender=bind(s.who,copy(s.ledger,dir));
+ return missing.map(({n,r,local})=>{
+  const path=copy(r,dir);
+  sender.deliver(key,n,path);
+  seal(path,{epoch:ix.lanes.epoch,owner:n,id:r.id,version:r.version+1,previous:r.sha256,
+   operation:s.operation,pairs:local.pairs});
+  const staged={id:r.id,path,version:r.version+1,sha256:sha(path)};
+  const result=recipientState(ix,staged,n,s.who,key,req);
+  assert(result.delivered);
+  const checked=result.local.row;
+  assert.deepEqual(checked.pendingKeys,[...local.row.pendingKeys,key]);
+  for(const field of ['sent','received','progress','unchecked'])assert.deepEqual(checked[field],local.row[field]);
+  return proposal(r,path,'send');
+ });
+}
 export function successorRecovery(s){
  const {source:o,who,mode,operation,ledger,rows,counters}=s,h=o?.succession;
- const finish=mode==='finish';
+ const resume=mode==='resume',finish=mode==='finish'||resume;
  assert(h&&!o.acting&&!o.appointment&&!o.test&&!o.stopped&&!o.revoked&&!o.quoted&&!o.inEnvelope&&
   !o.awaitingNumber&&!h.observation?.opened?.quoted&&!h.observation?.opened?.forwarded,'personal succession required');
  assert(finish?hex(operation)&&h.expectedOffice!==undefined:mode==='inspect'&&operation===undefined,'invalid recovery');
@@ -637,6 +681,7 @@ export function successorRecovery(s){
  if(!counters)return {status:'counters',ids:slots.map(a=>a.id)};
  assert.equal(counters.length,slots.length);
  const owners=[],ids=new Set();
+ let recovery;
  for(const [i,r] of counters.entries()){
   const c=counter(ix,i,r);
   for(const [caseId,lock] of Object.entries(c.pending)){
@@ -652,13 +697,21 @@ export function successorRecovery(s){
     for(const n of req.to)assert(!find(ix,n).retirement&&!find(ix,n).frozen);
     req.ids.forEach(id=>ids.add(id));
     if(!rows)continue;
+    const missing=[];
     for(const [j,n] of req.to.entries()){
      const received=rows.find(a=>a.id===req.ids[j]);
-     hydrate(ix,find(ix,n),received);
-     assert(proof(received,n,who,key,req.original,req.to),'missing recipient');
-     assert.deepEqual(explicitParents(received,key).sort(),[...req.parents].sort());
+     const {delivered,local}=recipientState(ix,received,n,who,key,req);
+     if(!delivered){
+      assert(!protectedCase(received,[caseId,key,...req.parents]),'protected destination');
+      missing.push({n,r:received,local});
+     }
     }
-    entry.delivered=true;
+    if(missing.length){
+     entry.resumable=true;entry.missing=missing.map(m=>m.n);
+     if(resume)recovery={req,missing};
+    }else{
+     entry.delivered=true;
+    }
    }catch{entry.reason='unproven'}
   }
  }
@@ -666,8 +719,13 @@ export function successorRecovery(s){
  if(!rows)return {status:'recipients',ids:[...ids]};
  if(!finish)return {status:'checked',expectedOffice,previous,predecessor,pending:owners};
  const [{key,delivered}]=owners;
- assert(delivered,'delivery not proven or protected');
  const caseId=key.split('/')[0],i=slot(ix.lanes,caseId),remote=counters[i];
+ if(resume){
+  assert(recovery&&!delivered,'no proven gap');
+  assert.equal(rows.length,ids.size);
+  return {status:'resume',key,operation,slot:i,plans:missingPlans(ix,s,key,recovery.req,recovery.missing)};
+ }
+ assert(delivered,'delivery not proven or protected');
  const advance=finishCounter(remote,counter(ix,i,remote),caseId,operation,who);
  return {status:'finish',key,operation,advance,slot:i};
 }

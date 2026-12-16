@@ -834,7 +834,8 @@ test('後継の復旧：他部署の予約は非表示。控えなし・一部�
   assert.equal(foreign.status,'reconcile');
   x.writes.length=0;x.service.lose=null;
   const view=await host.successorRecovery(inspect);
-  assert.deepEqual(view.pending,[{key:'DEV-700/1',operation:finish.operation,delivered:false,reason:'unproven'}]);
+  assert.deepEqual(view.pending,[{key:'DEV-700/1',operation:finish.operation,delivered:false,
+   ...(fail===board?{resumable:true,missing:[board]}:{reason:'unproven'})}]);
   await assert.rejects(host.successorRecovery({...finish,operation:foreign.operation}));
   await assert.rejects(host.successorRecovery(finish));
   await assert.rejects(host.resumeOwn({...x.user(lead),request:send,expected:finish.operation}));
@@ -1590,4 +1591,171 @@ test('便71 途中応答喪失で中断し、確認済みの先行便を再送�
  assert.equal(x.writes.length,11);assert.equal(x.writes.filter(y=>y===lead).length,2);
  assert.equal((await back.replyMany(ds)).status,'stopped');
  await back.end();
+});
+
+async function resumeFixture(t,fault={fail:board},request=send){
+ const f=await recoveryFixture(t,{request,fault}),[counter]=f.x.writes.splice(0);
+ const resume={...f.finish,mode:'resume'};
+ return {...f,resume,counter};
+}
+test('後継の残部再開：受領済みの同報先と控えを保持し、未配達先に親便付き原文を一度だけ保存',async t=>{
+ const parents=['DEV-701/3','DEV-701/1'],key='DEV-701/4';
+ const request={action:'send',data:{...send.data,caseId:'DEV-701',number:4,to:[office,board],parents,body:'先頭行\n次の行'}};
+ const {x,host,inspect,finish,resume,counter}=await resumeFixture(t,{fail:board},request);
+ const sender=x.map.get(lead),original=bind(lead,sender.path).read(key);
+ const item={key,digest:original.digest,summary:'受領済みの同報'};
+ assert.equal((await x.apply(office,{action:'receiveMany',data:{items:[...x.items,item]}})).status,'verified');
+ const saved=x.map.get(office);
+ x.writes.length=0;
+ assert.deepEqual((await host.successorRecovery(inspect)).pending,
+  [{key,operation:resume.operation,delivered:false,resumable:true,missing:[board]}]);
+ await assert.rejects(host.successorRecovery(finish));
+ assert.deepEqual(x.writes,[]);
+ const result=await host.successorRecovery(resume);
+ assert.equal(result.status,'verified');assert.equal(result.key,key);assert.equal(result.operation,resume.operation);
+ assert.equal(x.map.get(office),saved);assert.equal(x.map.get(lead),sender);
+ assert.deepEqual(bind(board,x.map.get(board).path).read(key),original);
+ const dest=new DatabaseSync(x.map.get(board).path,{readOnly:true}),prior=new DatabaseSync(saved.path,{readOnly:true});
+ try{
+  assert.deepEqual(dest.prepare('SELECT parent FROM edges WHERE key=? ORDER BY parent').all(key).map(r=>r.parent),[...parents].sort());
+  assert.equal(dest.prepare('SELECT count(*) AS n FROM inbox WHERE key=? AND recipient=?').get(key,board).n,1);
+  assert.equal(prior.prepare('SELECT count(*) AS n FROM inbox WHERE key=?').get(key).n,0);
+  const history=prior.prepare('SELECT event,receipt,month FROM history WHERE key=? AND recipient=?').all(key,office);
+  assert.equal(history.length,1);assert.equal(history[0].event,'ack:'+key);
+  assert.equal(history[0].receipt,item.summary);assert.match(history[0].month,/^\d{4}-\d{2}$/);
+ }finally{dest.close();prior.close()}
+ const after=read(x.map.get(counter).path).body;
+ assert.equal(after.completed['DEV-701'],resume.operation);assert.equal(after.next['DEV-701'],5);assert(!after.pending['DEV-701']);
+ assert.deepEqual((await host.successorRecovery(inspect)).pending,[]);
+ await assert.rejects(host.successorRecovery(resume));
+ await assert.rejects(host.successorRecovery(finish));
+ assert.deepEqual(x.writes,[board,counter]);
+});
+test('後継の残部再開：控えの応答喪失後、未保存の全宛先だけを照合して再開',async t=>{
+ const {x,host,inspect,resume,counter}=await resumeFixture(t,{lose:lead});
+ const saved=x.map.get(lead);
+ assert.deepEqual((await host.successorRecovery(inspect)).pending,
+  [{key:'DEV-700/1',operation:resume.operation,delivered:false,resumable:true,missing:[board,office]}]);
+ assert.equal((await host.successorRecovery(resume)).status,'verified');
+ assert.equal(x.map.get(lead),saved);
+ assert.equal(x.writes.at(-1),counter);assert.deepEqual(x.writes.slice(0,-1).sort(),[board,office].sort());
+ for(const to of [board,office])
+  assert.deepEqual(bind(to,x.map.get(to).path).read('DEV-700/1'),bind(lead,saved.path).read('DEV-700/1'));
+});
+test('後継の残部再開：本人指定・同一担当・着任版・操作ID・保護状態と保存済み控えが必須',async t=>{
+ const {x,host,origin,reviewed,inspect,resume}=await resumeFixture(t);
+ await assert.rejects(x.host.successorRecovery(resume));
+ await assert.rejects(x.as(origin).successorRecovery(resume));
+ for(const adjust of [a=>a.designatedOwner=app,a=>a.kind='scheduled',a=>a.succession.ownerId=app,
+  a=>a.succession.expectedOffice='a'.repeat(64),a=>a.succession.observation.opened.userMatched=false,
+  a=>a.succession.observation.opened.quoted=true]){
+  const bad=structuredClone(reviewed);adjust(bad);
+  await assert.rejects(x.as(bad).successorRecovery(resume));
+ }
+ for(const extra of [{operation:'b'.repeat(64)},{operation:undefined},{stamp:'c'.repeat(64)},{ownerId:app}])
+  await assert.rejects(host.successorRecovery({...resume,...extra}));
+ assert.deepEqual(x.writes,[]);
+ const hold=record('DEV-700'),job=hold.data.records[0],db=new DatabaseSync(x.map.get(lead).path,{readOnly:true});
+ try{job.expected=jobVersion(db.prepare('SELECT * FROM jobs WHERE job=?').get(job.job))}finally{db.close()}
+ Object.assign(job,{state:'本人判断待ち',hold:'確認中',resume:'本人判断後'});
+ assert.equal((await x.apply(lead,hold)).status,'verified');
+ const [pending]=(await host.successorRecovery(inspect)).pending;
+ assert.equal(pending.protected,true);assert(!pending.resumable);
+ await assert.rejects(host.successorRecovery(resume));
+ assert.deepEqual(x.writes,[lead]);
+ const missing=await resumeFixture(t,{fail:lead});
+ await assert.rejects(missing.host.successorRecovery(missing.resume));
+ assert.deepEqual(missing.x.writes,[]);
+});
+test('後継の残部再開：同報先の取得失敗を未配達と解釈せず、未配達先にも書かない',async t=>{
+ const {x,host,inspect,resume}=await resumeFixture(t);
+ x.service.badRead=office;
+ const [pending]=(await host.successorRecovery(inspect)).pending;
+ assert.equal(pending.delivered,false);assert(!pending.resumable);
+ await assert.rejects(host.successorRecovery(resume));
+ assert.deepEqual(x.writes,[]);
+});
+test('後継の残部再開：未配達先の保存競合では採番せず、採番競合でも配達を再実行しない',async t=>{
+ for(const first of [true,false]){
+  const {x,host,resume,counter}=await resumeFixture(t);
+  x.service.race=first?board:counter;
+  const result=await host.successorRecovery(resume);
+  assert.equal(result.status,'reconcile');assert.equal(result.retry,false);
+  assert.deepEqual(x.writes,first?[]:[board]);
+  assert.equal(read(x.map.get(counter).path).body.pending['DEV-700'].id,resume.operation);
+ }
+});
+test('後継の残部再開：配達途中に既存同報先の版が進んだら、元の照合結果で採番しない',async t=>{
+ const {x,host,resume,counter}=await resumeFixture(t);
+ const save=x.service.mcp__codex_apps__library_replace_library_file;
+ x.service.mcp__codex_apps__library_replace_library_file=async req=>{
+  const result=await save(req);
+  if(req.library_file_id===board){
+   const r=x.map.get(office);
+   x.map.set(office,{...r,version:r.version+1,backing:office+(r.version+1)});
+  }
+  return result;
+ };
+ const result=await host.successorRecovery(resume);
+ assert.equal(result.status,'reconcile');assert.equal(result.retry,false);
+ assert.deepEqual(x.writes,[board]);
+ assert.equal(read(x.map.get(counter).path).body.pending['DEV-700'].id,resume.operation);
+});
+test('後継の残部再開：途中応答喪失後は自動再試行せず、保存済みの宛先を再送せずに照合',async t=>{
+ for(const step of ['delivery','counter']){
+  const {x,host,inspect,finish,resume,counter}=await resumeFixture(t);
+  x.service.lose=step==='delivery'?board:counter;
+  const result=await host.successorRecovery(resume);
+  assert.equal(result.status,'reconcile');assert.equal(result.retry,false);
+  delete x.service.lose;
+  const view=await host.successorRecovery(inspect);
+  if(step==='delivery'){
+   assert.deepEqual(x.writes,[board]);
+   assert.deepEqual(view.pending,[{key:'DEV-700/1',operation:resume.operation,delivered:true}]);
+   await assert.rejects(host.successorRecovery(resume));
+   assert.equal((await host.successorRecovery(finish)).status,'verified');
+  }else assert.deepEqual(view.pending,[]);
+  await assert.rejects(host.successorRecovery(resume));
+  assert.deepEqual(x.writes,[board,counter]);
+ }
+});
+test('後継の残部再開：原文のない受領記録や同じ便番号の別の原文を未配達と扱わない',async t=>{
+ const {x,host,inspect,resume}=await resumeFixture(t);
+ const index=x.map.get('idx'),base=x.map.get(board);
+ for(const kind of ['ack','conflict']){
+  // Synthetic baseline with a valid anchor, so a bad hash cannot explain the refusal.
+  const dir=mkdtempSync(join(x.dir,'archive-')),path=join(dir,basename(base.path));
+  writeFileSync(path,readFileSync(base.path));
+  if(kind==='ack'){
+   const db=new DatabaseSync(path);
+   try{db.prepare('INSERT INTO journal VALUES(?,?,?,?,?,?)').run('ack:DEV-700/1','DEV-700','受領','受領済み','owner','2026-12-01')}
+   finally{db.close()}
+  }else bind(board,path).send({...send.data,to:[office],body:'異なる原文'});
+  const ix=read(index.path),row=ix.departments.find(d=>d.name===board);
+  row.anchor.sha256=hash(readFileSync(path));
+  const idx=join(dir,basename(index.path));writeFileSync(idx,JSON.stringify(ix));
+  x.map.set('idx',{...index,path:idx,sha256:hash(readFileSync(idx))});
+  x.map.set(board,{...base,path,sha256:row.anchor.sha256});
+  hydrate(ix,row,x.map.get(board));
+  assert.deepEqual((await host.successorRecovery(inspect)).pending,
+   [{key:'DEV-700/1',operation:resume.operation,delivered:false,reason:'unproven'}]);
+  await assert.rejects(host.successorRecovery(resume));
+  assert.deepEqual(x.writes,[]);
+ }
+});
+test('後継の残部再開：同報途中で応答が途絶えたら停止し、次の照合で残った一部署だけに配達',async t=>{
+ const {x,host,inspect,resume,counter}=await resumeFixture(t,{lose:lead});
+ x.service.loseAt=1;
+ const result=await host.successorRecovery(resume);
+ assert.equal(result.status,'reconcile');assert.equal(result.retry,false);
+ assert.equal(x.writes.length,1);
+ const [first]=x.writes,remaining=send.data.to.filter(n=>n!==first);
+ assert.equal(remaining.length,1);
+ const saved=x.map.get(first);
+ delete x.service.loseAt;
+ assert.deepEqual((await host.successorRecovery(inspect)).pending,
+  [{key:'DEV-700/1',operation:resume.operation,delivered:false,resumable:true,missing:remaining}]);
+ assert.equal((await host.successorRecovery(resume)).status,'verified');
+ assert.equal(x.map.get(first),saved);
+ assert.deepEqual(x.writes,[first,...remaining,counter]);
 });

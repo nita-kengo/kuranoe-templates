@@ -249,7 +249,7 @@ function predecessor(t){
    successorRecovery:async q=>{
     calls.push([q.mode,source.succession.expectedOffice]);
     assert.equal(q.stamp,stamp);
-    if(q.mode==='finish'){
+    if(q.mode==='finish'||q.mode==='resume'){
      assert.equal(source.succession.expectedOffice,expectedOffice);
      assert.equal(q.operation,operation);
      return {status:'verified',operation};
@@ -328,6 +328,14 @@ test('前任の採番確定は照合した着任版を別接続に固定し、�
  assert.deepEqual(calls,[['finish',data.expectedOffice],['inspect',undefined]]);
  origin.succession.expectedOffice='b'.repeat(64);
  assert.equal((await (await open()).successorRecovery(finish,stamp)).status,'stopped');
+});
+test('後継の未達再開は操作IDと着任版だけを渡す。本文、宛先、番号の注入を拒否',async t=>{
+ const {open,stamp,data,calls}=predecessor(t),turn=await open();
+ const resume={mode:'resume',authorized:true,operation:data.operation,expectedOffice:data.expectedOffice};
+ for(const patch of [{authorized:false},{expectedOffice:undefined},{operation:'bad'},{body:'差替'},{to:['試験']},{number:3}])
+  assert.equal((await turn.successorRecovery({...resume,...patch},stamp)).status,'stopped');
+ assert.equal((await turn.successorRecovery(resume,stamp)).status,'verified');
+ assert.deepEqual(calls,[['resume',data.expectedOffice]]);
 });
 
 test('本人欄が3件のまま移動しても投稿を検出し、15秒の待機終了後も再照合する',async()=>{

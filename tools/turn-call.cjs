@@ -312,7 +312,8 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
      // The preview restricts scope. The host rechecks the office, original
      // operation and every delivery again against fresh versioned records.
      const hits=state.recovery?.pending.filter(p=>p.operation===operation);
-     if(!['request','finish'].includes(mode)||data.authorized!==true||hits?.length!==1||
+     if(!['request','finish','resume'].includes(mode)||data.authorized!==true||hits?.length!==1||
+        (mode==='resume'&&(hits[0].resumable!==true||!hits[0].missing?.length))||
         hits[0].protected||hits[0].delivered!==(mode==='finish')||
         expectedOffice===undefined||expectedOffice!==state.recovery.expectedOffice)return stop;
      delete state.recoveryPermit;

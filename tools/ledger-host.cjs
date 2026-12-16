@@ -294,13 +294,12 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
    return {status:'reconcile',operation:id,retry:false};
   }
  }
- // Inspect only the department's reservations. Finish never goes through
- // runLanes, whose normal recovery may create missing delivery copies.
+ // No new send request, reservation, sender write or delegated receipt.
  save.successorRecovery=async input=>{
   if(!transition||acting)throw Error('verified succession required');
   checkSource(input,'successorRecovery',true);
   const {who,url,ownerId,pins,pending,stamp,mode,operation}=JSON.parse(JSON.stringify(input));
-  if(mode==='finish'?typeof operation!=='string'||!/^[a-f0-9]{64}$/.test(operation)||source.succession?.expectedOffice===undefined:
+  if(['finish','resume'].includes(mode)?typeof operation!=='string'||!/^[a-f0-9]{64}$/.test(operation)||source.succession?.expectedOffice===undefined:
      mode!=='inspect'||operation!==undefined)throw Error('invalid recovery request');
   await shell(node+quote(codeDir+'/ledger-runtime.mjs'));
   const [base,tree,ledger]=await group([pins.idx,pins.org,ownerId]);
@@ -313,24 +312,43 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
   let rows;
   try{rows=await many(targets.ids)}
   catch(e){
-   if(mode==='finish')throw e;
+   if(mode!=='inspect')throw e;
    // Still expose the owner's lock keys, never a claim of delivery.
    rows=[];
   }
-  const plan=await lane('successorRecovery',{...s,counters,rows});
-  const guards=[base,tree,ledger,...rows];
+  let plan=await lane('successorRecovery',{...s,counters,rows});
+  const guards=[base,tree,ledger];
   if(mode==='inspect'){
    if(plan.status!=='checked')throw Error('unable to inspect reservations');
-   await current([...guards,...counters]);
+   await current([...guards,...rows,...counters]);
    return plan;
   }
   const remote=counters[plan.slot];
-  if(plan.status!=='finish'||plan.operation!==operation||!remote||!plan.advance||
-     plan.advance.request?.library_file_id!==remote.id)throw Error('counter proof required');
+  if(plan.operation!==operation||!remote||plan.status!==mode||
+     (mode==='resume'?!plan.plans?.length:plan.advance?.request?.library_file_id!==remote.id))throw Error('counter proof required');
   const entry={phase:'lane',action:'successorRecovery',operation,key:plan.key};
   await log({...entry,status:'staged'});
   try{
-   const saved=await replaceLane(plan.advance,remote,guards,operation);
+   if(mode==='resume'){
+    const todo=new Set();
+    for(const p of plan.plans){
+     const id=p.request.library_file_id;
+     const i=rows.findIndex(r=>r.id===id);
+     if(i<0||id===ownerId||todo.has(id))throw Error('recipient scope');
+     todo.add(id);
+     rows[i]=await replaceLane(p,rows[i],[...guards,remote,...rows.filter((_,j)=>j!==i)],operation);
+    }
+    // Read ALL destinations again, including those already acknowledged.
+    // Never accept a changed version or retry a write on a lost response.
+    const fresh=await many(targets.ids);
+    if(fresh.length!==rows.length||fresh.some((r,i)=>r.id!==rows[i].id||
+       r.version!==rows[i].version||r.sha256!==rows[i].sha256))throw Error('delivery changed');
+    const verified=await lane('successorRecovery',{...s,mode:'finish',counters,rows:fresh});
+    if(verified.status!=='finish'||verified.key!==plan.key||verified.operation!==operation||
+       verified.slot!==plan.slot||verified.advance?.request?.library_file_id!==remote.id)throw Error('delivery unverified');
+    rows=fresh;plan=verified;
+   }
+   const saved=await replaceLane(plan.advance,remote,[...guards,...rows],operation);
    return {status:'verified',key:plan.key,operation,version:saved.version};
   }catch(e){
    await log({...entry,status:'reconcile',unconfirmed:!!e.unconfirmed});

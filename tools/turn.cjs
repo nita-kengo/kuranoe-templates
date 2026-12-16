@@ -258,7 +258,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   const {mode,operation,expectedOffice}=data,h=origin.succession;
   const fields=mode==='inspect'?['mode']:['mode','operation','expectedOffice','authorized'];
   if(mode==='request')fields.push('title','historyClear');
-  if(!['inspect','finish','request'].includes(mode)||Object.keys(data).some(k=>!fields.includes(k))||
+  if(!['inspect','finish','resume','request'].includes(mode)||Object.keys(data).some(k=>!fields.includes(k))||
      fields.some(k=>!Object.hasOwn(data,k)))return stop('request');
   if(mode==='inspect')return host.successorRecovery({...input,mode,stamp});
   if(data.authorized!==true||typeof operation!=='string'||!/^[0-9a-f]{64}$/.test(operation)||
@@ -267,7 +267,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   // Preserve the actual source. Fence against the reviewed predecessor,
   // including the initial transition for which expectedOffice is null.
   const scoped=hostFor({...origin,succession:{...h,expectedOffice}});
-  if(mode==='finish')return scoped.successorRecovery({...input,mode,stamp,operation});
+  if(mode==='finish'||mode==='resume')return scoped.successorRecovery({...input,mode,stamp,operation});
   const view=await scoped.successorRecovery({...input,stamp,mode:'inspect'});
   return module.exports.predecessorPermit(input,origin,view,data);
  }

@@ -1,4 +1,4 @@
-// handover-reviewed 8fa4b26cfab3bfa7d30d7a094c69238f25cfe4599680720bddb56dcccd43309e
+// handover-reviewed 7a5a1fd750d71447620fa5446ca332dca079effe139b7d2a407b65569bcedb97
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -129,7 +129,7 @@ test('便59 掲載待ちには回数上限。変更・別の届・照合不能�
 });
 
 import entry from './turn-call.cjs';
-async function recovering({delivered=true,change=()=>{},lost=false,command='other'}={}){
+async function recovering({delivered=true,resumable=false,change=()=>{},lost=false,command='other'}={}){
  const options={...flow.successor(evidence()),compact:true,handover:true,stamp:'a'.repeat(64)};
  change(options);
  const operation='c'.repeat(64),expectedOffice=null,key='DEV-033/87';
@@ -138,7 +138,8 @@ async function recovering({delivered=true,change=()=>{},lost=false,command='othe
   begin:async()=>({version:'x',view:{command,status:'checked',pending:0,letters:[],cursor:'a'},proof:()=>({cursor:'a',closed:false})}),
   successorRecovery:async(data,stamp)=>{
    assert.equal(stamp,options.stamp);calls.push(data.mode);
-   if(data.mode==='inspect')return {status:'checked',expectedOffice,pending:[{key,operation,delivered}]};
+   if(data.mode==='inspect')return {status:'checked',expectedOffice,pending:[{key,operation,delivered,
+    ...(resumable?{resumable,missing:['試験宛先']}:{})}]};
    if(data.mode==='request')return {status:'ready',permit};
    if(lost)throw Error('transport');
    return {status:'verified',operation,key,version:3};
@@ -150,6 +151,20 @@ async function recovering({delivered=true,change=()=>{},lost=false,command='othe
  assert.equal((await k.begin('引き継ぎ',options)).status,'checked');
  return {k,make,calls,permit,finish:{mode:'finish',operation,expectedOffice,authorized:true}};
 }
+test('後継入口は照合済み未達だけを一度再開し、成否不明時は再照合を要する',async()=>{
+ for(const input of [{},{delivered:false},{delivered:false,resumable:true},{delivered:false,resumable:true,lost:true}]){
+  const {k,make,calls,finish}=await recovering(input);
+  const data={...finish,mode:'resume'};
+  assert.equal((await k.successorRecovery(data)).status,'stopped');
+  await k.successorRecovery();
+  for(const change of [{authorized:false},{operation:'b'.repeat(64)},{expectedOffice:'a'.repeat(64)}])
+   assert.equal((await k.successorRecovery({...data,...change})).status,'stopped');
+  const result=await make().successorRecovery(data);
+  assert.equal(result.status,input.resumable?input.lost?'reconcile':'verified':'stopped');
+  assert.equal((await make().successorRecovery(data)).status,'stopped');
+  assert.deepEqual(calls,input.resumable?['inspect','resume']:['inspect']);
+ }
+});
 test('後継入口は自部署の照合後だけ採番を確定する。前スレへの投稿・応答は不要',async()=>{
  const {k,make,calls,finish}=await recovering();
  assert.equal((await k.successorRecovery(finish)).status,'stopped');
