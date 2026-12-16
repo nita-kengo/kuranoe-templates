@@ -20,7 +20,7 @@ module.exports = async function handoff({tools, ready, binding, origin, privateD
     const verify = 'test "$(' + git + ' rev-parse FETCH_HEAD)" = ' + revision +
       ' && test "$(' + git + ' rev-parse refs/remotes/origin/main)" = ' + revision;
     const source = await run(verify + ' && ' + git + ' show ' + revision + ':tools/turn.cjs');
-    need(source.includes('module.exports=async function open(') && !source.includes('tokens truncated'));
+    need(source.includes('module.exports=async function open(') && !/tokens\s+truncated/.test(source));
     const mod = {};
     Function('module', source)(mod);
     const turn = await mod.exports({tools,repo,revision,binding,origin,privateDir,transferHelper});

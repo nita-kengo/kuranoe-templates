@@ -153,12 +153,17 @@ test('handoff / keep concurrent, tampered, linked and non-private files untouche
 test('handoff / Work Mode adapter uses verified reader and two fresh connector passes', async t => {
   const {options:o,view,calls} = await fixture(t);
   const {captured} = require('./handoff.cjs');
-  const host = require('./handoff-host.cjs');
+  // Use the documented host loading guard on the actual returned source.
+  const source = fs.readFileSync(require.resolve('./handoff-host.cjs'), 'utf8');
+  assert.ok(!source.includes('tokens truncated'));
+  const adapter = {};
+  Function('module', source)(adapter);
+  const host = adapter.exports;
   const ready = {repo:'synthetic',revision:o.turn.revision};
   const direct = {binding:o.binding,origin:o.origin,privateDir:o.privateDir,ready};
   const location = {cwd:o.cwd,roleDir:o.roleDir};
   const dir = '/tmp/handoff.123456789abc';
-  let changed = false, cleaned = false, payload = '';
+  let changed = false, cleaned = false, payload = '', truncated = false;
   view.jobs[0].decision = "確認 ' $(exit 1) " + '試験'.repeat(13000);
   const tools = {
     inspect:o.turn.inspect,
@@ -168,7 +173,8 @@ test('handoff / Work Mode adapter uses verified reader and two fresh connector p
     async exec_command({cmd}) {
       const ok = output => ({exit_code:0,output});
       if (cmd.startsWith('umask 077; mkdir -p ')) return ok('');
-      if (cmd.includes(' show ')) return ok('module.exports=async function open({tools,revision}){return {revision,inspect:tools.inspect}}');
+      if (cmd.includes(' show ')) return ok('module.exports=async function open({tools,revision}){return {revision,inspect:tools.inspect}}' +
+        (truncated ? '\n// 700 tokens truncated' : ''));
       if (cmd.includes('mktemp ')) return ok(dir);
       if (cmd.startsWith('umask 077; printf ')) {
         assert.ok(cmd.endsWith(' >> '+dir+'/input'));
@@ -186,6 +192,10 @@ test('handoff / Work Mode adapter uses verified reader and two fresh connector p
       throw Error('unexpected call');
     }
   };
+  truncated = true;
+  assert.equal((await host({...direct,tools})).status,'unconfirmed');
+  assert.deepEqual(calls,{views:0,git:0});
+  truncated = false;
   const saved = await host({...direct,tools});
   assert.equal(saved.status,'saved');
   assert.equal(cleaned,true);
