@@ -112,7 +112,7 @@ function compile(source){
  return {version:sha(JSON.stringify(hashes)),hashes,stamp,prompt,cards,program,trace};
 }
 const GRAMMAR={
- 'R21':'29a50b6be28d95b63c13d9709eae6b38f1414e5a2c14a44e32b75f7ad63add4c',
+ 'R21':'179f3447d0f08fef0dd668f61e0c6d89cd9671e7e2d918c48cfd860163a0fabc',
  'R22':'1034f409b5f3022903b5ce2bdc608aaa5ea9a1b38752e9b51a2a8005ec48cb2e',
 
  "R08": "7f6f0bcfee5a79a4ca76fd5f24604ad55a3e98e9a4c47ce609d585f93a79691a",
@@ -162,7 +162,7 @@ function greeting(name){
 }
 function help(p,who){
  const groups={overview:'一覧と台帳の移行状況を表示',next:'旧索引では自部署の台帳を事前移行し、未受領をすべて処理して残件へ進む',
-  series:'自室を除き未受領が多い順に「次」を1回ずつ送信（旧索引では未移行の0件部署も対象、間隔は10分以上）',help:'省略コマンドを表示'};
+  series:'自室を除き未受領が多い順に「次」を1回ずつ送信（旧索引では未移行の0件部署も対象、間隔は10分以上）。処理中の未送信先は一巡後に1回再確認',help:'省略コマンドを表示'};
  const intro=who?greeting(who)+'\n':'';
  return intro+Object.entries(groups).map(([command,label])=>{
   const words=Object.keys(p.program.routes).filter(s=>classify(p,s,{who})===command);

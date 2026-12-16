@@ -146,7 +146,20 @@ function chatPost(browser,existingTab) {
     const current=await tab.url();
     return current===url||new RegExp('^https://chatgpt[.]com/g/g-p-[a-f0-9]{32}(?:-[a-z0-9-]+)?/c/'+id+'$').test(current);
    };
-   await box.waitFor({state:'visible',timeoutMs:25000});
+   const stop=p.getByRole('button',{name:'Stop',exact:true}),send=p.getByRole('button',{name:'Send',exact:true});
+   // During a turn the composer may be hidden entirely. A disabled or
+   // missing composer alone is not proof of a running turn.
+   const busy=async()=>{
+    if(!await stop.isVisible())return null;
+    if(!await same())return fail('wrong_target');
+    opened.delete(key);
+    return {...fail('busy'),notExecuted:true};
+   };
+   try{await box.waitFor({state:'visible',timeoutMs:25000})}
+   catch(e){
+    if(e?.code==='BROWSER_RESET'||kind==='history')throw e;
+    return await busy()??fail('transport');
+   }
    if(!await same())return fail('wrong_target');
    const rows=()=>p.domSnapshot().then(history);
    const occurrences=rs=>rs.filter(row=>exact(row,body)).length;
@@ -166,8 +179,9 @@ function chatPost(browser,existingTab) {
      return fail(await same()?'history':'wrong_target');
     }
    }
-   const stop=p.getByRole('button',{name:'Stop',exact:true}),send=p.getByRole('button',{name:'Send',exact:true});
-   if(await stop.isVisible()||!await box.isEnabled())return fail('busy');
+   const running=await busy();
+   if(running)return running;
+   if(!await box.isEnabled())return fail('disabled');
    if((await box.innerText({timeoutMs:4000})).trim())return fail('draft');
    const before=await rows();
    if(!before.length||!before.every(Boolean))return fail('history');
@@ -177,6 +191,10 @@ function chatPost(browser,existingTab) {
     return {type:'ready',baseline:mark(before),token};
    }
    if(!baseline||mark(before).digest!==baseline.digest)return fail('history');
+   const started=await busy();
+   if(started)return started;
+   if(!await same())return fail('wrong_target');
+   if(!await box.isEnabled()||(await box.innerText({timeoutMs:4000})).trim())return fail('draft');
    await box.fill(body,{timeoutMs:5000});
    await send.waitFor({state:'visible',timeoutMs:6000});
    if(!await same()||await stop.isVisible()||!await send.isEnabled()||

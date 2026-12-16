@@ -1,4 +1,4 @@
-// handover-reviewed 933eb671a9f578cf4297628d4f69b8f28110f0a6cfc2f68c41e47c1ebc2ed75a
+// handover-reviewed baac1ad5ec7251607b576ce87f0671355f276b56cdc5c3764fd0cff4025e9bab
 // Loaded from the same verified commit as turn-call. Every observation comes
 // from the host. Nothing here accepts a task, a receipt or a chat as a permit.
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);

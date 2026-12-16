@@ -33,19 +33,127 @@ function fixture(t){
  return {s,call,advance,time:()=>now,make,settings:{binding,origin,privateDir}};
 }
 function browserMock(x){
- const clicks=[],visits=[],threads=new Map();
+ const clicks=[],visits=[],threads=new Map(),busy=new Set(),disabled=new Set(),fills=[];
  const connect=()=>chatPost({tabs:{new:async()=>{
   let url,body='';
-  const box={waitFor:async()=>{},fill:async v=>body=v,innerText:async()=>body,isEnabled:async()=>true};
+  const box={waitFor:async()=>{},fill:async v=>{fills.push(url);body=v},innerText:async()=>body,isEnabled:async()=>!disabled.has(url)};
   const send={waitFor:async()=>{},isEnabled:async()=>true,click:async()=>{
    clicks.push([url,x.time(),body]);threads.get(url).push(body);body='';
   }};
   return {goto:async u=>{url=u;visits.push(u);if(!threads.has(u))threads.set(u,['最初','次'])},
-   url:async()=>url,playwright:{getByRole:(role,o)=>role==='textbox'?box:o.name==='Stop'?{isVisible:async()=>false}:send,
+   url:async()=>url,playwright:{getByRole:(role,o)=>role==='textbox'?box:o.name==='Stop'?{isVisible:async()=>busy.has(url)}:send,
     domSnapshot:async()=>threads.get(url).map(v=>'- heading "You said:" [level=4]\n - generic: '+v+'\n - heading "ChatGPT said:" [level=4]\n - paragraph: 次').join('\n')}};
  }}});
- return {clicks,visits,connect};
+ return {clicks,visits,connect,busy,disabled,fills};
 }
+test('処理中の宛先は入力せず次へ。残りの送信後に元の番号順でもう一度だけ確認',async t=>{
+ const x=fixture(t),k=x.make(),b=browserMock(x),client=b.connect();
+ saveOne(x.s,list(4));await k.begin('順次進行',x.settings);
+ const opens=[],waits=[],bodies=new Map();
+ const result=await k.driveSeries({
+  sleep:async ms=>{waits.push(ms);x.advance(ms)},reconnect:async()=>assert.fail('unexpected reset'),
+  perform:async task=>{
+   assert.equal(task.name,name(task.number));assert.equal(task.url,link(task.number));
+   if(!bodies.has(task.number))bodies.set(task.number,task.body);
+   assert.equal(task.body,bodies.get(task.number));
+   if(task.kind==='open'){
+    assert(opens.length<8);opens.push(task.number);
+    if(opens.length===1){b.busy.add(link(1));b.busy.add(link(4))}
+    if(opens.length===5){b.busy.delete(link(1));b.busy.delete(link(4))}
+   }
+   if(task.kind==='send'&&task.number===2)b.busy.add(task.url);
+   return client.series(task);
+  }
+ });
+ assert.deepEqual(opens,[1,2,3,4,1,2,4]);
+ assert.deepEqual(b.fills,[link(3),link(1),link(4)]);
+ assert.deepEqual(b.clicks.map(c=>c[0]),b.fills);
+ assert.deepEqual(waits,[600000,600000]);
+ assert.equal(result.status,'completed');assert.equal(result.total,4);assert.equal(result.remaining,1);
+ assert.deepEqual(result.sent.map(r=>r.name),[name(3),name(1),name(4)]);
+ assert.deepEqual(result.deferred.map(r=>r.name),[name(2)]);
+ assert.equal(result.deferred[0].number,2);
+ assert.deepEqual(result.unconfirmed,[]);assert.equal(result.uncertain,false);
+ assert.deepEqual(x.make().read('series'),result);
+ assert.equal(x.call({type:'start'}).status,'need_list');
+});
+test('停止ボタンのない入力欄の無効化を処理中と誤認しない',async t=>{
+ const x=fixture(t),k=x.make(),b=browserMock(x),client=b.connect();
+ saveOne(x.s,list(2));await k.begin('順次進行',x.settings);
+ b.disabled.add(link(1));
+ const result=await k.driveSeries({perform:q=>client.series(q),reconnect:async()=>assert.fail(),sleep:async()=>assert.fail()});
+ assert.equal(result.status,'stopped');assert.equal(result.remaining,2);
+ assert.deepEqual(b.visits,[link(1)]);assert.deepEqual(b.fills,[]);assert.deepEqual(b.clicks,[]);
+});
+test('全員処理中でも二巡で終了し、送信なし・未確認なし・全員未送信のまま報告',t=>{
+ const x=fixture(t);saveOne(x.s,list(3));const {run}=x.call({type:'start'});
+ let out=x.call({type:'next',run});
+ for(const number of [1,2,3,1,2,3]){
+  assert.equal(out.task.kind,'open');assert.equal(out.task.number,number);
+  out=x.call({type:'error',reason:'busy',token:out.task.token,run});
+ }
+ assert.equal(out.status,'completed');assert.equal(out.remaining,3);
+ assert.deepEqual(out.deferred.map(r=>r.name),[1,2,3].map(name));
+ assert.deepEqual(out.sent,[]);assert.deepEqual(out.unconfirmed,[]);
+ assert.deepEqual(x.call({type:'next',run}),out);
+});
+test('後回しと送信未確認を別に保存し、再接続後も元の順序と10分間隔を維持',async t=>{
+ const x=fixture(t);saveOne(x.s,list(3));await x.make().begin('順次進行',x.settings);
+ // Each step reconnects to the same saved run, even after the list changes.
+ const run=event=>x.make().series(event);
+ const first=(await run()).task;
+ const busy={type:'error',reason:'busy',token:first.token};
+ const second=(await run(busy)).task;
+ assert.equal(second.number,2);assert.equal((await run(busy)).status,'stale');
+ saveOne(x.s,list(0));
+ const baseline={count:2,digest:'d'.repeat(16)};
+ const send=(await run({type:'ready',token:second.token,baseline})).task;
+ const history=(await run({type:'lost',token:send.token})).task;
+ assert.equal(history.kind,'history');assert.equal(history.body,send.body);
+ assert.equal((await run({type:'error',reason:'history',token:history.token})).ms,600000);
+ x.advance(599999);assert.equal((await run()).ms,1);x.advance(1);
+ const third=(await run()).task;
+ assert.equal(third.number,3);
+ const post=(await run({type:'ready',token:third.token,baseline})).task;
+ assert.equal((await run({type:'posted',token:post.token,before:baseline.digest,body:post.body,matches:1})).ms,600000);
+ x.advance(600000);
+ const retry=(await run()).task;
+ assert.equal(retry.number,1);assert.equal(retry.kind,'open');assert.notEqual(retry.token,first.token);
+ assert.equal(retry.body,first.body);
+ const reopened=(await run({type:'reset',token:retry.token})).task;
+ assert.equal(reopened.number,1);
+ const out=await run({type:'error',reason:'busy',token:reopened.token});
+ assert.equal(out.status,'completed');assert.equal(out.remaining,1);
+ assert.deepEqual(out.sent.map(r=>r.name),[name(3)]);
+ assert.deepEqual(out.unconfirmed.map(r=>r.name),[name(2)]);
+ assert.deepEqual(out.deferred.map(r=>r.name),[name(1)]);
+});
+test('処理中以外の失敗と送信可否の不明な応答を後回しにしない',t=>{
+ for(const reason of ['wrong_target','draft','history','duplicate','transport','failed']){
+  const x=fixture(t);saveOne(x.s,list(2));const {run}=x.call({type:'start'});
+  const first=x.call({type:'next',run}).task;
+  const out=x.call({type:'error',reason,notExecuted:true,token:first.token,run});
+  assert.equal(out.status,'stopped');assert.equal(out.remaining,2);
+  assert.equal(out.sent.length,0);assert.equal(out.deferred.length,0);
+ }
+ for(const phase of ['send','history']){
+  const x=fixture(t);saveOne(x.s,list(2));const {run}=x.call({type:'start'});
+  const first=x.call({type:'next',run}).task;
+  const baseline={count:1,digest:'c'.repeat(16)};
+  const send=x.call({type:'ready',token:first.token,baseline,run}).task;
+  const task=phase==='send'?send:x.call({type:'uncertain',token:send.token,run}).task;
+  const result=x.call({type:'error',reason:'busy',token:task.token,run,notExecuted:phase==='history'});
+  if(phase==='send'){
+   assert.equal(result.task.kind,'history');assert.equal(result.task.number,1);
+   assert.equal(result.task.body,send.body);
+  }else{
+   assert.equal(result.status,'wait');assert.equal(result.ms,600000);
+  }
+  const report=x.call({type:'report',run});
+  assert.equal(report.sent.length,0);assert.equal(report.deferred.length,0);
+  if(result.status==='wait')assert.equal(report.unconfirmed[0].name,name(1));
+ }
+});
 test('25スレの4件送信後、5番の試験先の操作前リセット。ブラウザ外の順序と最終時刻で全件再開',async t=>{
  const x=fixture(t),b=browserMock(x);saveOne(x.s,list(25));
  const k=x.make(),start=await k.begin('順次進行。',x.settings);

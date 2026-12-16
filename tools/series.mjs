@@ -12,7 +12,12 @@ const sha=s=>createHash('sha256').update(s).digest('hex');
 const timestamp=t=>new Date(t+32400000).toISOString().slice(0,19).replace('T',' ')+' JST';
 const tagged=t=>'次 // '+new Date(t+32400000).toISOString().slice(0,19).replace(/[-:]/g,'').replace('T','-')+
  '-'+randomUUID().slice(0,8).toUpperCase();
-const cursor=r=>r.sent.length+(r.unconfirmed?.length??0);
+// Keep the original ranking and a bounded second pass. A busy observation
+// never consumes a send slot, and cannot enqueue a third visit.
+const handled=r=>r.sent.length+(r.unconfirmed?.length??0);
+const visit=r=>r.visit??handled(r);
+const retry=r=>visit(r)>=r.queue.length;
+const cursor=r=>retry(r)?(r.revisits?.[visit(r)-r.queue.length]??r.queue.length):visit(r);
 const position=(r,i)=>r.queue[i]?{number:i+1,name:r.queue[i].name}:null;
 const monotonic=()=>Number(process.hrtime.bigint()/1000000n);
 export function identify(s){
@@ -70,7 +75,8 @@ export function saveOne(s,{report,links},departments){
 function report(r){
  const i=cursor(r);
  return {status:r.status,run:r.run,source:r.source,checked:r.at,total:r.queue.length,sent:r.sent,
-  unconfirmed:r.unconfirmed??[],remaining:r.queue.length-i,reason:r.reason??null,resume:position(r,i),
+  unconfirmed:r.unconfirmed??[],remaining:r.queue.length-handled(r),reason:r.reason??null,resume:position(r,i),
+  deferred:(r.revisits??[]).filter(j=>r.busy[j]).map(j=>({...position(r,j),at:r.busy[j].at,reason:'処理中・未送信'})),
   uncertain:!!r.uncertain||!!r.unconfirmed?.length};
 }
 function stage(r,kind){
@@ -84,12 +90,22 @@ function end(r,reason,uncertain=false){
 }
 const waitTime=(r,now,tick)=>r.last==null?0:Math.max(0,r.last+interval-now,r.tick+interval-tick);
 function finishTarget(r,now,tick,confirmed){
- const item=r.queue[cursor(r)];
+ const i=cursor(r),item=r.queue[i];
+ r.visit=visit(r)+1;
+ if(r.busy)delete r.busy[i];
  const row={name:item.name,at:timestamp(now),body:r.body};
  if(confirmed)r.sent.push({...row,time:r.pending.kind==='history'?'履歴確認時刻':'投稿確認時刻'});
  else r.unconfirmed.push({...row,reason:'投稿未確認・再送禁止'});
  // An uncertain click consumes its slot and the entire cooldown as well.
  r.last=now;r.tick=tick;r.pending=null;r.resets=0;delete r.baseline;delete r.body;
+ return advance(r,{type:'next'},now,tick);
+}
+function deferTarget(r,now,tick){
+ const i=cursor(r);
+ if(!retry(r))(r.revisits??=[]).push(i);
+ (r.busy??={})[i]={at:timestamp(now),body:r.body};
+ r.visit=visit(r)+1;
+ r.pending=null;r.resets=0;delete r.baseline;delete r.body;
  return advance(r,{type:'next'},now,tick);
 }
 function advance(r,event,now,tick){
@@ -103,13 +119,18 @@ function advance(r,event,now,tick){
   const item=r.queue[i];
   if(item.name==='ThreadDeck')return end(r,'廃止済みの宛先');
   if(!direct.test(item.url))return end(r,'直通先未確認');
-  r.body??=tagged(now);
+  r.body??=r.busy?.[i]?.body??tagged(now);
   return stage(r,'open');
  }
  if(event.type==='abort'&&!r.pending)return end(r,errorReason(event));
  const p=r.pending;
  if(!p||event.token!==p.token)return {status:'stale',retry:false};
  const {type}=event;
+ if(type==='error'&&event.reason==='busy'){
+  if(p.kind==='open'||(p.kind==='send'&&event.notExecuted===true))return deferTarget(r,now,tick);
+  if(p.kind==='send')return stage(r,'history');
+  if(p.kind==='history')return finishTarget(r,now,tick,false);
+ }
  if(type==='reset'){
   // Only the host may attest that the browser call did not run.
   r.resets++;
@@ -134,7 +155,7 @@ function advance(r,event,now,tick){
 }
 const validBaseline=x=>x&&Number.isSafeInteger(x.count)&&x.count>=1&&/^[a-f0-9]{16}$/.test(x.digest);
 function errorReason(e){
- return ({wrong_target:'宛先不一致',draft:'下書きあり',busy:'処理中',failed:'送信失敗',history:'履歴不足',duplicate:'同一投稿あり・再送禁止',
+ return ({wrong_target:'宛先不一致',draft:'下書きあり',busy:'処理中',disabled:'入力不可・処理中未確認',failed:'送信失敗',history:'履歴不足',duplicate:'同一投稿あり・再送禁止',
   transport:'ブラウザ操作エラー',cancel:'中止',reset_failed:'ブラウザ復旧失敗'})[e.reason]||'操作エラー';
 }
 export function step(s,event,clock=()=>[Date.now(),monotonic()]){
@@ -144,6 +165,8 @@ export function step(s,event,clock=()=>[Date.now(),monotonic()]){
    if(old&&(old.status==='running'||old.uncertain))return {status:'blocked',previous:report(old)};
    const list=read('one');
    if(old?.unconfirmed?.length&&list?.at===old.at)return {status:'blocked',previous:report(old),reason:'投稿未確認の一覧・再送禁止'};
+   if(old?.revisits?.length&&list?.at===old.at)
+    return {status:event.fetched?'unavailable':'need_list'};
    // Old 'one' snapshots cannot distinguish ready departments from zero
    // counts. Never discard 'current' or a prior uncertainty to refresh one.
    if(list?.schema!==2||!list.complete||!Array.isArray(list.rows)||

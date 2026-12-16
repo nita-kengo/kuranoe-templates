@@ -26,6 +26,39 @@ function fixture(){
  x.submit=chatPost({tabs:{new:async()=>{x.opens++;return tab}}});
  return x;
 }
+test('入力欄が隠れていても処理中と宛先の両方を確認できた場合だけ後回し',async()=>{
+ const x=fixture(),url='https://chatgpt.com/c/00000000-0000-0000-0000-000000000002';
+ const task={kind:'open',name:'試験先',source:'業務改善室',number:2,run:'run',url,body:'次 // 20261216-160000-A100B123'};
+ const submit=chatPost({},x.tab);
+ x.tab.playwright.getByRole('textbox',{}).waitFor=async()=>{throw Error('timeout')};
+ for(const [busy,target,reason] of [[false,url,'transport'],[true,path(1),'wrong_target'],[true,url,'busy']]){
+  x.url=target;x.busy=busy;
+  const result=await submit.series({...task,token:reason});
+  assert.equal(result.reason,reason);
+  assert.equal(result.notExecuted===true,reason==='busy');
+  assert.equal(x.calls,0);
+ }
+});
+test('巡回で未入力を証明できるのは入力前まで。入力後の処理開始では再訪させない',async()=>{
+ for(const when of ['before','after']){
+  const x=fixture();x.history.push('直前の依頼');
+  const task={kind:'open',token:'open',name:'検証先',source:'業務改善室',number:1,run:'run',
+   url:'https://chatgpt.com/c/00000000-0000-0000-0000-000000000002',body:'次 // 20261216-160000-A100B123'};
+  x.tab.goto=async url=>{x.url=url};
+  assert.equal((await x.submit.series({...task,token:'bare',body:'次'})).reason,'invalid');
+  assert.equal(x.opens,0);
+  const opened=await x.submit.series(task);
+  assert.equal(opened.type,'ready');
+  if(when==='before')x.busy=true;
+  else x.onFill=()=>{x.busy=true};
+  const result=await x.submit.series({...task,kind:'send',baseline:opened.baseline,token:'send'});
+  assert.equal(result.type,'error');
+  assert.equal(result.reason,when==='before'?'busy':'draft');
+  assert.equal(result.notExecuted===true,when==='before');
+  assert.equal(x.draft,when==='before'?'':task.body);
+  assert.equal(x.calls,0);
+ }
+});
 test('送信待ちを呼出元から切り離し、待機後だけ一度投稿。既存投稿の本文も照合する',async()=>{
  const x=fixture();x.busy=true;x.history.push('以前の別件');
  const a=x.submit(permit);await x.waiting;
