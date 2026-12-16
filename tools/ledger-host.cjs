@@ -388,7 +388,7 @@ os.replace(f.name,p)`,[privateDir+'/send-'+id+'.json',request]);
       recover!==undefined&&!/^[a-f0-9]{64}$/.test(recover))throw Error('explicit issue required');
   }
   const s={who,url,ownerId,pins,base,tree,pending,confirmedUrl,...(source?.appointment||issue?{source}:{}),
-   ...(issue?{issue,progress}:{})};
+   ...(issue?{issue,progress,replies:input.replies}:{})};
   if(announce)draft=await lane('foundingDraft',s);
   const target=await timed(stats,'verify',()=>lane('targets',{...s,draft}));
   const ids=[...target.ids,target.numberId];

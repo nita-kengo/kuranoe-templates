@@ -528,6 +528,20 @@ export function assign(s){
  hydrate(ix,find(ix,who),rows[0]);
  checkFoundingMail(s,rows[0]);
  const existing=readDb(rows[0].path,db=>{
+  if(s.replies){
+   // Cross-check the short entry's ordered selection against owner receipts.
+   // A cached checkpoint alone can never authorize a parent or recipient.
+   assert(s.issue&&s.progress&&draft.parents?.length===1&&draft.to.length===1);
+   let last=0,found=false;
+   const query=db.prepare("SELECT m.rowid AS pos,m.sender,m.original,m.digest FROM mail m JOIN receipts r ON r.key=m.key JOIN route x ON x.key=m.key AND x.recipient=r.recipient WHERE r.recipient=? AND m.key=? AND x.direction='in'");
+   for(const [key,sender] of s.replies){
+    const m=query.get(who,key);
+    assert(m&&m.pos>last&&m.sender===sender&&hash(m.original)===m.digest,'reply order or sender changed');
+    if(key===draft.parents[0]){assert.equal(sender,draft.to[0]);found=true}
+    last=m.pos;
+   }
+   assert(found,'unreviewed reply');
+  }
   for(const key of draft.parents??[]){
    assert(key.startsWith(draft.caseId+'/')&&db.prepare('SELECT 1 FROM mail WHERE key=? AND job=?').get(key,draft.caseId),'unknown parent');
   }

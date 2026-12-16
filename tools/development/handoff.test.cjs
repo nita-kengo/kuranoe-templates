@@ -1,0 +1,202 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const {tmpdir} = require('node:os');
+const {join} = require('node:path');
+const {refresh} = require('./handoff.cjs');
+
+async function fixture(t) {
+  const {rememberRole} = await import('../role.mjs');
+  const dir = fs.mkdtempSync(join(tmpdir(), 'handoff-'));
+  t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
+  const cwd = '/workspace/scratch/synthetic7';
+  const who = '試験担当', ownerId = 'libfile_' + '1'.repeat(32);
+  const url = 'https://chatgpt.com/c/00000000-0000-0000-0000-000000000015';
+  const origin = {kind:'manual', designatedOwner:who, historyChecked:true, conversationUrl:url};
+  const binding = {who,ownerId,url};
+  const office = {who,ownerId,from:url.slice(0,-1)+'4',to:url,operation:'a'.repeat(64),
+    version:17,successor:who+'15'};
+  const input = {...binding,source:origin,ledger:{version:18}};
+  assert.equal(rememberRole(input, office, cwd, dir).status, 'saved');
+  const job = {job:'EX-001',state:'保留',assignee:who,hold:'判断待ち',resume:'本人の承認',
+    next:'再確認',decision:'配布停止',artifact:'試験記録',version:'1'.repeat(64)};
+  const view = {
+    status:'checked', cursor:'b'.repeat(64), pending:1, closed:[],
+    letters:[{key:'EX-003/1',original:'SECRET',subject:'SECRET',digest:'c'.repeat(64)}],
+    jobs:[job,{...job,job:'EX-002',state:'凍結',next:null,version:'2'.repeat(64)},
+      {...job,job:'EX-003',state:'完了',hold:null,resume:null,version:'3'.repeat(64)}],
+    resume:{who,current:true,url:'registered',versions:[5,9,18],expectedOffice:office.operation,
+      unconfirmed:['EX-004'],frozenJobs:['EX-002'],frozen:false},
+    repositories:{status:'verified',items:[{who,status:'verified',repo:'test/project',id:14,branch:'dev'}]}
+  };
+  const revision = '1'.repeat(40), calls = {views:0, git:0};
+  const turn = {revision,async inspect(purpose,cursor,previous) {
+    calls.views++;
+    assert.deepEqual([purpose,cursor,previous], ['resume',undefined,[]]);
+    return view;
+  }};
+  const git = async (op, {repo_full_name:repo, commit_sha:branch}) => {
+    calls.git++;
+    assert.equal(op, 'fetch_commit');
+    assert.equal(branch, repo === 'test/project' ? 'dev' : 'main');
+    return {repository_full_name:repo,commit:{sha:branch === 'main' ? revision : '2'.repeat(40)}};
+  };
+  const options = {turn,git,binding,origin,privateDir:dir,cwd,roleDir:dir};
+  return {options,calls,view,run:() => refresh(options)};
+}
+
+test('handoff / unchanged synthetic inputs suppress one of two writes', async t => {
+  const {run,calls,options,view} = await fixture(t);
+  const first = await run();
+  assert.equal(first.status,'saved');
+  const raw = fs.readFileSync(first.file, 'utf8');
+  const {data} = JSON.parse(raw);
+  assert.equal(fs.statSync(first.file).mode & 0o777, 0o600);
+  assert.doesNotMatch(raw,/SECRET|chatgpt\.com|libfile_/);
+  assert.equal(data.referenceOnly,true);
+  assert.deepEqual(data.remaining,view.jobs.slice(0,2));
+  assert.deepEqual(data.completedWithMail,[view.jobs[2]]);
+  assert.deepEqual(data.unconfirmed,['EX-004']);
+  assert.deepEqual(data.frozenJobs,['EX-002']);
+  assert.equal(data.implementation[0].sha,'2'.repeat(40));
+  assert.equal(data.role.title,'試験担当15');
+  const inode = fs.statSync(first.file).ino;
+  const second = await run();
+  assert.deepEqual(second,{...first,status:'same'});
+  assert.equal(fs.statSync(first.file).ino,inode);
+  assert.deepEqual(calls,{views:4,git:8});
+  // Explicit baseline: same document and inputs, unconditional local saves.
+  const baseline = join(options.privateDir,'fixture-baseline.json');
+  let before = 0;
+  for (const result of [first, second]) {
+    fs.writeFileSync(baseline,fs.readFileSync(result.file),{mode:0o600});
+    before++;
+  }
+  assert.equal(fs.readFileSync(baseline,'utf8'), raw);
+  const after = [first,second].filter(x => x.status === 'saved').length;
+  assert.deepEqual([before,after],[2,1]);
+  t.diagnostic('synthetic private writes ' + before + ' -> ' + after +
+    ', verified reads ' + JSON.stringify(calls) + ', bytes ' + Buffer.byteLength(raw));
+});
+
+test('handoff / refresh after completion, resist rollback and directory drift', async t => {
+  const {run,view} = await fixture(t);
+  const a = await run();
+  view.jobs.shift();
+  view.cursor = 'd'.repeat(64);
+  view.resume.versions[2]++;
+  const b = await run();
+  assert.equal(b.status,'saved');
+  assert.equal(b.file,a.file);
+  assert.notEqual(a.sha256,b.sha256);
+  assert.equal(b.remaining,1);
+  const saved = fs.readFileSync(b.file);
+  view.resume.versions[2]--;
+  assert.equal((await run()).status,'unconfirmed');
+  view.resume.versions[2]++;
+  view.repositories.items[0].who = '他担当';
+  assert.equal((await run()).status,'unconfirmed');
+  assert.deepEqual(fs.readFileSync(a.file), saved);
+});
+
+test('handoff / refuse incomplete, foreign, stale and changing evidence', async t => {
+  const cases = [
+    ({options:o}) => {o.binding.ownerId = 'libfile_'+'2'.repeat(32)},
+    ({options:o}) => {o.origin.historyChecked = false},
+    ({options:o}) => {o.origin.conversationUrl += '0'},
+    ({options:o}) => {o.turn.revision = '0'.repeat(40)},
+    ({options:o}) => {o.git = async () => {throw Error('SECRET')}},
+    ({view:v}) => {v.resume.busy = '他担当'},
+    ({view:v}) => {v.resume.current = false},
+    ({view:v}) => {v.resume.expectedOffice = null},
+    ({view:v}) => {v.resume.versions[2] = 16},
+    ({view:v}) => {v.jobs[0].version = 'unknown'},
+    ({view:v}) => {v.pending = 2},
+    ({view:v}) => {v.repositories.status = 'unverified'},
+    ({view:v, options:o}) => {o.turn.inspect = async () => {v.resume.versions[2]++; return v}},
+    ({options:o}) => {
+      const git = o.git;
+      let i = 0;
+      o.git = async (...args) => ++i === 3 ? {commit:{sha:'c'.repeat(40)}} : git(...args);
+    }
+  ];
+  for (const inject of cases) {
+    const f = await fixture(t);
+    inject(f);
+    const r = await f.run();
+    assert.equal(r.status,'unconfirmed');
+    assert.doesNotMatch(JSON.stringify(r),/SECRET/);
+    assert.ok(!fs.readdirSync(f.options.privateDir).some(x => x.startsWith('handoff-')));
+  }
+});
+
+test('handoff / keep concurrent, tampered, linked and non-private files untouched', async t => {
+  const {run,options} = await fixture(t);
+  const {file} = await run();
+  fs.mkdirSync(file+'.lock');
+  assert.equal((await run()).status, 'unconfirmed');
+  fs.rmdirSync(file+'.lock');
+  fs.writeFileSync(file, '{}');
+  assert.equal((await run()).status,'unconfirmed');
+  assert.equal(fs.readFileSync(file,'utf8'), '{}');
+  fs.renameSync(file,file+'.other');
+  fs.symlinkSync(file+'.other', file);
+  assert.equal((await run()).status,'unconfirmed');
+  assert.ok(fs.lstatSync(file).isSymbolicLink());
+  fs.unlinkSync(file);
+  fs.chmodSync(options.privateDir, 0o755);
+  assert.equal((await run()).status,'unconfirmed');
+  assert.ok(!fs.existsSync(file));
+});
+
+test('handoff / Work Mode adapter uses verified reader and two fresh connector passes', async t => {
+  const {options:o,view,calls} = await fixture(t);
+  const {captured} = require('./handoff.cjs');
+  const host = require('./handoff-host.cjs');
+  const ready = {repo:'synthetic',revision:o.turn.revision};
+  const direct = {binding:o.binding,origin:o.origin,privateDir:o.privateDir,ready};
+  const location = {cwd:o.cwd,roleDir:o.roleDir};
+  const dir = '/tmp/handoff.123456789abc';
+  let changed = false, cleaned = false, payload = '';
+  view.jobs[0].decision = "確認 ' $(exit 1) " + '試験'.repeat(13000);
+  const tools = {
+    inspect:o.turn.inspect,
+    async mcp__codex_apps__github_fetch_commit(args) {
+      return {structuredContent:await o.git('fetch_commit',args)};
+    },
+    async exec_command({cmd}) {
+      const ok = output => ({exit_code:0,output});
+      if (cmd.startsWith('umask 077; mkdir -p ')) return ok('');
+      if (cmd.includes(' show ')) return ok('module.exports=async function open({tools,revision}){return {revision,inspect:tools.inspect}}');
+      if (cmd.includes('mktemp ')) return ok(dir);
+      if (cmd.startsWith('umask 077; printf ')) {
+        assert.ok(cmd.endsWith(' >> '+dir+'/input'));
+        payload += cmd.slice("umask 077; printf '%s' '".length,-("' >> "+dir+'/input').length).replaceAll("'\\''","'");
+        return ok('');
+      }
+      if (cmd.includes(' && node ')) {
+        const data = JSON.parse(payload);
+        payload = '';
+        assert.ok(!JSON.stringify(data).includes('SECRET'));
+        if (changed && data.frames) data.frames[1].refs[0].args.commit_sha = 'wrong';
+        return ok(JSON.stringify(await captured(data, location)));
+      }
+      if (cmd === 'rm -rf -- '+dir) {cleaned = true;return ok('')}
+      throw Error('unexpected call');
+    }
+  };
+  const saved = await host({...direct,tools});
+  assert.equal(saved.status,'saved');
+  assert.equal(cleaned,true);
+  assert.deepEqual(calls,{views:2,git:4});
+  const raw = fs.readFileSync(saved.file,'utf8');
+  assert.equal(JSON.parse(raw).data.remaining[0].decision, view.jobs[0].decision);
+  changed = true;
+  assert.equal((await host({...direct,tools})).status,'unconfirmed');
+  assert.equal(fs.readFileSync(saved.file,'utf8'),raw);
+  changed = false;
+  o.origin.historyChecked = false;
+  assert.equal((await host({...direct,tools})).status,'unconfirmed');
+  assert.deepEqual(calls,{views:4,git:8});
+});

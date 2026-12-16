@@ -433,7 +433,7 @@ module.exports.outbox=function outbox(host,input,notify){
   const caseId=ref.split('/')[0];
   const draft={caseId,to:Array.isArray(to)?[...to]:[to],subject,body,...(ref===caseId?{}:{parents:[ref]})};
   if(module.exports.retiredRecipient(draft.to))return {status:'stopped',diagnostic:'retired_recipient',retry:false};
-  const extra=issueOptions===undefined?{}:{issue:true,progress:issueOptions.progress,recover:issueOptions.recover};
+  const extra=issueOptions===undefined?{}:{issue:true,progress:issueOptions.progress,recover:issueOptions.recover,replies:issueOptions.replies};
   const r=await host.dispatch({...input,draft,...extra});
   if(r.status!=='verified')return {status:r.status,key:r.key,operation:r.operation,owner:r.owner,diagnostic:r.diagnostic,retry:false};
   const d=r.delivery;

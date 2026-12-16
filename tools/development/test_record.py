@@ -1,10 +1,107 @@
 import json
+import hashlib
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import unittest
 
 api = runpy.run_path(str(Path(__file__).with_name('record.py')))
+
+
+def fixture():
+    return {'対象版': '模擬アプリ 1.2.3 (4)', '実測値': {'失敗件数': 0, '所要時間（秒）': 1.25},
+            '成否': '成功', '未確認事項': ['実機での再起動'], '根拠': ['試験記録-17', '試験記録-18']}
+
+
+def measure_drafts():
+    # Control: prepare each draft separately. The legacy CLI never wrote drafts.
+    control = {
+        '送り状': {'件名': '試験結果　模擬アプリ 1.2.3 (4)',
+                '本文': '対象版　模擬アプリ 1.2.3 (4)\n成否　成功\n実測値　失敗件数 0、所要時間（秒） 1.25\n'
+                      '未確認事項　実機での再起動\n根拠　試験記録-17、試験記録-18'},
+        '台帳': {'text': '模擬アプリ 1.2.3 (4) の試験結果は「成功」です。\n'
+                       '実測値　失敗件数 0、所要時間（秒） 1.25\n未確認事項　実機での再起動',
+               'artifact': '試験記録-17、試験記録-18'},
+        '代表向け報告': '模擬アプリ 1.2.3 (4) の試験結果は「成功」です。\n実測値　失敗件数 0、所要時間（秒） 1.25\n'
+                    '未確認事項　実機での再起動\n根拠　試験記録-17、試験記録-18'}
+
+    def stats(paths):
+        return dict(files=len(paths), bytes=sum(p.stat().st_size for p in paths))
+
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        src, out = root/'facts', root/'bundle'
+        src.write_bytes((json.dumps(fixture(), ensure_ascii=False, sort_keys=True)+'\n').encode())
+        separate = []
+        for i, (key, value) in enumerate(control.items()):
+            dest = root/str(i)
+            payload = (json.dumps({key: value}, ensure_ascii=False, sort_keys=True)+'\n').encode()
+            with dest.open('xb') as stream:
+                stream.write(payload)
+            if json.loads(dest.read_bytes()) != {key: value}:
+                raise ValueError('control mismatch')
+            separate.append(dest)
+        api['save']({'report': src}, out)
+        if json.loads(out.read_bytes())['drafts'] != control:
+            raise ValueError('draft mismatch')
+        return dict(separate=stats(separate), combined=stats([out]), facts=stats([src]))
+
+
+class TestDrafts(unittest.TestCase):
+    def test_same_drafts_and_output_operations(self):
+        stats = measure_drafts()
+        self.assertEqual(stats['separate']['files'], 3)
+        self.assertEqual(stats['combined']['files'], 1)
+
+    def test_backward_compatible_and_no_send_or_status_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            src, obs, dst, old = [Path(folder)/name for name in ('facts', 'mock', 'both', 'old')]
+            src.write_text(json.dumps(fixture()), encoding='utf8')
+            obs.write_text(json.dumps(dict(sha256='a'*64, node='v24.0.0', exit=[0, 1], elapsed_ms=30)))
+            api['save']({'mock': obs}, old)
+            api['save']({'report': src, 'mock': obs}, dst)
+            before, after = [json.loads(p.read_bytes()) for p in (old, dst)]
+            self.assertNotIn('drafts', before)
+            for key in ('schema', 'outside_scope'):
+                self.assertEqual(before[key], after[key])
+            self.assertEqual(before['checks']['mock'], after['checks']['mock'])
+            self.assertEqual(after['checks']['mock']['observed']['failed'], 1)
+            self.assertEqual(after['checks']['report'], dict(observed=fixture(),
+                             source_sha256=hashlib.sha256(src.read_bytes()).hexdigest()))
+            self.assertEqual(set(after['drafts']['送り状']), {'件名', '本文'})
+            self.assertEqual(set(after['drafts']['台帳']), {'text', 'artifact'})
+            with self.assertRaises(FileExistsError):
+                api['save']({'report': src}, dst)
+            self.assertEqual(json.loads(dst.read_bytes()), after)
+
+    def test_failure_and_absent_measurements_do_not_turn_into_success_or_zero(self):
+        for outcome in ('失敗', '未確認', '中断'):
+            row = fixture()
+            row.update(成否=outcome, 実測値={'失敗件数': 2} if outcome == '失敗' else {})
+            for value in api['drafts'](api['report'](row)).values():
+                draft = json.dumps(value, ensure_ascii=False)
+                self.assertIn(outcome, draft)
+                self.assertIn('失敗件数 2' if outcome == '失敗' else '未取得', draft)
+                self.assertIn('実機での再起動', draft)
+                self.assertNotIn('成功', draft)
+
+    def test_bad_input_no_output(self):
+        invalid = [{'実測値': {'x': n}} for n in (False, None, float('inf'), float('nan'), '0')]
+        invalid += [{'対象版': ''}, {'成否': '配布許可'}, {'実測値': {}}, {'根拠': []},
+                    {'未確認事項': ['abc\n次']}, {'根拠': ['https://example.invalid/private']},
+                    {'根拠': ['/tmp/private']}, {'対象版': 'a\u202eb'}, {'宛先': 'test'}]
+        with tempfile.TemporaryDirectory() as folder:
+            src, dst = Path(folder)/'src', Path(folder)/'dst'
+            for bad in invalid:
+                src.write_bytes(json.dumps({**fixture(), **bad}).encode())
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    api['save']({'report': src}, dst)
+                self.assertFalse(dst.exists())
+            src.write_bytes(b'{"version":1,"version":1}')
+            with self.assertRaises(ValueError):
+                api['save']({'report': src}, dst)
+            self.assertFalse(dst.exists())
 
 
 class TestRecord(unittest.TestCase):
@@ -78,4 +175,7 @@ class TestRecord(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    if sys.argv[1:] == ['--measure-drafts']:
+        print(json.dumps(measure_drafts()))
+    else:
+        unittest.main()

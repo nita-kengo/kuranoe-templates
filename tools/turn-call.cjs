@@ -347,6 +347,9 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    if(step==='issue'){
     const {origin,context,binding}=state.options;
     const {ref,to,subject,body,progress,recover}=data;
+    const replies=data[batchProof];
+    if(replies&&(state.command!=='next'||state.receipts.some(r=>r.reply===ref)))
+     return {status:'stopped',step,retry:false};
     const allowed=state.command==='other'&&data.authorized===true||
      state.command==='next'&&session.proof().owner&&(!state.view.pending||session.proof().processed);
     if(!allowed||context.quoted||context.inEnvelope||context.awaitingNumber||state.brief||origin.kind!=='manual'||
@@ -355,11 +358,11 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
        state.view.incomplete?.length||state.view.alerts?.fresh?.length||session.proof().closed)
      return {status:'stopped',step,retry:false};
     state.writing=step;save();writing=true;
-    const r=await turn.send(ref,to,subject,body,{progress,recover});
+    const r=await turn.send(ref,to,subject,body,{progress,recover,replies});
     if(r.status!=='verified')return fault(step,r);
     const receipt=turn.sent(r.key);
     if(!receipt?.original||!receipt.rechecked||!(/^[a-f0-9]{64}$/).test(receipt.operation))return fault(step,{status:'reconcile'});
-    state.receipts.push({step,receipt});
+    state.receipts.push({step,receipt,reply:ref});
     delete state.writing;writing=false;
     const out={status:['none','verified'].includes(receipt.progress)?'verified':'partial',
      key:r.key,to,delivery:'verified',progress:receipt.progress,proof:state.receipts.length,
@@ -388,7 +391,9 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    const receipt=step==='send'?turn.sent(r.key):r;
    if(!/^[a-f0-9]{64}$/.test(receipt?.operation)||
       (step==='send'?!receipt.original:!Number.isSafeInteger(r.ownerVersion)))return fault(step,{...r,status:'reconcile'});
-   state.receipts.push({step,receipt});
+   const evidence=step==='receive'?{received:state.view.letters.map(x=>
+    [x.key,x.original.split('\n')[1].replace(/^送信元　/,'')])}:step==='send'?{reply:data[0]}:{};
+   state.receipts.push({step,receipt,...evidence});
    const out={status:'verified',proof:state.receipts.length};
    if(step==='send')Object.assign(out,{key:r.key,original:receipt.original,...(r.boardAction?{boardAction:r.boardAction}:{})});
    else Object.assign(out,{version:r.ownerVersion});
@@ -413,6 +418,41 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    busy=false;
    if(active&&state)save();
   }
+ }
+ // One host call, one fully verified issue per decision. Reuse the normal
+ // dispatch, audit and recovery path. Never replay or infer the next decision.
+ const batchProof=Symbol();
+ async function replyMany(decisions){
+  const s=load(slot),sent=[],stop={status:'stopped',retry:false};
+  if(!s||s.revision!==revision||s.command!=='next'||s.closed||s.writing||s.blocked||
+     s.view?.status!=='checked'||!Array.isArray(decisions)||!decisions.length)return stop;
+  const parents=s.receipts.flatMap(r=>r.received||[]);
+  const order=new Map(parents.map(([key,sender],i)=>[key,{sender,i}]));
+  const used=new Set(s.receipts.map(r=>r.reply).filter(Boolean)),events=new Set();
+  const items=copy(decisions),plan=[];
+  for(const m of items){
+   const p=order.get(m?.ref);
+   if(!p||used.has(m.ref)||p.sender!==m.to||!p.sender||p.sender===s.options.binding.who||
+      open.retiredRecipient?.(m.to)||Object.keys(m).some(k=>!['ref','to','subject','body','progress'].includes(k))||
+      ![m.subject,m.body].every(x=>typeof x==='string'&&x.trim())||/[\r\n]/.test(m.subject))return stop;
+   const d=m.progress;
+   if(!d||![d.event,d.job,d.kind,d.text,d.state].every(x=>typeof x==='string'&&x.trim())||
+      events.has(d.event)||d.job.split('/')[0]!==m.ref.split('/')[0]||
+      !['進行中','完了','未着手','確認待ち','保留','本人判断待ち'].includes(d.state))return stop;
+   events.add(d.event);used.add(m.ref);plan.push(m);
+  }
+  plan.sort((a,b)=>order.get(a.ref).i-order.get(b.ref).i);
+  const keys=plan.map(m=>[m.ref,m.to]);
+  for(const m of plan){
+   const result=await run('issue',{...m,[batchProof]:keys});
+   if(result.status!=='verified'||result.delivery!=='verified'||result.progress!=='verified')
+    return {status:'interrupted',sent,at:m.ref,result,retry:false};
+   sent.push({ref:m.ref,key:result.key,proof:result.proof});
+   const check=result.check;
+   if(check?.status!=='checked'||check.pending||check.alerts||check.incomplete?.length)
+    return {status:'review',sent,check,retry:false};
+  }
+  return {status:'verified',sent};
  }
  function read(key){
   const s=load(slot);
@@ -475,7 +515,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   if(r.exit_code!==0)throw Error('program not confirmed');
   return ['policy','help'].includes(name)?r.output.trim():JSON.parse(r.output);
  }
- return {use,series,driveSeries,efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ return {use,series,driveSeries,replyMany,efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   successorRecovery:(data={mode:'inspect'})=>run('successorRecovery',copy(data)),
   successor:options=>flow.successor(options),discover:(adapter,options)=>flow.discover(adapter,options),

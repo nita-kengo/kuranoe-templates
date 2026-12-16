@@ -160,3 +160,144 @@ test('discard wrong references or a changed run, including reruns under the same
   assert.deepEqual(denied, {status: 'unconfirmed', stage: 'receive', reason: 'unavailable'});
   assert.equal(calls.length, 7);
 });
+
+const {diagnose} = require('./actions.cjs');
+const target = {...options, job: 32};
+const hidden = 'PRIVATE_FIXTURE_KEY';
+const exampleLog = [
+  '::add-mask::' + hidden,
+  'stdout: ' + hidden,
+  '##[error]Could not resolve all files for configuration ' + hidden,
+  '\x1b[31m403 Forbidden\x1b[0m https://example.invalid/?signature=' + hidden,
+  '##[error]Connection timed out ' + hidden,
+  'BUILD FAILED'
+].join('\r\n');
+
+function failedFixture(change = () => {}) {
+  const calls = [];
+  async function git(op, args) {
+    calls.push(op);
+    const run = {id: 51, workflow_id: 100, status: 'completed', conclusion: 'failure', run_attempt: 2};
+    const job = {id: 32, run_id: run.id, head_sha: head, name: hidden, status: 'completed',
+      conclusion: 'failure', run_attempt: 2, steps: [{name: hidden}]};
+    const log = {content: exampleLog};
+    const data = {
+      fetch_commit_workflow_runs: {workflow_runs: [run]},
+      fetch_workflow_run_jobs: {jobs: [{id: 34, name: hidden, ...success}, job]},
+      fetch_workflow_job_logs: log
+    };
+    change({op, calls, run, job, log, data});
+    assert.deepEqual(args, {
+      fetch_commit_workflow_runs: {repo_full_name: repo, commit_sha: head, event},
+      fetch_workflow_run_jobs: {repo_full_name: repo, run_id: 51},
+      fetch_workflow_job_logs: {repo_full_name: repo, job_id: 32}
+    }[op]);
+    return data[op];
+  }
+  return {git, calls};
+}
+
+test('one selected failed job, metadata rechecked, fixed descriptions and line numbers only', async () => {
+  const {git, calls} = failedFixture();
+  const source = fs.readFileSync(require.resolve('./actions.cjs'), 'utf8');
+  const host = eval('((module)=>{' + source + ';return module.exports})({})');
+  const r = await host.diagnose(git, target);
+  assert.deepEqual(calls, ['fetch_commit_workflow_runs', 'fetch_workflow_run_jobs',
+    'fetch_workflow_job_logs', 'fetch_commit_workflow_runs', 'fetch_workflow_run_jobs']);
+  assert.equal(r.status, 'review');
+  assert.equal(r.attempt, 2);
+  assert.equal(r.job, 32);
+  assert.deepEqual(r.markers, [3, 5, 6]);
+  assert.deepEqual(r.candidates.map(c => [c.id, c.lines]), [
+    ['dependency', [3]], ['access', [4]], ['connection', [5]]]);
+  assert(r.candidates.every(c => c.evidence && c.candidate && c.count === 1));
+  assert.doesNotMatch(JSON.stringify(r), /PRIVATE|https|Forbidden|signature|mask|stdout|configuration/);
+  assert.deepEqual(Object.getOwnPropertyNames(r), Object.keys(r));
+});
+
+test('unknown diagnostics never echo log content, arbitrary code or job names', async () => {
+  for (const input of ['::error::print("' + hidden + '")', hidden + '\n##[error]exit 1']) {
+    const r = await diagnose(failedFixture(({log, run, job}) => {
+      log.content = input;
+      run.conclusion = job.conclusion = 'timed_out';
+      delete run.run_attempt;
+      delete job.run_attempt;
+    }).git, target);
+    assert.equal(r.status, 'review');
+    assert.equal(r.conclusion, 'timed_out');
+    assert.equal(r.attempt, null);
+    assert.equal(r.markerCount, 1);
+    assert.deepEqual(r.candidates, []);
+    assert.doesNotMatch(JSON.stringify(r), /PRIVATE|print|exit/);
+  }
+});
+
+test('unverified targets, partial responses and reruns cannot release diagnostics', async () => {
+  for (const bad of [{repo: '../repo'}, {head: 'main'}, {artifact}, {job: 0}, {job: '32'}]) {
+    const {git, calls} = failedFixture();
+    assert.equal((await diagnose(git, {...target, ...bad})).status, 'unconfirmed');
+    assert.equal(calls.length, 0);
+  }
+  for (const change of [
+    ({run}) => {run.workflow_id++;}, ({run}) => {run.status = 'in_progress';},
+    ({run}) => {run.conclusion = 'success';}, ({job}) => {job.conclusion = 'success';},
+    ({job}) => {job.id++;}, ({job}) => {job.run_id++;},
+    ({job}) => {job.head_sha = 'b'.repeat(40);}, ({job}) => {job.run_attempt++;},
+    ({data}) => {data.fetch_workflow_run_jobs.has_more = true;},
+    ({data, job}) => data.fetch_workflow_run_jobs.jobs.push(job),
+    ({run}) => {run.repository = {full_name: 'example/other'};}
+  ]) {
+    const {git, calls} = failedFixture(change);
+    assert.equal((await diagnose(git, target)).status, 'unconfirmed');
+    assert(!calls.includes('fetch_workflow_job_logs'));
+  }
+  for (const change of [
+    ({log}) => {log.content = '';}, ({log}) => {log.truncated = true;},
+    ({log}) => {log.job_id = 123;}, ({log}) => {log.run_id = 22;},
+    ({log}) => {log.run_attempt = 1;},
+    ({log}) => {log.content = 'x'.repeat(65537);},
+    ({op}) => {if (op === 'fetch_workflow_job_logs') throw Error(hidden);},
+    ({calls, job}) => {if (calls.length === 5) job.id++;},
+    ({calls, run, job}) => {if (calls.length > 3) run.run_attempt = job.run_attempt = 3;}
+  ]) {
+    const r = await diagnose(failedFixture(change).git, target);
+    assert.equal(r.status, 'unconfirmed');
+    assert(!r.candidates && !r.markers);
+    assert.doesNotMatch(JSON.stringify(r), /PRIVATE|https/);
+  }
+});
+
+test('one bounded finding per signature even when build tools repeat the messages', async () => {
+  const examples = ['Android Gradle plugin requires Java 17', 'SDK location not found',
+    'Android resource linking failed', 'Duplicate class', 'error: cannot find symbol',
+    'Keystore file abc not found', 'ENOSPC', 'OutOfMemoryError', '429 Too Many Requests',
+    'There were failing tests'];
+  const r = await diagnose(failedFixture(({log}) => {
+    log.content = ('\n' + examples.join('\n') + '\n').repeat(30);
+  }).git, target);
+  assert.equal(r.candidates.length, 10);
+  assert.equal(r.markerCount, 30);
+  assert.equal(r.markers.length, 8);
+  assert(r.candidates.every(c => c.count === 30 && c.lines.length === 3));
+  assert.deepEqual(r.candidates[0].lines, [2, 13, 24]);
+});
+
+test('same synthetic failed build, raw log versus serialized review', async t => {
+  const input = ('compile fixture module\n'.repeat(1000)) + exampleLog;
+  const r = await diagnose(failedFixture(({log}) => {log.content = input;}).git, target);
+  const before = Buffer.byteLength(input), after = Buffer.byteLength(JSON.stringify(r));
+  assert.equal(r.candidates.length, 3);
+  assert.deepEqual(r.markers, [1003, 1005, 1006]);
+  assert(after < before);
+  t.diagnostic('synthetic UTF-8 log bytes=' + before + ' review bytes=' + after);
+});
+
+test('a cancellation identifies the affected line but never presumes a timeout', async () => {
+  const result = await diagnose(failedFixture(({log,run,job}) => {
+    log.content = 'setup\n##[error]The operation was canceled. '+hidden;
+    run.conclusion = job.conclusion = 'cancelled';
+  }).git, target);
+  assert.equal(result.status,'review');
+  assert.deepEqual(result.candidates.map(c=>[c.id,c.lines]),[['cancelled',[2]]]);
+  assert(!JSON.stringify(result).includes(hidden));
+});

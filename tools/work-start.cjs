@@ -89,11 +89,47 @@ with tempfile.TemporaryDirectory() as d:
  }
  const git='git -C '+dir;
  const activate=git+' show '+ref+':tools/turn-bundle.py | python3 -I - '+dir+' '+ref+' '+dir+'/.git/verified-runtime sync';
- const runtime=JSON.parse(await run(activate));
+ // Keep the verification order, but return the manifest and entry in one trip.
+ const output=await run('set -o pipefail; '+activate+' && test "$('+git+' rev-parse FETCH_HEAD)" = '+ref+
+  ' && '+git+' show '+ref+':tools/turn-bundle.py | python3 -I - '+dir);
+ const split=output.indexOf('\n');
+ if(split<0)throw Error('entry incomplete');
+ const runtime=JSON.parse(output.slice(0,split)),bundle=output.slice(split+1);
  if(runtime.revision!==ref||!runtime.codeDir||!runtime.verified)throw Error('activation failed');
- const bundle=await run('test "$('+git+' rev-parse FETCH_HEAD)" = '+ref+' && '+git+' show '+ref+':tools/turn-bundle.py | python3 -I - '+dir);
  if(!bundle.startsWith('((module)=>')||!bundle.endsWith('})({})')||!bundle.includes(JSON.stringify(ref))||await head()!==ref)
   throw Error('main changed or entry incomplete');
  store(slot,bundle);
  return {revision:ref,repo:dir,fetched,codeDir:runtime.codeDir,installed:runtime.installed,files:runtime.files};
+};
+
+// For an already registered, personally designated chat only. Never infer
+// a designation or a chat URL from a title, command, registration or cache.
+// The existing appointment, succession and scheduled paths remain separate.
+const start=module.exports;
+start.begin=async function begin(host,input,options={}){
+ const opt=JSON.parse(JSON.stringify(options));
+ const {binding:b,origin:o,privateDir,stamp}=opt??{};
+ const present=s=>typeof s==='string'&&s.trim()!==''&&s.trim()===s&&!/[\x00-\x1f]/.test(s);
+ if(!present(o?.designatedOwner))return {status:'unassigned'};
+ const ids=[b?.ownerId,b?.pins?.idx,b?.pins?.org];
+ const direct=/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+ if(o.kind!=='manual'||o.designatedOwner!==b?.who||!present(o.conversationUrl)||!direct.test(o.conversationUrl)||o.conversationUrl!==b.url||
+    o.stopped||o.revoked||o.test||o.acting||o.appointment||o.succession!==undefined||opt.handover||
+    b.pending||b.titleHint||b.confirmedUrl!==undefined&&b.confirmedUrl!==b.url||
+    !ids.every(present)||new Set(ids).size!==3||!present(privateDir)||!privateDir.startsWith('/')||
+    typeof input!=='string'||typeof stamp!=='string'||!/^[a-f0-9]{64}$/.test(stamp))
+  return {status:'stopped',reason:'registration'};
+ const {tools,store,load,slot='K'}=host;
+ // Capture only the bytes just verified by this invocation. Never evaluate
+ // a previously stored entry. Publish the reconnect slot after startup.
+ let entry;
+ store(slot,null);
+ const ready=await start({...host,store:(key,value)=>{if(key===slot)entry=value}});
+ if(!entry)throw Error('missing verified entry');
+ const k=Function('tools','store','load','return '+entry)(tools,store,load);
+ const runtime=await k.use('runtime');
+ if(runtime?.ok!==true)throw Error('runtime unavailable');
+ const view=await k.begin(input,opt);
+ store(slot,entry);
+ return {ready,runtime,k,view};
 };

@@ -1540,3 +1540,54 @@ test('DEV-048/61: normal read and owner save only, office-only reporting',async 
  assert.equal((await host.runWhenFree({...scope(lead),request:record('DEV-998')})).status,'verified');
  assert.deepEqual(x.writes,[lead,lead]);
 });
+
+const replyDecision=i=>({ref:'DEV-701/'+i,to:lead,subject:'試験結果 '+i,body:'判断済みの原文 '+i,
+ progress:{event:'batch-result-'+i,kind:'結果',job:'DEV-701/'+i,state:'完了',text:'確認 '+i}});
+test('便71 原文を見て受領した便だけを登録順に返信し、配達後に進捗を確定する',async t=>{
+ for(const batch of [false,true]){
+  const f=await callFixture(t,'new'),{x,settings,summaries}=f,k=await f.make();
+  const ds=[replyDecision(1),replyDecision(3)];
+  await k.begin('次',settings);
+  assert.equal((await k.replyMany(ds)).status,'stopped');
+  assert.equal((await k.receive(summaries)).status,'verified');
+  const b=f.reopen();
+  assert.equal((await b.after()).pending,0);
+  for(const bad of [{to:app},{ref:'DEV-701/4'},{progress:null},{authorized:true},{to:'ThreadDeck'}])
+   assert.equal((await b.replyMany([ds[0],{...ds[1],...bad}])).status,'stopped');
+  assert.equal((await b.replyMany([ds[0],ds[0]])).status,'stopped');
+  assert.equal(x.writes.length,1);
+  const start=Date.now();
+  const rs=batch?await b.replyMany([...ds].reverse()):[await b.issue(ds[0]),await b.issue(ds[1])];
+  if(batch)assert.equal(rs.status,'verified',JSON.stringify(rs));
+  const sequence=batch?rs.sent:rs;
+  assert.deepEqual(sequence.map(r=>r.key),['DEV-701/4','DEV-701/5'],JSON.stringify(rs));
+  for(const [i,item] of sequence.entries()){
+   const {receipt:r}=b.read(item.proof);
+   assert(r.rechecked&&r.progress==='verified'&&r.original.endsWith(ds[i].body));
+   assert.equal(r.stamps.length,2);
+  }
+  assert.equal(x.writes.length,11);
+  console.log('reply-comparison',JSON.stringify({batch,calls:batch?1:2,ms:Date.now()-start,
+    input:JSON.stringify(ds).length,output:JSON.stringify(rs).length,writes:x.writes.length-1}));
+  assert.equal((await b.replyMany(ds)).status,'stopped');
+  assert.equal((await b.end()).pending,0);
+ }
+});
+test('便71 途中応答喪失で中断し、確認済みの先行便を再送しない',async t=>{
+ const f=await callFixture(t,'new'),{x,settings,summaries}=f,k=await f.make();
+ await k.begin('次',settings);
+ await k.receive(summaries);
+ x.service.loseAt=9;
+ const ds=[1,2,3].map(replyDecision),out=await k.replyMany(ds);
+ assert.equal(out.status,'interrupted',JSON.stringify(out));
+ assert.equal(out.at,'DEV-701/2');assert.equal(out.sent.length,1);
+ assert.equal(out.result.status,'reconcile');assert.equal(x.writes.length,9);
+ assert.equal((await k.replyMany(ds)).status,'stopped');
+ delete x.service.loseAt;
+ const back=f.reopen();await back.begin('次',settings);
+ const recovered=await back.issue({...ds[1],recover:out.result.operation});
+ assert.equal(recovered.status,'verified',JSON.stringify(recovered));
+ assert.equal(x.writes.length,11);assert.equal(x.writes.filter(y=>y===lead).length,2);
+ assert.equal((await back.replyMany(ds)).status,'stopped');
+ await back.end();
+});

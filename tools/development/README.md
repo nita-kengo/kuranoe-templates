@@ -57,3 +57,122 @@ python3 -I -B tools/development/record.py --apk "$out/summary.json" \
 Actions の保存結果は `checks.actions.observed` で確認する。`checked` と `reference-received` の各実行に、一覧の総数 `artifacts` と内訳 `artifact_expiry` を残す。内訳の `unexpired`（期限内）、`expired`（期限切れ）、`unknown`（期限不明）の合計が総数になる。期限欄の欠落は不明に含める。保存時に期限を再計算しない。確認済みの空一覧は3区分とも0。`unconfirmed` に件数は付けない。旧記録で内訳がない場合、当時の区分はその記録からは判断できない。
 
 共通試験は `node --test tools/development.test.mjs` で実行できる。架空の入力だけを使い、実際のGitHubや台帳には接続しない。
+
+## 試験結果を一度記録し、三つの報告案を作る
+
+担当者が確認した5項目を非公開のJSONにまとめる。実測値は項目名に単位を添え、数値で記す。根拠は照合できる記録番号などの短い識別子に限り、個人情報、秘密値、ログ原文やURLは含めない。
+
+```json
+{"対象版":"模擬アプリ 1.2.3 (4)","実測値":{"失敗件数":0,"所要時間（秒）":1.25},"成否":"成功","未確認事項":["実機での再起動"],"根拠":["試験記録-17","試験記録-18"]}
+```
+
+```sh
+python3 -I -B tools/development/record.py --report "$facts" --out "$new_record"
+```
+
+成否は成功・失敗・一部成功・合格・不合格・未確認・未実施・中断から担当者が選ぶ。最後の3種では未確認事項が必須で、実測値が空の `{}` なら「未取得」と表示する。根拠は1件以上必要。未確認事項がなければ `[]` とする。
+
+入力と照合値は `checks.report`、送り状・台帳・代表向け報告の案は `drafts` に保存する。既存の `--apk`、`--mock`、`--actions` と併用できる。自動観測と担当者の記載は独立している。対象範囲、食い違い、例外、送付先と判断は担当者が確認する。自動送信、台帳更新、配布判定は行わない。
+
+### 比較用の実測
+
+`python3 -I -B tools/development/test_record.py --measure-drafts` で、上の架空例と同内容の3案を別々に保存する対照と、一括出力を比較した。3案の全文は一致した。新規出力は3ファイル・合計751バイトから1ファイル・1,253バイトになった。一括出力には入力内容、照合値、記録時刻、対象外の項目も含まれる。入力JSONの224バイトは出力に含めず数えた。旧版に3案生成機能はなく、従来業務の実測や時間・トークンの削減率は示していない。
+
+## 版ごとの配布条件と残る確認を一覧にする
+
+手元の非公開資料を読み、担当・確認結果・再開条件を標準出力の JSON にまとめる。通信、保存、復元実行、配布承認、保留解除は行わない。終了値 0 は一覧作成の成功だけを示す。資料の正当性と現在の版を先に確かめる。出力も非公開で扱う。
+
+```sh
+python3 -I -B tools/development/readiness.py --versions "$versions" \
+  --policy "$policy" --history "$history" --checks "$checks" \
+  --record "$record" --artifact "$file"
+```
+
+必須は --versions のみ。ファイルの代わりに - を指定すると標準入力を読む。versions は対象版ごとの配列。owner に担当、version に版名、target に DEV-016 の restore_target と同じ識別情報を渡す。候補の記録から組み立て、照合相手の履歴からはコピーしない。次は架空の例。
+
+```json
+{"schema":1,"versions":[{"owner":"試験アプリ担当","version":"1.2","target":{
+  "repository":"example/demo","repositoryId":55,"storageGeneration":1,
+  "commit":"cccccccccccccccccccccccccccccccccccccccc",
+  "tree":"dddddddddddddddddddddddddddddddddddddddd",
+  "artifactSha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  "artifactSize":3,"apk":{"package":"org.example.demo","version":"1.2","code":17,
+  "certificateSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "route":"validation","channel":"test"}
+}}]}
+```
+
+- --policy は共通配布側の release_policy.json、--history は同じ確定版の restore-history.json。APK の登録・廃番・保留・審査対象を確認し、復元成功の記録は保管世代、作成元、現物、APK の識別情報まで一致したものだけを使う。審査対象や復元実績が一致しても配布保留は残る。
+- --checks は対象版の既存の検査結果。schema を 1、checks を配列とし、各要素に対象の version、target、observations を入れる。observations は例えば `{"tests":{"passed":true,"reference":"試験記録-17"},"storage":{"passed":false,"reference":"確認記録-18"}}`。source は保存元と作成記録、tests は試験、signature は署名・版・経路、storage は保管先、approval は独立承認の確認を示す。障害で復元検査が再度必要なら incidentClear を false の記録で示す。方式変更時は現行の保管世代で照合する。
+- Windows 等では target の apk 欄を省き、製品ごとの登録・保管世代の照合を binding、廃番・保留の制限をクリアしたかを policy として observations に入れる。
+- --record と --artifact は単一の版に限る。前者は既存の作成記録（.source.json）または APK 審査候補の第1・第2形式と対象が一致するか、後者は実物のサイズと SHA-256 が一致するかを調べる。署名の再検証や作成元のオンライン照合は元の工程で行う。
+
+各版の conditions に「確認済み」「不足」「未確認」を表示する。入力した記録で不足が分かる場合と、資料を渡していない場合や一意に確認できない場合を区別する。検査結果の根拠を確認できない場合は該当する observations の項目を省く。履歴に一致する行がない場合は既存の成功記録や通常の検査記録を先に確認する。形式不正時は出力を使わず入力を見直す。
+
+## 失敗したビルドの該当箇所と原因候補を調べる
+
+権限のある非公開の接続で、対象のリポジトリ、40桁のコミット、イベント名と数値のワークフロー・実行・失敗ジョブIDを指定する。git は上の inspect と同じ読取関数を使い、応答や例外の原文を表示・保存しない。
+
+```js
+const {diagnose} = require('./tools/development/actions.cjs')
+const report = await diagnose(git, {repo, head, event, workflow, run, job})
+```
+
+実行と指定ジョブの両方が失敗・時間切れ・取消のいずれかで終了したときだけ、指定ジョブのログを1回読む。取得前後に実行・ジョブ・取得できた再試行番号を照合する。番号の欠落は attempt が null で分かる。ログの原文、コード、URL、ジョブ名、認証情報は返さない。
+
+- review の markers は読み取ったログの先頭を1とするエラー表示の行番号で先着8行、markerCount は該当行の総数。candidates は既知の14種類の症状との照合結果。種類ごとに lines は先着3行、count は該当行の総数、evidence は合致した症状、candidate は原因候補。依存先の取得失敗とアクセス拒否など、複数の候補が同時に残る場合がある。原文の引用やテスト用の文字列にも反応し得るため、担当者が当該箇所を非公開で確認する。候補なしでも合格にはしない。
+- 取得できない場合、明示的な途中打切り、一覧の欠落、実行違い、対象の再実行、空ログや処理上限超過は unconfirmed。上限は全体8,388,608、改行込み1行65,536のUTF-16コード単位、20万行。自動修正・再実行・成果物取得は行わない。diagnose は診断専用で、record.py の --actions には従来どおり inspect の結果を使う。
+
+### 比較用の実測
+
+`node --test tools/development/actions.test.cjs` の架空の失敗ジョブ1件、同じ1,006行を使った。全ログを読む場合のUTF-8本文は23,280バイト、診断結果を空白なしのJSONで出力すると644バイト。依存先・アクセス拒否・通信の3候補と根拠、該当箇所が残った。旧版にはログの診断機能がないため、比較対象は同一の模擬ログを全文提示する場合。取得データ量や処理時間、トークンの削減を示す値ではない。
+
+## 共通の検査工程を一か所で保守する
+
+Python 3.10 以上の標準機能だけを使う。対象は半角空白2文字ずつ字下げした GitHub Actions の jobs、ジョブ名、steps、工程の並び。担当者が確認済みの2本以上で、同じジョブ名・同じ字下げ・同じ改行を含む連続した完全一致の工程を選ぶ。共通化する範囲は行番号と工程数で明示する。アプリのテストコードを起動せず、実行環境、順序、条件、制限時間を含むYAMLを元どおりに生成して照合する。構文全体の検証やテストの合否判定は行わない。
+
+### 使用例
+
+確定版の共通リポジトリ直下から実行する。変数 wf にはアプリ側の .github/workflows、parts と fresh には別々の新規出力先を指定する。ファイル名・ジョブ名・先頭行・工程数は各アプリの確認済みの値に合わせる。初回は split、通常の確認は check、変更案を生成する際は render を使う。
+
+```sh
+helper=tools/development/build_checks.py
+python3 -I -B "$helper" split --job verify --steps 3 \
+  --at "$wf/draft.yml" 12 --at "$wf/release.yml" 18 --out "$parts"
+python3 -I -B "$helper" check --parts "$parts" --workflows "$wf"
+python3 -I -B "$helper" render --parts "$parts" --out "$fresh"
+python3 -I -B "$helper" check --parts "$parts" --workflows "$fresh"
+```
+
+split は共通の checks.steps、各ファイルの .in、対象を記録した checks.json をアプリ側の非公開領域にまとめる。これらには元の手順そのものが含まれるため非公開で管理する。共通工程内の変更は checks.steps の一か所、その他の変更は個別の .in に行う。工程数・対象の変更は対象範囲を再検討する。新しく生成したファイルは担当者が差分と起動条件を確認して扱う。check は編集元と指定先の生成対象が1バイトでも異なると失敗する。各コマンドは終了コード0と結果の両方を確認する。元のワークフローへの自動書込み・起動・送信はない。
+
+## 引継ぎ資料を生成・更新する
+
+引継ぎ資料が必要な時に、確定 main の同じ版を使う Node.js ホストから呼ぶ。担当と会話を確認して通常の入口を済ませ、同じ登録情報で開いた turn と、照合済みの binding、本人指定と会話履歴の確認後に historyChecked を true にした origin を渡す。git は Actions 照会と同じ読取関数。privateDir にはリポジトリ外の自分専用ディレクトリ（絶対パス、権限 0700）を指定する。previous はホストが照合済みの警告一覧で、省略時は空配列になる。
+
+```js
+const {refresh} = require('./tools/development/handoff.cjs')
+const handoff = await refresh({turn, git, binding, origin, privateDir, previous})
+```
+
+担当控えと最新の台帳を照合する。索引・組織図・台帳の版、残件ごとの担当・次の作業・保留理由・再開条件・判断・根拠資料・行のハッシュ、状態未確認、凍結、未受領便の番号と照合値を記録する。未受領便がある完了案件は残件から分ける。実装版は組織図で確認できた各リポジトリの既定ブランチ先端を示す。配布版や APK の作成元は別途照合する。
+
+同じ担当・台帳・実装版を再照合し、初回と変更時にだけ非公開の JSON を更新する。saved は保存、same は同一内容の確認。file は非公開資料のパス、sha256 は JSON.stringify(data) の SHA-256。unconfirmed は照合・保存未確認。以前の資料はそのまま残し、最新資料として扱わない。担当交代後は後任の専用ディレクトリで改めて生成する。資料から着任・受領・承認・凍結解除を行わない。通常の開始・終了時の確認は引き続き行う。
+
+### Work Mode から使う場合
+
+通常の work-start.cjs の begin が成功した回の ready と同じ binding、origin、privateDir を使う。次の例ではホストの GitHub 接続を利用し、ローカルの Node.js には GitHub 接続を渡さない。previous と転送用の transferHelper がある場合は同じ呼び出しに加える。
+
+```js
+if (!/^[-\w./]+$/.test(ready.repo) || !/^[a-f0-9]{40}$/.test(ready.revision)) throw Error('版を再確認')
+const source = await tools.exec_command({
+  cmd: 'git -C ' + ready.repo + ' show ' + ready.revision + ':tools/development/handoff-host.cjs',
+  max_output_tokens: 12000
+})
+if (source.exit_code !== 0 || source.output.includes('tokens truncated')) throw Error('読み取り未確認')
+const adapter = {}
+Function('module', source.output)(adapter)
+const result = await adapter.exports({tools, ready, binding, origin, privateDir})
+```
+
+アダプターは当該版の turn.cjs で読取専用の resume 照会を2回行い、各回に GitHub で実装版と共通 main を確認する。照会前と保存前の担当記録、既存資料、2回の観測に差があれば更新しない。照合に用いる作業ファイルは非公開の一時領域に置き、処理後に取り除く。
