@@ -15,6 +15,13 @@ import {verifyRoster} from './ledger-overview.mjs';
 import {verifySuccession,identify} from './handover-link.mjs';
 import {collectSample,includeSamples,periodTotals,allowReport,columns} from './efficiency.mjs';
 import policy from './project-policy.cjs';
+import {senderCodes,parseKey} from './sender-id.mjs';
+import {verifySenderRow} from './sender-delivery.mjs';
+import {readSenderOverview} from './sender-overview.mjs';
+export {registry,seal,officeCandidate};
+function requireLegacy(ix,k){
+ if(ix.senderMode)assert(k==='DEV-033'&&ix.senderMode.phase==='active','sender dispatch required');
+}
 
 const json=JSON.stringify,parse=p=>JSON.parse(readFileSync(p,'utf8'));
 const name='Kuranoe-Work-Index.json',org='Kuranoe-Organization-Tree.md';
@@ -179,7 +186,12 @@ function registry(s){
  rejectConflict(roster,s);
  const ids=[pins.idx,pins.org,...ix.departments.map(d=>d.library_file_id)];
  if(ix.lanes){
-  assert(ix.lanes.schema===1&&hex(ix.lanes.epoch)&&ix.lanes.counters.length>=2);
+  if(ix.senderMode){
+   const m=ix.senderMode;
+   assert(m.schema===1&&['active','draining','prepared','read-only'].includes(m.phase),'unknown sender mode');
+   senderCodes(ix.departments,m.assignments,m.prior);
+  }
+  assert(ix.lanes.schema===(ix.senderMode?2:1)&&hex(ix.lanes.epoch)&&ix.lanes.counters.length>=2);
   ids.push(...ix.lanes.counters.map(r=>r.id));
  }
  assert(ids.every(Boolean)&&new Set(ids).size===ids.length,'id collision');
@@ -284,7 +296,13 @@ export function collect(s){
   return item.row;
  });
  const dir=work(s.base.path),path=join(dir,name);
- put(path,json(totals(ix))+'\n');
+ totals(ix);
+ if(ix.senderMode){
+  const m=ix.senderMode;
+  ix.senderOverview=readSenderOverview(ix,rows,senderCodes(ix.departments,m.assignments,m.prior));
+  assert.equal(ix.senderOverview.status,'checked','unconfirmed delivery snapshot');
+ }
+ put(path,json(ix)+'\n');
  let memo;
  if(!pending.length&&parts.some(Boolean)){
   const raw=json({scope,parts}),digest=hash(raw);
@@ -374,6 +392,10 @@ export function takeOffice(s){
  assert.equal(s.counters.length,ix.lanes.counters.length);
  const counters=s.counters.map((v,i)=>counter(ix,i,v));
  assert(!counters.some(c=>Object.values(c.pending).some(lock=>lock.who===who)),'resolve pending send first');
+ readDb(r.path,db=>{
+  if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sender_delivery'").get())
+   assert(!db.prepare("SELECT 1 FROM sender_delivery WHERE phase!='confirmed'").get(),'resolve sender delivery first');
+ });
  let notice=null;
  if(sent.length){
   const {original,key}=sent[0];
@@ -434,6 +456,7 @@ export function succession(s){
 export function sequence(s){
  const ix=registry(s),{caseId:k}=s;
  assert(job(k));
+ requireLegacy(ix,k);
  if(!ix.lanes)return {number:ix.nextNumbers[k]??1};
  const i=slot(ix.lanes,k);
  if(!s.counter)return {id:ix.lanes.counters[i].id};
@@ -443,7 +466,22 @@ export function sequence(s){
 export function observe(ix,proofs){
  const split=ix.departments.length,pending=[],completed=[];
  assert.equal(proofs.length,split+ix.lanes.counters.length);
- for(const [i,d] of ix.departments.entries())hydrate(ix,d,proofs[i]);
+ const rows=ix.departments.map((d,i)=>hydrate(ix,d,proofs[i]).row);
+ if(ix.senderMode){
+  const m=ix.senderMode,codes=senderCodes(ix.departments,m.assignments,m.prior);
+  const snapshot=readSenderOverview({...ix,departments:rows},proofs.slice(0,split),codes);
+  assert.equal(snapshot.status,'checked','unconfirmed sender state');
+  rows.forEach((d,i)=>readDb(proofs[i].path,db=>{
+   const exists=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sender_delivery'").get();
+   if(!exists){assert.notEqual(m.phase,'active','incomplete cutover');return}
+   for(const {key} of db.prepare('SELECT key FROM sender_delivery').all()){
+    const {row}=verifySenderRow(db,key);
+    if(row.phase==='confirmed')completed.push(row.operation);
+    else pending.push({who:d.name,id:row.operation,at:row.created,key,
+     missing:snapshot.undelivered.filter(v=>v.key===key).map(v=>v.recipient)});
+   }
+  }));
+ }
  for(const [i,r] of proofs.slice(split).entries()){
   const c=counter(ix,i,r);
   if(c.completed)completed.push(...Object.values(c.completed));
@@ -463,6 +501,7 @@ function route(ix,s){
  const ids=names.map(n=>find(ix,n).library_file_id);
  let numberId;
  if(send){
+  requireLegacy(ix,data.caseId);
   assert(names.length>1&&pos(data.number)&&data.number>0&&Number.isSafeInteger(data.number+1));
   numberId=ix.lanes.counters[slot(ix.lanes,data.caseId)].id;
  }
@@ -481,6 +520,7 @@ export function targets(s){
  const ix=registry(s),{who,draft}=s;
  assert(ix.lanes&&draft&&job(draft.caseId)&&Array.isArray(draft.to)&&draft.to.length);
  assert(Object.keys(draft).every(k=>['caseId','to','subject','body','parents'].includes(k)));
+ requireLegacy(ix,draft.caseId);
  const names=[who,...draft.to];
  assert(!names.includes('ThreadDeck')&&names.length===new Set(names).size);
  const ids=names.map(n=>find(ix,n).library_file_id);
@@ -599,7 +639,9 @@ function originalSend(ix,s,caseId,lock){
   '送信元　'+who,'宛先　'+to.join('、'),m.subject]);
  assert(proof(r,who,who,key,m.original,to));
  const parents=explicitParents(r,key);
- assert(parents.every(k=>k.startsWith(caseId+'/')&&Number(k.split('/')[1])>0&&Number(k.split('/')[1])<number));
+ // This is a legacy reservation. Its own historical parent check stays
+ // numeric. Sender-scoped recovery instead verifies the full key and edge.
+ assert(parents.every(k=>{const p=parseKey(k);return p.job===caseId&&p.code===null&&p.number<number}));
  const data={caseId,number,to,subject:m.subject.slice(3),body:lines.slice(4).join('\n')};
  // No parents and an explicit [] have different operation hashes.
  const matches=(parents.length?[{...data,parents}]:[data,{...data,parents}])

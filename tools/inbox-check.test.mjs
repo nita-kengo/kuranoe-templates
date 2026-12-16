@@ -197,3 +197,39 @@ test('一覧に新着があっても既受領分の月別履歴を照合する',
  f.idx().departments[0].sha256=hash(readFileSync(f.path(a)));f.save();
  await assert.rejects(passes(f).start(),/monthly history/);
 });
+
+import {migrateMail} from './sender-migration.mjs';
+test('旧1と改1の混在。固定IDと原文を照合し、受領済み0件表示でも誤った記号は拒否',async t=>{
+ const f=fixture(t);f.send();f.ack();
+ const path=f.path(a),d=f.idx().departments[0],key='DEV-888/改1',op=bind(a,path);
+ const save=()=>{d.sha256=hash(readFileSync(path));f.save()};
+ const original=['案件 DEV-888 ／ 便 改1 ／ 未処理','送信元　'+b,'宛先　'+a,'件名　連絡','本文'].join('\n');
+ const db=new DatabaseSync(path);
+ try{
+  migrateMail(db);
+  db.prepare('INSERT INTO mail VALUES(?,?,?,?,?,?,?,?)').run(key,'DEV-888',1,b,'件名　連絡',original,hash(original),'direct');
+  db.prepare("INSERT INTO route VALUES(?,?,'in')").run(key,a);
+ }finally{db.close()}
+ Object.assign(d,{incoming:2,pending:1,pendingKeys:[key],cases:1});save();
+ await assert.rejects(f.open(),/sender key/);
+ const mode=f.idx().senderMode={schema:1,phase:'active',assignments:[{id:a,code:'開'},{id:b,code:'改'}]};save();
+ assert.deepEqual((await f.open()).report.letters.map(x=>x.key),[key]);
+ const change=raw=>{
+  const db=new DatabaseSync(path);
+  try{db.prepare('UPDATE mail SET original=?,digest=? WHERE key=?').run(raw,hash(raw),key)}
+  finally{db.close()}
+  save();
+ };
+ const spoof=original.replace('改1','開1');change(spoof);
+ await assert.rejects(f.open(),/sender envelope/);
+ assert.throws(()=>op.receive(key,'確認',hash(spoof)),/sender envelope/);
+ change(original);
+ assert.equal(op.receive(key,'確認',hash(original)),true);
+ assert.equal(op.receive(key,'再確認',hash(original)),false);
+ Object.assign(d,{received:2,pending:0,pendingKeys:[],cases:0});save();
+ const before=readFileSync(path);
+ assert.deepEqual((await f.open()).report,{owner:a,pending:0});
+ mode.assignments[1].code='試';save();
+ await assert.rejects(f.open(),/sender key/);
+ assert.deepEqual(readFileSync(path),before);
+});

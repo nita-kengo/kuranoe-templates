@@ -8,6 +8,7 @@ import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 import {aliases,buildIndex,overview} from './thread-inbox.mjs';
+import {parseKey} from './sender-id.mjs';
 export const hash=s=>createHash('sha256').update(s).digest('hex');
 const json=p=>JSON.parse(readFileSync(p,'utf8'));
 const stamp=()=>new Date(Date.now()+32400000).toISOString().slice(0,19)+'+09:00';
@@ -84,10 +85,19 @@ function note(db,id,k,kind,raw,src,when){
  let v=one(db,'SELECT * FROM journal WHERE event=?',id);
  assert(v.job===k && v.kind===kind && v.original===raw,'event conflict');
 }
+function verifyMailKey(m){
+ const {job,code,number}=parseKey(m.key);
+ assert(job===m.job&&number===m.seq,'mail key mismatch');
+ if(code===null)return;
+ const [head,from,to,subject]=m.original.split('\n',4);
+ assert(m.source==='direct'&&job!=='DEV-033'&&head==='案件 '+job+' ／ 便 '+code+number+' ／ 未処理'&&
+  from==='送信元　'+m.sender&&subject===m.subject&&to.startsWith('宛先　')&&
+  (!m.recipient||to.slice(3).split('、').includes(m.recipient)),'sender envelope mismatch');
+}
 function verify(db){
  assert.equal(one(db,'PRAGMA integrity_check').integrity_check,'ok');
  assert.equal(rows(db,'PRAGMA foreign_key_check').length,0);
- for(const r of rows(db,'SELECT original,digest FROM mail'))assert.equal(hash(r.original),r.digest);
+ for(const r of rows(db,'SELECT * FROM mail')){assert.equal(hash(r.original),r.digest);verifyMailKey(r)}
 }
 // Retirement closes the route only. The signed ledger, receipts and original
 // jobs are historical evidence, never acknowledgements by another owner.
@@ -111,6 +121,7 @@ export function inspectArchive(path,owner,month){
 function accept(db,owner,key,summary,expectedDigest,now){
  const msg=one(db,'SELECT * FROM mail JOIN route USING(key) WHERE key=? AND recipient=? AND direction=?',key,owner,'in');
  assert(msg&&msg.digest===expectedDigest&&hash(msg.original)===expectedDigest,'wrong owner or stale letter');
+ verifyMailKey(msg);
  if(one(db,'SELECT key FROM receipts WHERE key=? AND recipient=?',key,owner))return false;
  const id='ack:'+key;
  job(db,msg.job,owner);note(db,id,msg.job,'受領',summary,'owner',now);
@@ -145,7 +156,7 @@ export function appointmentDraft({name,parent,url,id,sha256,appointment}){
 export function directoryNotice({original,key,sender}){
  const [id,src,to,subject,...body]=original.split('\n');
  const [job,n]=key.split('/');
- if(sender==='取締役会'||sender==='ThreadDeck'||src!=='送信元　'+sender||to!=='宛先　取締役会'||
+ if(!/^[1-9]\d*$/.test(n)||sender==='取締役会'||sender==='ThreadDeck'||src!=='送信元　'+sender||to!=='宛先　取締役会'||
     id!=='案件 '+job+' ／ 便 '+n.padStart(2,'0')+' ／ 未処理')return false;
  if(/^件名　(?:通常交代届|交代届|着任届|新設届|新設着任届)(?:　\S.*)?$/u.test(subject))return true;
  if(job==='DEV-033'&&/^件名　後継URL補足　DEV-033\/[1-9]\d*$/.test(subject))return true;

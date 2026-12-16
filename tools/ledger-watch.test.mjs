@@ -65,3 +65,12 @@ test('共有索引の取得停止中も独立ファイルへ一度だけ通知�
  const detected=await call();assert.equal(detected.status,'detected');assert.equal(detected.pending[0].notice,'unconfirmed');
  await call();assert.deepEqual([alertsSaved,wakes],[1,1]);
 });
+test('同じ連番の別送信元や部分一致を監視完了の根拠にしない',async()=>{
+ const a=fixture();a.set({operation:'DEV-048/改17'});
+ await a.tick();a.delay(watch.quietMs);await a.tick();
+ a.set({phase:'clear',key:null,lastOperation:'DEV-048/17',completed:'DEV-048/改170'});await a.tick();
+ a.set({completed:['DEV-048/開17','DEV-048/改170']});await a.tick();
+ assert.deepEqual(a.counts(),[1,0,0]);assert.equal(a.state().incidents[0].closed,undefined);
+ a.set({completed:['DEV-048/改17']});await a.tick();await a.tick();
+ assert.deepEqual(a.counts(),[1,0,1]);assert.equal(a.state().incidents[0].closed,'verified');
+});

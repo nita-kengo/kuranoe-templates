@@ -8,6 +8,7 @@ import files from './ledger-files.cjs';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {sameDirectory} from './workspace.mjs';
+import {parseKey,senderCodes} from './sender-id.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
 const need=(ok,reason)=>{if(!ok)throw Error(reason)};
@@ -34,7 +35,7 @@ export function refresh(saved,latest){
 
 // Reopen the verified local file every time. The history view joins the mail,
 // recipient and receipt journal. Do not fetch originals or jobs for an empty inbox.
-function verifyHistory(path,d){
+function verifyHistory(path,d,index){
  need(!['-wal','-shm','-journal'].some(s=>existsSync(path+s)),'not a closed snapshot');
  const db=new DatabaseSync(path,{readOnly:true});
  try{
@@ -42,8 +43,19 @@ function verifyHistory(path,d){
   const ids=db.prepare('SELECT id,owner FROM identity').all();
   need(ids.length===1&&ids[0].owner===d.name&&ids[0].id===sha(d.name).slice(0,16),'wrong owner');
   need(db.prepare('SELECT count(*) n FROM inbox').get().n===d.pending,'inbox changed');
+  const mode=index.senderMode;
+  if(mode)need(mode.schema===1&&['prepared','active','draining','read-only'].includes(mode.phase),'unknown sender mode');
+  const codes=mode&&senderCodes(index.departments,mode.assignments,mode.prior);
+  // Keep the numeric archive fast. A nonnumeric key requires the sender's
+  // fixed-ID assignment, including for a receipt from a previous month.
+  for(const m of db.prepare(`SELECT m.key,m.job,m.seq,m.sender,m.source FROM route r JOIN mail m USING(key)
+   WHERE r.direction='in' AND m.key<>m.job||'/'||m.seq`).all()){
+   const k=parseKey(m.key);
+   need(codes&&Object.hasOwn(codes,m.sender)&&codes[m.sender]===k.code&&m.source==='direct'&&
+    m.job!=='DEV-033'&&m.job===k.job&&m.seq===k.number,'sender key mismatch');
+  }
   const stats=db.prepare(`SELECT count(*) n,
-   count(CASE WHEN r.recipient=? AND m.key=m.job||'/'||m.seq AND (EXISTS(
+   count(CASE WHEN r.recipient=? AND m.key IS NOT NULL AND m.seq>0 AND (EXISTS(
     SELECT 1 FROM history h WHERE h.key=r.key AND h.job=m.job AND h.seq=m.seq
       AND h.recipient=r.recipient AND h.month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]'
       AND substr(h.month,6,2) BETWEEN '01' AND '12') OR EXISTS(
@@ -109,7 +121,7 @@ export async function check(dir,owner,url,receipts,{latest,next=false,originals}
  need(Array.isArray(d.pendingKeys)&&d.pending===d.pendingKeys.length&&
   d.cases===new Set(d.pendingKeys.map(x=>x.split('/')[0])).size&&
   Number.isSafeInteger(d.received)&&d.received>=0&&d.incoming===d.pending+d.received,'summary');
- verifyHistory(path,d);
+ verifyHistory(path,d,index);
  if(d.pending||next){
   const {read}=await import('./direct-ledger.mjs');
   const full=read(index,dir,owner,url);

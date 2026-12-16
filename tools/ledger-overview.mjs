@@ -8,10 +8,11 @@ import {sameDirectory,directoryDigest,split,render,waitingForBoard,currentRows,r
 import repos from './repository-directory.cjs';
 import {aliases} from './thread-inbox.mjs';
 import {summary,deadline,attentionDigest,directoryReservation} from './direct-ledger.mjs';
+import {parseKey,validKey} from './sender-id.mjs';
 const job=k=>k.split('/')[0],unique=a=>[...new Set(a)];
 const num=n=>Number.isSafeInteger(n)&&n>=0;
 const ok=r=>Array.isArray(r.pendingKeys)&&unique(r.pendingKeys).length===r.pending&&
- r.pendingKeys.length===r.pending&&r.pendingKeys.every(k=>typeof k==='string'&&/^[A-Z][A-Z0-9-]*-\d+\/\d+$/.test(k))&&
+ r.pendingKeys.length===r.pending&&r.pendingKeys.every(validKey)&&
  unique(r.pendingKeys.map(job)).length===r.cases&&num(r.unchecked)&&num(r.version)&&num(r.received)&&
  r.incoming===r.received+r.pending&&Array.isArray(r.progress)&&r.progress.every(p=>p?.job&&p.state);
 const hints=r=>r.attention?.schema===1&&r.attention.digest===attentionDigest(r,r.attention.items)&&Array.isArray(r.attention.items)&&r.attention.items.length===r.pending&&
@@ -431,6 +432,31 @@ export function directoryView(index,tree,stamp){
    stamp.idx.version-1,op.owner,old,target,next,h));
  return {index:ix,tree:old,held:['repositories','direct-links'].includes(h?.kind)?undefined:h?.kind==='batch'?h.groups.map(g=>g.name):h?.change.name};
 }
+// The sender audit belongs only to an all-department snapshot. Never attach
+// a check from a different snapshot to this projection, including a cache hit.
+export function senderSnapshotDigest(index,body){
+ return hash(JSON.stringify([index.departments.map(d=>[d.name,d.library_file_id,d.version,d.sha256,d.pendingKeys]),body]));
+}
+function attachSenderOverview(index,report){
+ const checked=index.senderOverview;
+ if(checked===undefined&&!index.departments.some(d=>Array.isArray(d.pendingKeys)&&
+  d.pendingKeys.some(k=>validKey(k)&&parseKey(k).code!==null)))return;
+ const {digest,...body}=checked??{};
+ const {total,unreceived,undelivered,counts}=body;
+ const ok=report.total&&body.status==='checked'&&digest===senderSnapshotDigest(index,body)&&
+  ['deliveries','letters','cases'].every(k=>total?.[k]===report.total[k])&&
+  Array.isArray(unreceived)&&Array.isArray(undelivered)&&unreceived.length===total.deliveries&&
+  JSON.stringify(counts)===JSON.stringify(report.counts.map(c=>c.slice(0,3)));
+ if(!ok){
+  report.total=report.confirmed=null;
+  report.counts=report.counts.map(([name])=>[name,null,null,null,'配達・受領未確認']);
+  report.unreceived=report.undelivered=null;
+  report.priority=[];report.closed=[];
+  report.warnings.push(['全体','配達・月別受領履歴の突合未確認']);
+  return;
+ }
+ report.unreceived=unreceived;report.undelivered=undelivered;
+}
 export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},rebuild=false}={}){
  if(index?.mode!=='direct'||!index.cutover?.at||!index.departments?.length||!Number.isFinite(now))
   throw Error('最新の確定索引を確認できません');
@@ -554,6 +580,7 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
   columns:['担当','未受領便','未受領案件','状態未確認案件','注記'],counts,
   total:complete&&!inconsistent?total:null,confirmed:data.length&&!inconsistent?total:null,warnings,
   review:previous?[...affected]:['初回'],changedCases:previous?[...changes]:[]};
+ attachSenderOverview(index,report);
  return {report,links:linksByName,cache:{fingerprints,owners,evaluated}};
 }
 const cell=x=>String(x??'未確認').replace(/\s+/gu,' ').trim()
@@ -590,6 +617,13 @@ export function formatOverview({report:r,links},inbox){
  for(const name of rows.keys())row(name,'—','—');
  for(const item of r.closed??[])out.push('','廃止済み　'+cell(item.name)+'　'+item.count+'便を処理済み扱い（未処理0便・受領履歴は保持）');
  out.push('','便・案件は未受領分です。状態未確認は停滞や完了を意味しません。');
+ if(r.unreceived){
+  out.push('','### 未受領の便と宛先','');
+  for(const {key,sender,recipient} of r.unreceived)out.push('- '+cell(recipient)+'　'+cell(key)+'（'+cell(sender)+' 発）');
+  if(!r.unreceived.length)out.push('該当なし');
+  out.push('','未配達は別に'+r.undelivered.length+'宛先です。受領後の業務完了は別途確認します。');
+  for(const {key,sender,recipient} of r.undelivered)out.push('- 未配達　'+cell(recipient)+'　'+cell(key)+'（'+cell(sender)+' 発）');
+ }
  const groups=new Map();
  for(const [name,job,state,reason,next,resume,step] of r.holds){
   const key=JSON.stringify([name,state,reason,next,resume,step]);
