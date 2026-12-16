@@ -8,6 +8,46 @@ api = runpy.run_path(str(Path(__file__).with_name('record.py')))
 
 
 class TestRecord(unittest.TestCase):
+    def test_saved_expiry_counts_are_observations_not_downloads(self):
+        groups = [[False], [True], [None], [], [False, True, None, False]]
+        rows = [dict(status='checked', run=n, jobs=[dict(id=5, conclusion='success')],
+                     artifacts=[dict(id=i, expired=x, name='private') for i, x in enumerate(flags, 1)])
+                for n, flags in enumerate(groups, 1)]
+        rows[-1].update(status='reference-received', artifactId=1)
+        rows.append(dict(status='unconfirmed'))
+        with tempfile.TemporaryDirectory() as folder:
+            src, out = Path(folder) / 'list', Path(folder) / 'record'
+            src.write_text(json.dumps(rows), encoding='utf8')
+            api['save']({'actions': src}, out)
+            data = json.loads(out.read_bytes())
+            self.assertNotIn('private', json.dumps(data))
+        self.assertEqual(data['schema'], 1)
+        saved = data['checks']['actions']['observed']
+        self.assertEqual(len(saved), len(rows))
+        self.assertEqual(saved[-1], {'status': 'unconfirmed'})
+        self.assertEqual(saved[-2]['reference'], 1)
+        expected = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0), (2, 1, 1)]
+        for row, old, (valid, expired, unknown) in zip(saved, rows, expected):
+            self.assertEqual(row['status'], old['status'])
+            self.assertEqual(row['artifacts'], len(old['artifacts']))
+            self.assertEqual(row['artifact_expiry'],
+                             dict(unexpired=valid, expired=expired, unknown=unknown))
+            self.assertEqual(sum(row['artifact_expiry'].values()), row['artifacts'])
+
+    def test_unknown_or_invalid_expiry_cannot_confirm_reference(self):
+        row = dict(status='checked', run=3, jobs=[dict(id=1, conclusion='success')],
+                   artifacts=[dict(id=2, expired=False), dict(id=3)])
+        self.assertEqual(api['actions']([row])[0]['artifact_expiry']['unknown'], 1)
+        for flag in (0, 1, 'false', [], {}):
+            row['artifacts'][1] = dict(id=3, expired=flag)
+            with self.assertRaises(ValueError):
+                api['actions']([row])
+        row.update(status='reference-received', artifactId=3)
+        for fields in ({}, {'expired': None}, {'expired': True}, {'expired': 0}):
+            row['artifacts'][1] = dict(id=3, **fields)
+            with self.assertRaises(ValueError):
+                api['actions']([row])
+
     def test_private_and_no_clobber(self):
         with tempfile.TemporaryDirectory() as folder:
             src, out = Path(folder) / 'in', Path(folder) / 'out'

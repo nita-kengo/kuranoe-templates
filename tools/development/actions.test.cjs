@@ -54,6 +54,20 @@ test('host can load the reviewed source without imports, list IDs and look up na
   assert.equal(calls.length, 3);
 });
 
+test('a checked listing can include expired and unknown entries without a download', async () => {
+  const {git, calls} = fixture(({data, file}) => {
+    data.fetch_workflow_run_artifacts.artifacts.push(
+      {...file, id: 81, expired: true},
+      {...file, id: 82, expires_at: '2000-01-01T00:00:00Z'},
+      {...file, id: 83, expires_at: 'invalid'},
+      {...file, id: 84, expired: undefined});
+  });
+  const result = JSON.parse(JSON.stringify(await inspect(git, options)));
+  assert.equal(result.status, 'checked');
+  assert.deepEqual(result.artifacts.map(x => x.expired), [false, true, true, null, null]);
+  assert(!calls.includes('download_workflow_artifact'));
+});
+
 test('empty response differs from incomplete, missing or failed retrieval', async () => {
   const {git} = fixture(({data}) => {data.fetch_workflow_run_artifacts.artifacts = [];});
   assert.deepEqual((await inspect(git, options)).artifacts, []);
@@ -130,6 +144,7 @@ test('discard wrong references or a changed run, including reruns under the same
     ({job, calls}) => {if (calls.length > 4) job.id++;},
     ({file, calls}) => {if (calls.length > 4) file.digest = null;},
     ({file, calls}) => {if (calls.length > 4) file.expired = true;},
+    ({file, calls}) => {if (calls.length > 4) delete file.expired;},
     ({run, calls}) => {if (calls.length > 4) run.conclusion = 'failure';}
   ]) {
     const {git} = fixture(change);

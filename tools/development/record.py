@@ -43,6 +43,22 @@ def mock(row):
                 elapsed_ms=number(row['elapsed_ms']))
 
 
+def expiry_counts(artifacts):
+    """Count the observation from inspect, without re-evaluating it at save time."""
+    counts = dict(unexpired=0, expired=0, unknown=0)
+    for artifact in artifacts:
+        flag = artifact.get('expired')
+        # JSON integers (even 0 and 1) are not expiry observations.
+        require(flag is None or type(flag) is bool)
+        if flag is None:
+            counts['unknown'] += 1
+        elif flag is True:
+            counts['expired'] += 1
+        else:
+            counts['unexpired'] += 1
+    return counts
+
+
 def actions(rows):
     require(isinstance(rows, list) and rows)
     result, ids = [], set()
@@ -60,10 +76,11 @@ def actions(rows):
         require(all(j['conclusion'] == 'success' for j in jobs))
         for group in (jobs, artifacts):
             require(len({number(x['id'], 1) for x in group}) == len(group))
-        item = dict(status=status, run=run, jobs=len(jobs), artifacts=len(artifacts))
+        item = dict(status=status, run=run, jobs=len(jobs), artifacts=len(artifacts),
+                    artifact_expiry=expiry_counts(artifacts))
         if status == 'reference-received':
             item['reference'] = number(row['artifactId'], 1)
-            require(any(x['id'] == item['reference'] and x['expired'] is False for x in artifacts))
+            require(any(x['id'] == item['reference'] and x.get('expired') is False for x in artifacts))
         result.append(item)
     return result
 

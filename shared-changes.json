@@ -476,5 +476,13 @@
       "kuranoe-templates"
     ],
     "details": "tools/development/README.md に対象書式と検証方法を掲載。記録照合は別名と保存履歴を保持し、差を確認候補として扱う。既存の署名検査・実機判定・凍結・配布承認は維持。"
+  },
+  {
+    "id": "dev048-actions-expiry-69-20261216",
+    "title": "Actions成果物の期限別件数を検証記録に保存",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "details": "一覧の総数を維持し、確認時点の期限内・期限切れ・不明を別に記録。指定取得は対象が期限切れ・不明なら従来どおり停止する。tools/development/README.md を参照し、node --test tools/development.test.mjs で検証。"
   }
 ]
