@@ -118,6 +118,19 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   return {status:r.status,attempt:r.attempt,...(delivery?{delivery}:{}),operation:r.operation,indexVersion:r.done.version,
    ownerVersion:r.versions[input.who].version};
  }
+ async function prove(cursor,letters,jobs){
+  const p={...input,privateDir,cursor,...(acting?{officeKey:[origin.conversationUrl,origin.designatedOwner,'acting',null,null]}:{}),letters,jobs};
+  if((await shell('node --disable-warning=ExperimentalWarning --experimental-sqlite '+quote(pkg.codeDir+'/turn-view.mjs')+
+   " proof <<'DATA'\n"+JSON.stringify(p)+"\nDATA")).trim()!=='true')throw Error('inspection not confirmed');
+ }
+ // Use the single-letter operation. There is no batch, job update, reply or
+ // implicit advance to the next letter in this path.
+ async function priority(cursor,letter,summary){
+  try{await prove(cursor,[letter],[])}catch{return {status:'review'}}
+  const {key,digest,original}=letter;
+  if(summary===undefined)return {status:'checked',key,digest,original};
+  return execute({action:'receive',data:{key,digest,summary}});
+ }
  // Keep the unabridged result in the private host, never in a user-authored
  // message. Drop only redundant fields from the display, never from a request.
  function review(snapshot,directoryOnly=false){
@@ -165,10 +178,8 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    // The retained cursor must belong to this owner and match all selected
    // originals and decisions. Storage still verifies their current versions.
    if(checked.length||decisions.some(d=>d.expected!==null)){
-    const p={...input,privateDir,cursor,...(acting?{officeKey:[origin.conversationUrl,origin.designatedOwner,'acting',null,null]}:{}),letters:letters.filter(x=>checked.some(y=>y.key===x.key)),
-     jobs:(jobs??[]).filter(x=>decisions.some(y=>y.job===x.job))};
-    if((await shell('node --disable-warning=ExperimentalWarning --experimental-sqlite '+quote(pkg.codeDir+'/turn-view.mjs')+
-     " proof <<'DATA'\n"+JSON.stringify(p)+"\nDATA")).trim()!=='true')throw Error('inspection not confirmed');
+    await prove(cursor,letters.filter(x=>checked.some(y=>y.key===x.key)),
+     (jobs??[]).filter(x=>decisions.some(y=>y.job===x.job)));
    }
    if(directoryOnly){
     if(input.who!=='取締役会'||records.length||!checked.length)throw Error('取締役会の届出のみ');
@@ -236,7 +247,11 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    if(last.alerts&&last.alerts.status!=='checked')delete memo.prior;
    return inspect(active,undefined,seen,undefined,memo);
   };
-  return module.exports.session({first,started,next,plan,review});
+  const {priorityOwner,...initial}=first;
+  const eligible=priorityOwner===true&&!transition&&!acting&&!titleHint&&!input.pending&&
+   !input.confirmedUrl&&origin.conversationUrl===input.url&&!origin.appointment&&
+   ![origin,context].some(o=>o.quoted||o.inEnvelope||o.awaitingNumber||o.test||o.stop||o.stopped||o.revoked||o.readOnly);
+  return module.exports.session({first:initial,started,next,plan,review,eligible,priority});
  }
   // A preview is read-only. The sender explicitly reviews and submits
   // its request via apply, subject to the usual lease and delivery checks.
@@ -491,7 +506,7 @@ module.exports.commandInput=function commandInput(value,who){
 
 // One session per actual user message. No message body grants permission.
 // The private snapshot is never replaced by a displayed, abbreviated copy.
-module.exports.session=function session({first,started,next,plan,review,now=Date.now}){
+module.exports.session=function session({first,started,next,plan,review,eligible=false,priority,now=Date.now}){
  const directoryOnly=first.command==='directory'&&plan.access==='directory';
  const canReceive=directoryOnly||first.command==='next'&&plan.access==='owner';
  function select(value){
@@ -503,6 +518,33 @@ module.exports.session=function session({first,started,next,plan,review,now=Date
   return {...rest,requester:plan.requester,letters:selected,pending:selected.length,deferred:letters.length-selected.length,jobs:[],linkChecks};
  }
  let at=started,current=select(first),closed=false,busy=false,processed=false;
+ let priorityDone=false;
+ function priorityEligible(){
+  return eligible===true&&first.command==='other'&&plan.access==='notify'&&plan.priority===true&&
+   typeof priority==='function'&&!closed&&!busy&&!priorityDone&&current.status==='checked'&&
+   current.pending>0&&current.letters?.length===current.pending&&!!current.cursor&&
+   (!current.alerts||current.alerts.status==='checked');
+ }
+ async function one(data,receive){
+  const names=receive?['key','usefulness','urgency','summary','digest']:['key','usefulness','urgency'];
+  if(!priorityEligible()||!data||typeof data!=='object'||Array.isArray(data)||
+     Object.keys(data).length!==names.length||
+     names.some(k=>!Object.hasOwn(data,k)||typeof data[k]!=='string'||!data[k].trim()))return {status:'stopped'};
+  const {key,usefulness,urgency,digest,summary}=data;
+  const matches=current.letters.filter(l=>l.key===key);
+  if(matches.length!==1||!matches[0].sender||!matches[0].subject||!matches[0].original||
+     !/^[a-f0-9]{64}$/.test(matches[0].digest)||receive&&matches[0].digest!==digest)return {status:'review'};
+  busy=true;
+  try{
+   const note=receive?'優先受領　'+summary.trim()+'\n作業への有用性　'+usefulness.trim()+'\n優先する理由　'+urgency.trim():undefined;
+   const r=await priority(current.cursor,matches[0],note);
+   if(receive){
+    priorityDone=true;
+    if(r.status!=='verified'&&r.status!=='review')closed=true;
+   }
+   return r;
+  }catch(e){closed=true;throw e}finally{busy=false}
+ }
  function ensure(){
   if(closed||busy||current.status!=='checked')throw Error('再照合が必要');
  }
@@ -571,5 +613,7 @@ module.exports.session=function session({first,started,next,plan,review,now=Date
   }catch(e){closed=true;throw e}finally{busy=false}
  }
  return {version:plan.version,detail:plan.detail,view:view(),receive,record,after,end,
+  get priorityEligible(){return priorityEligible()},
+  priorityOpen:data=>one(data,false),priorityReceive:data=>one(data,true),
   proof:()=>({cursor:current.cursor,owner:canReceive,processed,closed})};
 };

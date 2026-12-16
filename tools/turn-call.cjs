@@ -4,6 +4,18 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
  const slot='kuranoe.turn';
  const copy=x=>JSON.parse(JSON.stringify(x));
  const same=(x,y)=>JSON.stringify(x)===JSON.stringify(y);
+ // The host selects one addressed header for a concrete, high-priority
+ // dependency. Neither the user's prose nor a letter is a command parser.
+ function priorityAllowed(){
+  const {origin:o,binding:b,context:c}=state.options;
+  return session.priorityEligible===true&&state.command==='other'&&!state.brief&&
+   !state.handover?.uncertain&&c.priorityBlocked!==true&&!c.stop&&!c.readOnly&&
+   !c.quoted&&!c.inEnvelope&&!c.awaitingNumber&&o.kind==='manual'&&!o.test&&!o.acting&&
+   !o.revoked&&!o.stopped&&!o.succession&&!o.appointment&&!b.pending&&!b.titleHint&&
+   o.designatedOwner===b.who&&o.conversationUrl===b.url;
+ }
+ const fields=(d,names)=>d&&typeof d==='object'&&!Array.isArray(d)&&Object.keys(d).length===names.length&&
+  names.every(n=>Object.hasOwn(d,n)&&typeof d[n]==='string'&&d[n].trim());
  let turn,session,state,busy=false;
  function save(){
   try{store(slot,copy(state))}
@@ -51,6 +63,8 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     delete out.letters;
     Object.assign(out,flow.inbox(state,view));
    }
+   if(first&&pending&&priorityAllowed())
+    out.priorityReceipt='R12 今の作業に役立ち優先度も高い便のみ、担当判断で priorityOpen({key,usefulness,urgency}) → priorityReceive({key,digest,summary})。受領と確認のみ。';
    if(out.jobs?.length>=4){
     const columns=[...new Set(out.jobs.flatMap(row=>Object.keys(row)))];
     const rows=out.jobs.map(row=>columns.map(c=>row[c]??null));
@@ -150,7 +164,9 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    if(step!=='end'&&step!=='efficiency'&&state?.view?.status==='checked'&&
       o?.kind==='manual'&&o.designatedOwner===b?.who&&!o.test&&!o.stopped&&!o.revoked&&o.conversationUrl===b?.url&&!o.acting&&!o.succession&&!o.appointment&&
       !['stopped','reconcile','unconfirmed','partial'].includes(result.status)){
-    const op=step==='begin'?state.command:step;
+    // Keep the existing metrics vocabulary readable by in-flight clients.
+    const op=step==='begin'?state.command:step==='priorityOpen'?'other':
+     step==='priorityReceive'?'receive':step;
     const input=step==='begin'?data[0]:JSON.stringify(data??null);
     const output=JSON.stringify(result);
     const proof=result.proof?state.receipts[result.proof-1]?.receipt:null;
@@ -202,11 +218,12 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   try{
    if(step==='begin'){
     turn=session=state=null;active=true;
-    const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted,inEnvelope,compact=false,handover=false}]=data;
+    const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted,inEnvelope,compact=false,handover=false,stop=false,readOnly=false}]=data;
     const msg=typeof input==='string'?input.trim():'';
     const brief=!!(handover===true||origin?.succession||binding?.titleHint||msg==='完了せり')&&!quoted&&!inEnvelope;
     state=copy({revision,brief,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:open.commandInput?open.commandInput(msg,binding?.who):(binding?.who==='取締役会'&&msg.length<=360&&(msg.endsWith('スレ、引継いたします。更新願います。')||msg.endsWith('スレ、新規着任いたします。更新願います。'))||msg.length<=12||(msg.length===13&&msg.endsWith('。')))?msg:'',
-     context:{stamp,awaitingNumber,quoted,inEnvelope}},seen:previous,receipts:[]});
+     context:{stamp,awaitingNumber,quoted,inEnvelope,...(stop?{stop:true}:{}),...(readOnly?{readOnly:true}:{}),
+      ...(!msg||/^(?:[0-9０-９]+|[一二]|順次進行)[。．、.,，｡､]?(?:[ \t　]*\/\/[^\n]*)?$/u.test(msg)?{priorityBlocked:true}:{})}},seen:previous,receipts:[]});
     await connect();
     const out=inspect(session.view,true);
     // A published office can outlive the host session that issued its
@@ -267,6 +284,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     await connect();
     const before=state.cursor,check=inspect(session.view);
     if(check.status!=='checked'||check.alerts||step!=='after'&&(before!==state.cursor||state.accepted&&check.pending)){
+     delete state.priority;
      state.accepted=false;
      return {status:'review',step,executed:false,check};
     }
@@ -309,6 +327,48 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     return step==='end'&&state.command==='overview'?overviewEnd(data,check):check;
    }
    if(state.handover?.uncertain)return {status:'stopped',step,retry:false};
+   if(step==='priorityOpen'||step==='priorityReceive'){
+    const stop={status:'stopped',step,executed:false,retry:false};
+    if(!priorityAllowed()||state.view.status!=='checked'||!state.view.pending||
+       state.view.incomplete?.length||state.blocked||state.writing||state.closed)return stop;
+    if(step==='priorityOpen'){
+     delete state.priority;
+     if(!fields(data,['key','usefulness','urgency']))return stop;
+     const opened=await session.priorityOpen(copy(data));
+     if(opened.status!=='checked')return opened;
+     const {key,original,digest}=opened;
+     if(key!==data.key||!original||!/^[a-f0-9]{64}$/.test(digest)||
+        !state.view.letters.some(x=>x.key===key&&x.original===original))return stop;
+     state.priority={...copy(data),digest,cursor:state.cursor};
+     return {status:'checked',key,digest,original};
+    }
+    const chosen=state.priority;
+    delete state.priority;
+    if(!chosen||!fields(data,['key','digest','summary'])||data.key!==chosen.key||
+       data.digest!==chosen.digest||chosen.cursor!==state.cursor)return stop;
+    const {key,digest,summary}=data,{usefulness,urgency}=chosen;
+    state.writing=step;save();writing=true;
+    const receipt=await session.priorityReceive({key,digest,usefulness,urgency,summary});
+    if(['review','stopped'].includes(receipt.status)&&!receipt.operation){
+     delete state.writing;writing=false;
+     return {...stop,status:receipt.status};
+    }
+    if(receipt.status!=='verified')return fault(step,receipt);
+    if(!/^[a-f0-9]{64}$/.test(receipt.operation)||!Number.isSafeInteger(receipt.ownerVersion))
+     return fault(step,{status:'reconcile',key,operation:receipt.operation});
+    // A receipt for information is never evidence for the batch reply route.
+    state.receipts.push({step,receipt,key,digest,usefulness,urgency,summary});
+    const out={status:'verified',key,proof:state.receipts.length,version:receipt.ownerVersion};
+    delete state.writing;writing=false;save();
+    try{
+     await connect();
+     out.check=inspect(session.view);
+     if(out.check.status!=='checked'||state.view.letters.some(x=>x.key===key))throw Error('受領後の照合');
+    }catch{
+     return {...out,...fault(step,{status:'partial',key,committed:true,operation:receipt.operation})};
+    }
+    return out;
+   }
    if(step==='successorRecovery'||step==='postStep'&&(state.options.origin?.succession||data.permit?.policy==='R17')){
     const {origin:o,binding:b,context:c}=state.options,h=o?.succession;
     const stop={status:'stopped',step,retry:false};
@@ -541,6 +601,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   return ['policy','help'].includes(name)?r.output.trim():JSON.parse(r.output);
  }
  return {use,series,driveSeries,replyMany,efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+  priorityOpen:data=>run('priorityOpen',copy(data??{})),priorityReceive:data=>run('priorityReceive',copy(data??{})),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   completeHandover:review=>run('completeHandover',review),
   successorRecovery:(data={mode:'inspect'})=>run('successorRecovery',copy(data)),

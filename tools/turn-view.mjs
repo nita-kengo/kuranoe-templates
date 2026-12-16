@@ -264,6 +264,14 @@ export async function view(s){
     checkOffice(s,ledger);
     const status=rememberRole(s,office(ledger)).status;
     if(status!=='skipped'&&status!=='same')result.currentRole=status;
+    // Eligibility is derived afresh from this inspection. A registration
+    // cache, receipt history or the text of an envelope never grants it.
+    const src=s.source;
+    if(status!=='check'&&s.purpose==='check'&&letters.length&&!s.pending&&!s.officeKey&&!s.local?.titleHint&&
+       src?.kind==='manual'&&src.designatedOwner===s.who&&src.conversationUrl===s.url&&
+       !src.acting&&!src.succession&&!src.appointment&&!owner[0].frozen&&!owner[0].retirement&&
+       (ix.senderMode?ix.lanes?.schema===2&&ix.senderMode.phase==='active':ix.lanes?.schema===1)&&
+       verifyRoster(ix,readFileSync(tree.path,'utf8')))result.priorityOwner=true;
    }catch{result.currentRole='check'}
   }
   if(s.local?.titleHint===true && s.purpose==='check' && s.who!=='ThreadDeck'){
@@ -377,8 +385,11 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
    plan=p.stamp===s.message.stamp?policyCompiler.plan(p,s.message.stamp,command,s.who):{blocked:true};
   }
   if(plan&&!plan.blocked&&command==='other'&&!s.message.options?.quoted&&!s.message.options?.inEnvelope&&
-     typeof s.message.text==='string'&&policyCompiler.current().program.routes[s.message.text.trim()]?.owner==='業務改善室'&&s.who!=='業務改善室')
+     typeof s.message.text==='string'&&s.who!=='業務改善室'&&
+     ['overview','series'].includes(classifyCommand(s.message.text,{...s.message.options,who:'業務改善室'}))){
    plan.detail='R21 業務改善室専用。ここでは起動しない。一覧照会には「一覧」「一」を使う。';
+   delete plan.priority;
+  }
   if(command==='directory'&&plan&&!plan.blocked)plan.requester=policyCompiler.directoryCaller(s.message.text);
   console.log(JSON.stringify({command,plan,prior:cached(s)}));
  }else if(process.argv[2]==='cache')console.log(JSON.stringify(cached(s)));

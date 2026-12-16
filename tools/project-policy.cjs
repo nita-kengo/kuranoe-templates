@@ -10,7 +10,7 @@ const scopes='常時 着任 常時 着任 設定 実機 一覧 台帳 常時 一
 const required=['名乗りを最初の一文 見出しより先に 現行担当記録 未確認を未登録と答えない 自スレ名 本人の最新指定 推測で名乗らない 全スレで常時 着手前・作業中・再開時 停止や本人への質問より先に 過去の会話 登録情報を照合 権限を別に確認','作業フォルダのハッシュ 他の識別値は収集しない 重複値だけ 現行担当記録 保存・再読後',
  '着手前 停止・範囲指定','追加の「次」は不要','設定先ごと 非公開 新規スレ','受付状況 自動デバッガ 返送漏れ',
  '現行URL リンク未確認','版・ハッシュ 代理受領 旧Google文書 未確定','単独 選択','全担当分 読み取り専用 0件扱いしない 事前移行の進捗 未確認',
- '3案件 必須返信','回答前 未確認 月別受領履歴','単独 送り状本文','登録順 返信全文 保留 現任 自部署の台帳だけを事前移行 版指定で保存・再読 従来の案件別採番','受領履歴 追加分',
+ '3案件 必須返信','回答前 未確認 月別受領履歴 現在のタスクに具体的に役立ち、かつ優先度が高い 自部署宛て 両方の理由 1便ずつ priorityOpen priorityReceive 受領と内容の確認に限り','単独 送り状本文','登録順 返信全文 保留 現任 自部署の台帳だけを事前移行 版指定で保存・再読 従来の案件別採番','受領履歴 追加分',
  '予約 再読 未送信 下書き 継続して許可する 都度確認せず 停止・取消 完了せり lanes.schema=1 lanes.schema=2 senderMode.schema=1 senderMode.phase=active DEV-033 案件と送信元ごと 通常書き込みを禁止 親便のキー全体','初回 専用スレ 重複登録 会話一覧 会話ID・正式名・本人発言 確認中 既存届は再送しない 独立して照合','未反映 正本','代理受領 本人判断待ち 凍結解除',
  'turn.begin 正本 〈組織図ID〉 〈索引ID〉','単独発言 順次進行 自室の台帳だけを事前移行 最新の「1」を一度取得 未受領0件を含む 業務改善室自身 凍結中の部署 表示順 10分以上 再送せず','単独発言 コマンド --help --? 判定表'];
 const byId=n=>'R'+String(n).padStart(2,'0');
@@ -102,6 +102,7 @@ function compile(source){
  const program={routes,seconds,comment:'//',protected:rules.R19.match(/本人判断待ち|凍結/g),
   scopes:Object.fromEntries(trace.map(t=>[t.id,[t.scope,t.action,t.sha256]])),
   priority:['引用・送り状','番号回答','単独合図','通常文'],start:'毎回',end:'明確な質問以外',repeat:'新着あり',
+  priorityReceipt:{rule:'R12',command:'other',scope:'one-owned-letter',requires:['usefulness','urgency']},
   permissions:{series:'series',help:'read',directory:'directory',overview:'read',next:'owner',other:'notify',selection:'notify'},stop:'正本参照',resume:'検証済み同版一式'};
  const cards=Object.fromEntries([...new Set(scopes)].filter(s=>s!=='常時').map(s=>[s,rulesFor(s)]));
  const runtime=Object.fromEntries(['project-policy.cjs','turn-call.cjs','turn.cjs','turn-view.mjs','thread-inbox.mjs','ledger-host.cjs']
@@ -117,7 +118,7 @@ const GRAMMAR={
  "R08": "7f6f0bcfee5a79a4ca76fd5f24604ad55a3e98e9a4c47ce609d585f93a79691a",
  "R09": "f14e405595277074269551582254fc592e9e762ec86b6f0cc8c8070ce2351bcb",
  "R10": "9e00a24ec588b6f95cb417da2a96cdc8355449b26c824e80ee1de1e5ee172f95",
- "R12": "8ca8410dfd232e11a3d433329bf6efd2b5881b1a96ecd8722e9eef04762d06bb",
+ "R12": "b556e43e531782d0b44814b8f70f9dc61f9380d54245b4d9a69459ed81e87622",
  "R13": "bfa813d897d98dda7944de52b8a82422577b863eb9e40f19b3baed4e47b14a55",
  "R14": "5eb214cb52092552f7923cf6053cab95e9cd0e5eb84d970c488b2543548aa529",
  "R15": "e12dc460730adbcd64af614f51f8bb5f6da4cf9a71a092bd6885207ce8b2ab2c",
@@ -175,6 +176,7 @@ function plan(p,stamp,command,who){
  check(Object.hasOwn(p.program.permissions,command),'分類');
  const c=command==='series'?'順次進行':command==='directory'?'送信':command==='next'?'次':command==='overview'?'一覧':null;
  return {version:p.version,access:p.program.permissions[command],delay:p.program.seconds*1000,
+  ...(command===p.program.priorityReceipt.command?{priority:true}:{}),
   protected:p.program.protected,detail:command==='help'?help(p,who):c?p.cards[c]:''};
 }
 let cached;

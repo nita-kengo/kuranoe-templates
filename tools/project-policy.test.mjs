@@ -71,6 +71,22 @@ function trial(command='next',count=1){
  return {session,set:n=>time=n,counts:()=>[reads,commits]};
 }
 const batch={summaries:{'DEV-001/1':'要約'}};
+test('R12 通常文に限り対象1便を選べる。合図と実行権限は増やさない',()=>{
+ assert.equal(p.program.priorityReceipt.scope,'one-owned-letter');
+ assert.deepEqual(p.program.priorityReceipt.requires,['usefulness','urgency']);
+ for(const command of ['help','overview','directory','selection','next','series','other']){
+  const plan=policy.plan(p,p.stamp,command,'業務改善室');
+  assert.equal(plan.priority===true,command==='other');
+  if(command==='other')assert.equal(plan.access,'notify');
+ }
+ for(const example of ['至急、即時受領','優先受領','priorityReceive','次の指示を待たない'])
+  assert.equal(policy.classify(p,example),'other');
+ for(const phrase of ['具体的に役立ち、かつ','高いと担当が判断した','指示の実行・返信・承認・完了には及ばない','番号選択・引用・試験・代理']){
+  assert.ok(src.includes(phrase));
+  assert.throws(()=>policy.compile(src.replace(phrase,'')),/正本参照/);
+ }
+ assert.throws(()=>policy.plan(p,'0'.repeat(64),'other'),/設定印/);
+});
 test('59秒・60秒・追加60秒、初回0件と最後の新着、終了後の再実行防止',async()=>{
  const {session:s,set,counts}=trial();
  await assert.rejects(s.end());await s.receive(batch);set(59999);assert.equal(await s.after(),null);
