@@ -1,4 +1,4 @@
-// handover-reviewed 7a5a1fd750d71447620fa5446ca332dca079effe139b7d2a407b65569bcedb97
+// handover-reviewed e84b6e42bc8d574a412e99477129759e14b1b1b15dbd87413f54c5e766f1ea5f
 // Loaded from the same verified commit as turn-call. Every observation comes
 // from the host. Nothing here accepts a task, a receipt or a chat as a permit.
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -93,12 +93,15 @@ function notification(origin,reviewerUrl,key){
 }
 async function run({state,turn,step,data,reopen,guard}){
  const {binding,origin,context}=state.options,h=origin?.succession;
+ if(step==='completeHandover')return complete({state,turn,data,guard});
  if(step==='resume'){
-  const view=await turn.inspect('resume',undefined,state.seen),out=display(state,view);
+  const view=await readReview(turn,state),out=display(state,view);
   if(data.key!==undefined)out.publication=/^DEV-033\/[1-9]\d*$/.test(data.key)&&
     view.resume.current===true&&view.resume.url==='registered'&&view.resume.noticeForCurrent===data.key?
     'confirmed':'unconfirmed';
-  return out;
+  const key=data.key===undefined?view.resume.noticeForCurrent:data.key;
+  if(out.publication==='confirmed')out.notice=view.resume.notice;
+  return {...out,...followUp(state,view,key)};
  }
  if(!h||origin.kind!=='manual'||!binding.pending||binding.ownerId!==h.ownerId||binding.who!==origin.designatedOwner||
     !h.successor||h.successor!==h.confirmedTitle||!direct.test(origin.conversationUrl)||
@@ -147,7 +150,7 @@ async function run({state,turn,step,data,reopen,guard}){
  const proof={status:office.status,operation:office.operation,version:office.version};
  if(office.currentRole)proof.currentRole=office.currentRole;
  state.handover={...proposal,office:proof};
- const out={status:'active',office:proof,summary};
+ const out={status:'active',office:proof,summary,canAskCommand:false};
  if(!same(office.repositories,snapshot.repositories))out.repositories=office.repositories;
  if(existing)return {...out,notice:'existing',key:p.key,retry:false};
  if(!data.deliver)return {...out,notice:'unsent'};
@@ -171,6 +174,116 @@ async function run({state,turn,step,data,reopen,guard}){
   post:notification(origin,next.reviewerUrl,delivery.key)};
 }
 module.exports={inbox,run,successor:successorEvidence};
+
+// The host supplies evidence of the previous conversation and actual outputs.
+// No text in an envelope or a job is ever interpreted as an instruction here.
+const readReview=(turn,state)=>turn.inspect('resume',undefined,state.seen,undefined,undefined,undefined,true);
+const present=x=>typeof x==='string'&&x.trim().length>0;
+function currentOwner(state){
+ const {origin:o,binding:b,context:c}=state.options;
+ return o?.kind==='manual'&&o.designatedOwner===b.who&&o.conversationUrl===b.url&&direct.test(b.url)&&
+  !b.pending&&!o.acting&&!o.succession&&!o.appointment&&!o.stopped&&!o.revoked&&!o.test&&
+  !c.quoted&&!c.inEnvelope&&!c.awaitingNumber&&!state.handover?.uncertain;
+}
+function followUp(state,v,key,ending=false){
+ const r=v.resume,prior=state.follow;
+ delete state.follow;
+ const no={canAskCommand:false};
+ if(!/^DEV-033\/[1-9]\d*$/.test(key)||r.current!==true||r.url!=='registered'||r.noticeForCurrent!==key||
+    r.frozen||!validOperation(r.expectedOffice)||!validOperation(r.noticeDigest)||
+    !direct.test(r.predecessor)||r.predecessor===state.options.origin.conversationUrl||
+    ![r.receiptReview,r.finished,r.reservations].every(Array.isArray)||typeof r.reviewed!=='boolean'||
+    prior&&prior.operation!==r.expectedOffice)return {...no,followUp:{status:'recheck'}};
+ const active=[],waiting=[],protectedJobs=[],other=[],unknown=[...r.unconfirmed];
+ const locked=new Set([...r.frozenJobs,...v.jobs.filter(j=>['凍結','本人判断待ち'].includes(j.state)).map(j=>j.job)]);
+ for(const j of v.jobs){
+  if(j.state==='完了')continue;
+  if(j.assignee&&j.assignee!==r.who)other.push(j.job);
+  else if(locked.has(j.job)||locked.has(j.job.split('/')[0]))protectedJobs.push(j.job);
+  else if(!j.assignee||j.state==='状態未確認')unknown.push(j.job);
+  else if(['確認待ち','保留'].includes(j.state)&&j.hold&&j.resume)waiting.push(j.job);
+  else active.push(j.job);
+ }
+ // Use the full owner view, not display deltas. A disappeared or reassigned
+ // action needs an actual owner completion record before it can be closed.
+ const required=[...new Set([...(prior?.required??[]),...active])];
+ const missing=required.filter(id=>!active.includes(id)&&!r.finished.includes(id));
+ const receipts=r.receiptReview.map(x=>x.key);
+ const refs=[...new Set([...(prior?.refs??[]),...required,...unknown,...waiting,...protectedJobs,
+  ...receipts.map(k=>'receipt:'+k)])];
+ const repository=v.repositories.status;
+ const checkpoint={operation:r.expectedOffice,key,notice:r.noticeDigest,versions:r.versions,cursor:v.cursor,repository};
+ const blocked=active.length||missing.length||r.reservations.length||v.alerts?.fresh.length;
+ const covered=Array.isArray(r.reviewedRefs)&&refs.every(k=>r.reviewedRefs.includes(k)||r.finished.includes(k));
+ const rechecked=prior?.rechecked&&same(prior.checkpoint,checkpoint)&&same(prior.refs,refs);
+ const verified=!!(r.reviewed&&(covered||rechecked)&&currentOwner(state)&&!blocked);
+ const status=active.length?'continue':blocked?'recheck':verified?'verified':'review';
+ const ready=!!(ending&&verified&&prior?.verified&&same(prior.checkpoint,checkpoint));
+ state.follow=copy({operation:r.expectedOffice,required,refs,checkpoint,verified,rechecked:!!rechecked});
+ return {canAskCommand:ready,followUp:{status,checkpoint,predecessor:r.predecessor,active,missing,unknown,
+  waiting,protectedJobs,other,receipts,reservations:r.reservations,unreceived:v.letters.map(l=>l.key),refs}};
+}
+async function complete({state,turn,data,guard}){
+ const old=state.follow;
+ if(!currentOwner(state)||!old||!same(old.checkpoint,data?.checkpoint))return stop('checkpoint');
+ const v=await readReview(turn,state),out=display(state,v);
+ const {key,operation}=old.checkpoint,plan=followUp(state,v,key),f=plan.followUp;
+ const result={...out,...plan};
+ const reject=reason=>stop(reason,{summary:result,canAskCommand:false});
+ if(!same(old.checkpoint,f.checkpoint)||!same(old.refs,f.refs))return reject('changed');
+ if(f.status==='verified')return result;
+ if(f.status!=='review'||state.command==='next'&&v.pending)return reject('unfinished');
+ const {predecessor,instructions,operations,artifacts,findings,remaining,additional,independent}=data;
+ if(!['verified','unregistered'].includes(f.checkpoint.repository)&&!present(independent))return reject('repository');
+ if(predecessor!==f.predecessor||![instructions,operations,artifacts].every(present)||
+    !Array.isArray(remaining)||remaining.length||!Array.isArray(additional)||
+    !additional.every(k=>v.resume.finished.includes(k))||!Array.isArray(findings)||findings.length!==f.refs.length)
+  return reject('evidence');
+ for(const ref of f.refs){
+  const found=findings.filter(x=>x?.ref===ref);
+  if(found.length!==1||!present(found[0].evidence))return reject('evidence');
+  const {job,reason}=found[0];
+  // A job that has work left may not be dismissed as informational. Waiting
+  // rows outside the interrupted work and protected rows retain their state.
+  if(old.required.includes(ref)&&!v.resume.finished.includes(ref))return reject('unfinished');
+  if(job!==undefined?!v.resume.finished.includes(job):
+     !v.resume.finished.includes(ref)&&!['対象外','情報のみ'].includes(reason))return reject('evidence');
+ }
+ // If the marker was already saved and new work arrived before end,
+ // require evidence for the new scope too. Never replay the saved write.
+ if(v.resume.reviewed){
+  state.follow.rechecked=true;
+  return {...out,...followUp(state,v,key)};
+ }
+ // One private, version-fenced review record. No arbitrary record fields,
+ // no changes to source jobs and no mail acceptance, release or retransmit.
+ const event='handover-review-'+operation;
+ const record={event,job:'DEV-033/'+event,kind:'引継ぎ点検',expected:null,state:'完了',
+  text:JSON.stringify({key,instructions,operations,artifacts,additional,independent,
+   findings:findings.map(({ref,job,reason,evidence})=>({ref,job,reason,evidence}))}),
+  decision:v.resume.versions.join('/')};
+ guard('completeHandover');
+ const saved=await turn.review(v).commit({records:[record]});
+ if(saved.status!=='verified'||saved.ownerVersion!==v.resume.versions[2]+1){
+  state.handover={uncertain:true,operation:saved.operation};
+  guard(null);return stop('reconcile',{operation:saved.operation,canAskCommand:false});
+ }
+ const after=await readReview(turn,state),summary=display(state,after);
+ const check=followUp(state,after,key);
+ guard(null);
+ if(!after.resume.finished.includes(record.job)||after.resume.versions[2]!==saved.ownerVersion||
+    check.followUp.status!=='verified'||!same(after.resume.versions.slice(0,2),v.resume.versions.slice(0,2))){
+  delete state.follow;return stop('recheck',{summary,canAskCommand:false});
+ }
+ return {...summary,...check};
+}
+module.exports.finish=async function finish(state,turn){
+ if(!currentOwner(state)||!state.follow)return {canAskCommand:false};
+ const v=await readReview(turn,state),summary=display(state,v);
+ const result=followUp(state,v,state.follow.checkpoint.key,true);
+ return {...result,...(summary.alerts||!summary.sameInbox?{recheck:summary,canAskCommand:false}:{})};
+};
+
 
 // Cumulative project pages only. No title inference and no raw user text
 // in the result. Re-read from page one after reconnect or title correction.
@@ -211,10 +324,10 @@ module.exports.publication=async function publication({turn,state,reopen,key,lim
  const ready={kind:'manual',designatedOwner:origin.designatedOwner,conversationUrl:origin.conversationUrl};
  const inspect=async()=>{
   const active=await reopen(ready,{who:binding.who,url:ready.conversationUrl,ownerId:binding.ownerId,pins:binding.pins});
-  const v=await active.inspect('resume',undefined,state.seen);
+  const v=await readReview(active,state);
   const out=display(state,v);
-  return out.current&&v.resume.noticeForCurrent===key&&v.resume.url==='registered'&&!out.alerts&&!out.frozen?
-   {...out,key,publication:'confirmed'}:stop('notice',{key});
+  return out.current&&v.resume.noticeForCurrent===key&&v.resume.url==='registered'&&!out.alerts&&!v.resume.frozen?
+   {...out,key,publication:'confirmed',...followUp(state,v,key)}:stop('notice',{key});
  };
  if(origin.conversationUrl===binding.url&&!origin.acting&&!origin.succession)return inspect();
  const stamp=state.resume?.resume?.versions;
@@ -227,5 +340,5 @@ module.exports.publication=async function publication({turn,state,reopen,key,lim
    try{return await inspect()}catch{return stop('recheck',{key})}
   }
  }
- return {status:'waiting',key,attempts:limit,retry:false};
+ return {status:'waiting',key,attempts:limit,retry:false,canAskCommand:false};
 };

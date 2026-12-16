@@ -569,6 +569,8 @@ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
   if(!['check','next','overview','resume','board'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
   const cfg={who,url,ownerId,pins,purpose,cursor,privateDir,policy:input.policy,inline:input.inline===true,local:input.local};
+  if(input.finalCheck===true&&purpose==='resume'&&!acting&&!transition&&source?.kind==='manual'&&
+     !source.appointment&&source.conversationUrl===url)cfg.finalCheck=true;
   if(!transition){cfg.source=source;cfg.pending=input.pending;cfg.confirmedUrl=input.confirmedUrl}
   if(acting||transition)cfg.officeKey=[source.conversationUrl,source.designatedOwner,acting?'acting':'transition',
    source.succession?.confirmedTitle??null,source.succession?.expectedOffice??null];
@@ -628,7 +630,11 @@ with os.fdopen(fd,'w') as f: json.dump(data,f,ensure_ascii=False)`,
    if(transition)await lane('succession',{who,url,ownerId,pins,base,tree,source,pending:true,link:cfg.link});
    if(acting&&cfg.purpose!=='next')await lane('verifyOffice',{who,url,ownerId,pins,base,tree,ledger,source,pending:true});
    const show=async data=>{
-    const out=await invoke('view',data);
+    let out=await invoke('view',data);
+    if(out.needCounters&&cfg.finalCheck){
+     data={...data,reviewCounters:await many(out.needCounters)};
+     out=await invoke('view',data);
+    }
     if(!out.needCatalog)return out;
     // Only the pinned reader supplies the search name. Require a single
     // metadata match and verify the immutable source again in turn-view.

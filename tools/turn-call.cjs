@@ -204,11 +204,23 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     turn=session=state=null;active=true;
     const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted,inEnvelope,compact=false,handover=false}]=data;
     const msg=typeof input==='string'?input.trim():'';
-    const brief=!!(handover===true||origin?.succession||binding?.titleHint)&&!quoted&&!inEnvelope;
+    const brief=!!(handover===true||origin?.succession||binding?.titleHint||msg==='完了せり')&&!quoted&&!inEnvelope;
     state=copy({revision,brief,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:open.commandInput?open.commandInput(msg,binding?.who):(binding?.who==='取締役会'&&msg.length<=360&&(msg.endsWith('スレ、引継いたします。更新願います。')||msg.endsWith('スレ、新規着任いたします。更新願います。'))||msg.length<=12||(msg.length===13&&msg.endsWith('。')))?msg:'',
      context:{stamp,awaitingNumber,quoted,inEnvelope}},seen:previous,receipts:[]});
     await connect();
     const out=inspect(session.view,true);
+    // A published office can outlive the host session that issued its
+    // notice. Resume from the verified owner ledger, never from chat text.
+    if(flow&&(state.command==='other'||state.command==='next'&&out.handoverDue)&&out.status==='checked'&&!quoted&&!inEnvelope&&!awaitingNumber&&
+       (out.handoverDue||state.brief)&&!binding.pending&&!binding.titleHint&&origin?.kind==='manual'&&
+       origin.conversationUrl===binding.url&&!origin.acting&&!origin.succession&&!origin.appointment&&
+       !origin.test&&!origin.stopped&&!origin.revoked){
+     state.reviewing=true;
+     const resumed=await flow.run({state,turn,step:'resume',data:{}});
+     out.canAskCommand=false;
+     out.followUp=resumed.followUp;
+     if(resumed.alerts||!resumed.sameInbox)out.recheck=resumed;
+    }
     if(state.command==='series'&&out.status==='checked'){
      out.series=await turn.seriesStart(state.options.context.stamp);
      if(out.series.status==='running')state.seriesRun=out.series.run;
@@ -267,8 +279,11 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
      return overviewEnd(data,check);
     }
    }
-   if(step==='resume'||step==='handover'||step==='publication'){
-    if(!flow||state.command!=='other'||!state.brief||!state.compact||state.options.origin?.appointment)
+   if(step==='resume'||step==='handover'||step==='publication'||step==='completeHandover'){
+    const following=state.reviewing&&['resume','completeHandover'].includes(step)&&
+     (state.command==='other'||state.command==='next'&&session.proof().owner&&
+      (!state.view.pending||session.proof().processed));
+    if(!flow||!following&&(state.command!=='other'||!state.brief||!state.compact)||state.options.origin?.appointment)
      return {status:'stopped',step,retry:false};
     const guard=phase=>{
      if(phase){state.writing=phase;writing=true}
@@ -281,11 +296,16 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     return await flow.run({state,turn,step,data:copy(data),reopen,guard});
    }
    if(step==='after'||step==='end'){
-    const v=step==='after'?await session.after():await session.end(data);
+    const closing=step==='end'&&flow&&(state.reviewing||state.command==='other'&&state.brief);
+    const v=step==='after'?await session.after():await session.end(closing?{}:data);
     state.closed=session.proof().closed;
     if(!v)return {status:state.closed?'question':'not_due'};
     state.accepted=false;
     const check=inspect(v);
+    if(closing){
+     const result=await flow.finish(state,turn);
+     return {...check,...result,...(check.status!=='checked'||check.alerts||!state.closed?{canAskCommand:false}:{})};
+    }
     return step==='end'&&state.command==='overview'?overviewEnd(data,check):check;
    }
    if(state.handover?.uncertain)return {status:'stopped',step,retry:false};
@@ -520,6 +540,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
  }
  return {use,series,driveSeries,replyMany,efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
+  completeHandover:review=>run('completeHandover',review),
   successorRecovery:(data={mode:'inspect'})=>run('successorRecovery',copy(data)),
   successor:options=>flow.successor(options),discover:(adapter,options)=>flow.discover(adapter,options),
   publication:(key,options={})=>run('publication',{...options,key}),

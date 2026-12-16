@@ -91,6 +91,13 @@ function counter(ix,i,r){
  for(const [k,c] of Object.entries(b.pending))assert(slot(ix.lanes,k)===i&&hex(c.id)&&c.number===(b.next[k]??1)&&find(ix,c.who));
  return b;
 }
+// Read the entire counter set, exposing only this owner's outstanding sends.
+export function officeReservations(ix,who,rows){
+ assert(Array.isArray(rows)&&rows.length===ix.lanes.counters.length);
+ return rows.flatMap((r,i)=>Object.entries(counter(ix,i,r).pending)
+  .filter(([,lock])=>lock.who===who)
+  .map(([job,{number,id}])=>({key:job+'/'+number,operation:id})));
+}
 function saveCounter(r,c){
  c.revision++;
  const path=join(work(r.path),basename(r.path));
@@ -344,7 +351,8 @@ function officeCandidate(s,ix,inspection=false){
  assert(!retired.includes(link.url),'retired successor');
  const previous=prior?.successor??source.succession.previous??null;
  if(previous)assert(bareTitle(previous)!==bareTitle(successor),'same successor');
- const expected={who,ownerId,project,previous,successor,from:url,to:link.url,retired};
+ const expected={who,ownerId,project,previous,successor,from:url,to:link.url,retired,
+  predecessor:prior?.to??url,reviewRequired:true};
  const sent=readDb(r.path,db=>db.prepare("SELECT key,seq,original,subject FROM sent WHERE sender=? AND recipient=? AND job='DEV-033' AND subject LIKE '件名　通常交代届　%'")
   .all(who,reviewer)).filter(m=>{
    const same=m.subject==='件名　通常交代届　'+successor;
@@ -809,6 +817,18 @@ export function efficiency(s){
  });
  return {status:'checked',period:{from:s.period.from,to:s.period.to},columns:['op',...columns],rows};
 }
+// Shared by the writer and the owner-only readback. A marker name by
+// itself is not evidence of a completed review.
+export function checkedReview(text){
+ const a=JSON.parse(text),present=x=>typeof x==='string'&&x.trim().length>0;
+ assert(/^DEV-033\/[1-9]\d*$/.test(a.key)&&[a.instructions,a.operations,a.artifacts].every(present)&&
+  Array.isArray(a.additional)&&a.additional.every(present)&&Array.isArray(a.findings)&&
+  a.findings.every(x=>present(x?.ref)&&present(x.evidence)&&
+   (x.job===undefined||present(x.job))&&(x.reason===undefined||['対象外','情報のみ'].includes(x.reason))));
+ const refs=a.findings.map(x=>x.ref);
+ assert.equal(new Set(refs).size,refs.length);
+ return {key:a.key,refs};
+}
 export function build(s){
  const ix=registry(s),{rows,who,url,request:q,expected,step}=s;
  const {id,names,ids,numberId}=route(ix,s),{action,data}=q;
@@ -835,6 +855,17 @@ export function build(s){
   const d=find(ix,who),r=rows[0];
   assert(r.version>(d.anchor??d).version&&sealed(r.path).operation===id,'check owner journal');
   return {status:'confirmed',id};
+ }
+ // The review is for one precise snapshot. Even an unrelated delivery
+ // between review and save means the successor must read the ledger again.
+ for(const item of data.records??[]){
+  if(typeof item.event!=='string'||!item.event.startsWith('handover-review-'))continue;
+  checkedReview(item.text);
+  const a=office(rows[0]);
+  assert(action==='record'&&data.records.length===1&&s.source?.kind==='manual'&&
+   s.source.conversationUrl===url&&a?.to===url&&item.event==='handover-review-'+a.operation&&
+   item.job==='DEV-033/'+item.event&&item.expected===null&&item.state==='完了'&&item.kind==='引継ぎ点検'&&
+   item.decision===[s.base.version,s.tree.version,rows[0].version].join('/'),'stale handover review');
  }
  let key,original,done=[],claim;
  ix.nextNumbers={};

@@ -17,7 +17,7 @@ import {checkOriginals} from './inbox-check.mjs';
 import repos from './repository-directory.cjs';
 import {saveOne,identify as seriesOwner} from './series.mjs';
 import {collectSample} from './efficiency.mjs';
-import {checkOffice,office} from './ledger-lanes.mjs';
+import {checkOffice,office,officeReservations,checkedReview} from './ledger-lanes.mjs';
 
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
@@ -121,6 +121,35 @@ function boardReview(s,cx,prior,history){
   .map(r=>({owner:r.name,key:r.handoverPending.key,reviewer:r.name==='取締役会'?'開発統括':'取締役会'}));
  return {full:!old,changed,removed,unresolved,...(linkChecks.length?{linkChecks}:{}),noChange:!!old&&!changed.length&&!removed.length};
 }
+// A later receipt leaves a completed job's state and version untouched. Check
+// all months in append order: a receipt and a decision can share a timestamp.
+function completionReview(cx,who){
+ if(retiredOffice(who))return {receiptReview:[],finished:[]};
+ const receiptReview=cx.prepare(`select h.key,j.* from history h
+  join journal a on a.event=h.event
+  join jobs j on j.job=h.job and j.state='完了'
+  where h.recipient=? and not exists (
+   select 1 from journal p where p.job=h.job and p.source='owner'
+    and p.event glob 'job:*' and p.rowid>a.rowid
+  )
+  group by h.key,j.job order by max(a.rowid),h.key`).all(who)
+  .map(({key,...row})=>({key,job:row.job,assignee:row.assignee,version:jobVersion(row)}));
+ // A job disappearing from the open list does not prove completion. Require
+ // the latest local result to match the same owner's current job row.
+ const pending=new Set(receiptReview.map(r=>r.job)),finished=[];
+ const closed=cx.prepare(`select j.*,p.original from jobs j join journal p on p.rowid=(
+   select max(rowid) from journal where job=j.job and source='owner' and event glob 'job:*'
+  ) where j.state='完了' and j.assignee=? and j.updated=p.recorded order by j.job`);
+ for(const r of typeof closed.iterate==='function'?closed.iterate(who):closed.all(who)){
+  if(pending.has(r.job))continue;
+  let result;
+  try{result=JSON.parse(r.original)}catch{continue}
+  const fields=[r.state,r.decision,r.next_step,r.assignee,r.hold_reason,r.resume_when,r.artifact];
+  if(typeof result?.text==='string'&&result.text.trim()&&JSON.stringify(result.fields)===JSON.stringify(fields))
+   finished.push(r.job);
+ }
+ return {receiptReview,finished};
+}
 export async function view(s){
  assert(['next','check','overview','resume','board'].includes(s.purpose));
  const d=directory(s),{base,tree,ledger}=s,stamp=[base,tree,ledger];
@@ -170,6 +199,20 @@ export async function view(s){
   persist(d,cursor+'.json',content);
   remember(s,stamp);
   const result={status:'checked',pending:letters.length,cursor,letters:letters.filter(l=>prior?.letters[l.key]!==l.digest)};
+  // A new handover survives a lost host session. This hint is never an
+  // appointment or authorization. It is scoped to the published successor.
+  const activeOffice=['check','next','resume'].includes(s.purpose)&&s.source?.kind==='manual'&&
+   s.source.conversationUrl===s.url&&!s.source.acting&&!s.source.succession?office(ledger):null;
+  let review;
+  if(activeOffice?.to===s.url&&activeOffice.who===s.who&&activeOffice.ownerId===s.ownerId){
+   const event='handover-review-'+activeOffice.operation;
+   const marker=cx.prepare(`select p.original from journal p join jobs j using(job)
+     where p.event=? and p.job=? and p.source='owner' and p.kind='引継ぎ点検'
+     and j.assignee=? and j.state='完了' and p.recorded=j.updated`)
+    .get('job:'+event,'DEV-033/'+event,s.who);
+   if(marker)try{review=checkedReview(JSON.parse(marker.original).text)}catch{ /* recheck malformed evidence */ }
+   if(activeOffice.reviewRequired&&!review)result.handoverDue=true;
+  }
   if(s.helpGreeting&&s.source?.designatedOwner===s.who){
    const a=office(ledger),o=s.source;
    // The title is display-only, never an identity or an origin.
@@ -214,8 +257,22 @@ export async function view(s){
    if(registered&&ix.lanes){
     try{verifyRoster(ix,readFileSync(tree.path,'utf8'));checkOffice(s,ledger);current=true}catch{/* A retired office stays read-only. */}
    }
-   result.resume={who:s.who,expectedOffice:office(ledger)?.operation??null,versions:stamp.map(r=>r.version),url:owner.handoverPending?'pending':'registered',
-    current,noticeDigest:original?hash(original):null,noticeForCurrent:current&&original?.split('\n').at(-1)==='後継直通URL　'+s.url?notice.key:null,
+   const activeOffice=office(ledger);
+   const finalCheck=current&&s.finalCheck&&activeOffice?.to===s.url;
+   if(finalCheck&&!s.reviewCounters)return {needCounters:ix.lanes.counters.map(c=>c.id)};
+   let claim=original;
+   if(current&&activeOffice?.notice===notice?.key&&notice&&
+      original.split('\n').at(-1)==='後継URL確認中　届出先で会話一覧を照合してください。'){
+    const extra=cx.prepare("select original,digest from sent where sender=? and recipient=? and job='DEV-033' and subject=?")
+     .all(s.who,dest,'件名　後継URL補足　'+notice.key);
+    const lines=['元の交代届　'+notice.key,'後継スレ　'+activeOffice.successor,'後継直通URL　'+s.url];
+    if(extra.length===1&&hash(extra[0].original)===extra[0].digest&&
+       extra[0].original.split('\n').slice(4).join('\n')===lines.join('\n'))claim+='\n'+extra[0].original;
+   }
+   result.resume={who:s.who,expectedOffice:activeOffice?.operation??null,versions:stamp.map(r=>r.version),url:owner.handoverPending?'pending':'registered',
+    ...(finalCheck?{reviewed:!!review&&review.key===notice?.key,reviewedRefs:review?.refs??[],reservations:officeReservations(ix,s.who,s.reviewCounters)}:{}),
+    predecessor:activeOffice?.predecessor??activeOffice?.from??null,...completionReview(cx,s.who),
+    current,noticeDigest:claim?hash(claim):null,noticeForCurrent:current&&claim?.split('\n').at(-1)==='後継直通URL　'+s.url?notice.key:null,
     reviewerUrl:reviewer&&!reviewer.handoverPending?reviewer.url:null,
     ...(s.who==='ThreadDeck'?{}:{linkCheck:{tool:'handover-link.mjs',reviewer:dest,prior:owner.handoverPending?.key??null}}),
     ...(s.link?{preview:linkPreview(s,cx,ix,readFileSync(tree.path,'utf8'))}:{}),
@@ -323,7 +380,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
    // Carry those verified rows to the supplement read instead of fetching
    // all three files again. The renderer rechecks them before returning.
    if(value.needCatalog&&process.argv[2]==='reuse')return {missing:true,rows:[s.base,s.tree,s.ledger]};
-   if(value.required||value.lanes||value.needCatalog)return value;
+   if(value.required||value.lanes||value.needCatalog||value.needCounters)return value;
    if(value.status==='checked'&&Array.isArray(s.samples)&&s.samples.length<=32){
     try{checkOffice(s,s.ledger);collectSample(s)}catch{}
    }

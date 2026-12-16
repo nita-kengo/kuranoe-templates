@@ -17,7 +17,7 @@ const owners=[lead,board,app,office];
 const record=job=>({action:'record',data:{records:[{job,event:'test-'+job,kind:'記録',state:'進行中',text:'試験',expected:null}]}});
 const send={action:'send',data:{caseId:'DEV-700',number:1,to:[board,office],subject:'同報',body:'原文'}};
 const read=p=>JSON.parse(readFileSync(p,'utf8'));
-async function setup(t){
+async function setup(t,seedHistory){
  const dir=mkdtempSync(join(tmpdir(),'lanes-'));
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const deps=owners.map((name,i)=>{
@@ -31,6 +31,7 @@ async function setup(t){
   for(const to of [board,office])actor.deliver(key,to,join(dir,filename(to)));
   items.push({key,digest:actor.read(key).digest,summary:'便別 '+i});
  }
+ seedHistory?.(dir,items);
  for(const d of deps)d.sha256=hash(readFileSync(join(dir,d.file)));
  const ix=audit({mode:'direct',cutover:{at:'t'},departments:deps,org_version:'1',org_sha256:hash(tree),
   org_directory_sha256:directoryDigest(tree,deps)},dir);
@@ -100,6 +101,63 @@ test('独立した二部署が各3便を受領・記録。版の一括照合は�
  assert.equal(read(join(exp.dir,'Kuranoe-Work-Index.json')).received,6);
  await x.rollback();assert.equal(read(x.map.get('idx').path).received,6);
  assert.equal((await x.apply(app,record('DEV-562'))).status,'verified');
+});
+test('交代の最終点検は完了後の受領を全月から順序どおり抽出し、別案件・未受領・古い版を区別する',async t=>{
+ const job='DEV-701',x=await setup(t,(dir,items)=>{
+  const owner=bind(board,join(dir,filename(board)));
+  t.mock.timers.enable({apis:['Date'],now:Date.UTC(2024,0,10)});
+  try{
+   const receive=({key,summary,digest})=>owner.receive(key,summary,digest);
+   receive(items[0]);
+   owner.record({...record(job).data.records[0],state:'完了'});
+   receive(items[1]);
+   owner.record(record('DEV-702').data.records[0]);
+  }finally{t.mock.timers.reset()}
+ });
+ const inspect=async(who=board,purpose='resume')=>read((await x.host.inspectTurn({...x.user(who),purpose})).path);
+ const first=await inspect();
+ assert.equal(first.resume.predecessor,null);
+ const version=first.jobs.find(j=>j.job===job).version;
+ const row=key=>({key,job,assignee:board,version});
+ assert.deepEqual(first.resume.receiptReview,[row('DEV-701/2')]);
+ assert.deepEqual(first.resume.finished,[]);
+ assert.equal(first.pending,1);
+ assert.deepEqual((await inspect(office)).resume.receiptReview,[]);
+ assert.equal((await inspect(board,'check')).resume,undefined);
+ assert.equal(x.writes.length,0);
+ await x.apply(board,{action:'receiveMany',data:{items:[x.items[2]]}});
+ const second=await inspect();
+ assert.equal(second.jobs.some(j=>j.job===job),false);
+ assert.deepEqual(second.resume.receiptReview,[row('DEV-701/2'),row('DEV-701/3')]);
+ assert.deepEqual(second.resume.finished,[]);
+ const update=record(job),decision=update.data.records[0];
+ Object.assign(decision,{event:'review-after-receipt',state:'完了'});
+ await assert.rejects(x.apply(board,update));
+ assert.deepEqual((await inspect()).resume.receiptReview,second.resume.receiptReview);
+ decision.expected=second.resume.receiptReview[0].version;
+ assert.equal((await x.apply(board,update)).status,'verified');
+ const final=await inspect();
+ assert.deepEqual(final.resume.receiptReview,[]);
+ assert.deepEqual(final.resume.finished,[job]);
+});
+test('交代の完了根拠は自部署の最新結果に限り、担当替え・結果なし・古い完了行を除く',async t=>{
+ const x=await setup(t,dir=>{
+  const path=join(dir,filename(board)),owner=bind(board,path);
+  const finish=(job,assignee=board)=>owner.record({...record(job).data.records[0],state:'完了',assignee});
+  finish('DEV-710');
+  finish('DEV-711',office);
+  finish('DEV-712');
+  owner.record({...record('DEV-712').data.records[0],event:'reopened'});
+  const db=new DatabaseSync(path);
+  try{
+   db.exec("UPDATE jobs SET state='完了' WHERE job='DEV-712'");
+   db.prepare("INSERT INTO jobs(job,state,assignee) VALUES('DEV-713','完了',?)").run(board);
+  }finally{db.close()}
+ });
+ const result=read((await x.host.inspectTurn({...x.user(board),purpose:'resume'})).path);
+ assert.deepEqual(result.resume.finished,['DEV-710']);
+ assert.deepEqual(result.resume.receiptReview,[]);
+ assert.equal(x.writes.length,0);
 });
 test('送信控え先行・先頭宛先の停止・後続の保存・別部署の記録・不足分の照合再開',async t=>{
  const x=await setup(t);x.service.requireOutbox=true;x.service.fail=board;
@@ -1050,6 +1108,8 @@ test('DEV-033 旧届の公開待ちでも次の担当に一度だけ交代し、
  const host=x.as(origin);
  assert.equal((await host.takeOffice(args)).status,'verified');
  assert.equal((await host.takeOffice(args)).status,'active');
+ const snapshot=await x.as(asOffice(origin)).inspectTurn({...binding,purpose:'resume'});
+ assert.equal(read(snapshot.path).resume.predecessor,prev.origin.conversationUrl);
  const request=handoverRequest({owner:lead,number:2,successor:h.successor,link:{status:'matched',url:origin.conversationUrl}});
  const sent=await host.runWhenFree({...binding,request});
  assert.equal(sent.delivery.key,'DEV-033/2');
@@ -1268,6 +1328,7 @@ test('DEV-033 交代一括入口は再接続でも同じ原文を一度だけ届
  assert.equal((await connected.begin('確認',{...opts,binding:{...settings.binding,url:to,pending:false},origin})).status,'checked');
  const resume=await connected.resume({key:moved.key});
  assert.equal(resume.publication,'confirmed');
+ assert.equal(connected.read('resume').resume.predecessor,settings.binding.url);
  assert.equal((await connected.resume({key:'DEV-033/2'})).publication,'unconfirmed');
  assert.equal(resume.current,true,JSON.stringify(resume).slice(0,500));assert.equal(resume.notice.key,moved.key);
  assert.equal((await connected.end()).pending,3);assert.equal(x.writes.length,writes);
@@ -1275,6 +1336,30 @@ test('DEV-033 交代一括入口は再接続でも同じ原文を一度だけ届
  assert.equal(help.detail.split('\n')[0],succession.successor+'です。');
  assert.equal(help.pending,3);assert.equal(help.currentRole,undefined);
  await connected.end();assert.equal(x.writes.length,writes);
+ // The notice was already published. Lose the entire host session and
+ // reconnect normally, without a special command or the board's reply.
+ const current={...settings,binding:{...settings.binding,url:to,pending:false},origin};
+ const start=await f.reopen().begin('作業状況を確認',current);
+ assert.equal(start.handoverDue,true);
+ const audit=start.followUp;
+ assert.equal(audit.status,'review',JSON.stringify(start).slice(0,1100));
+ assert.equal(audit.waiting.length,4);assert.equal(audit.unreceived.length,3);
+ assert.equal(start.canAskCommand,false);
+ const review={checkpoint:audit.checkpoint,predecessor:audit.predecessor,instructions:'前任の本人依頼照合済み',
+  operations:'送信保存照合済み',independent:'台帳確認のみでリポジトリの作業なし',artifacts:'実物と試験結果を照合',remaining:[],additional:[],
+  findings:audit.refs.map(ref=>({ref,reason:'対象外',evidence:'中断した依頼の範囲外と確認'}))};
+ assert.equal((await f.reopen().completeHandover({...review,remaining:['未完']})).reason,'evidence');
+ assert.equal(x.writes.length,writes);
+ const done=await f.reopen().completeHandover(review);
+ assert.equal(done.followUp?.status,'verified',JSON.stringify(done).slice(0,1000));
+ assert.equal(done.canAskCommand,false);
+ assert.equal(x.writes.length,writes+1);
+ const final=await f.reopen().end();
+ assert.equal(final.pending,3);assert.equal(final.canAskCommand,true,JSON.stringify(final).slice(0,800));
+ const ordinary=await f.reopen().begin('状況',current);
+ assert.equal(ordinary.handoverDue,undefined);assert.equal(ordinary.followUp,undefined);
+ assert.equal(ordinary.pending,3);assert.equal(x.writes.length,writes+1);
+
 });
 
 test('順次進行の短い入口で数値一覧の保存と再利用、ヘルプ、固定後の再集計なしを確認',async t=>{

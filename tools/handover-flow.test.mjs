@@ -1,4 +1,4 @@
-// handover-reviewed 7a5a1fd750d71447620fa5446ca332dca079effe139b7d2a407b65569bcedb97
+// handover-reviewed e84b6e42bc8d574a412e99477129759e14b1b1b15dbd87413f54c5e766f1ea5f
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -208,4 +208,92 @@ test('確定応答が不明なら同じ状態から再実行しない。他部�
   assert.equal(r.operation,owner===who?finish.operation:undefined);
   assert.equal(r.inspect,owner===who?'successorRecovery':undefined);
  }
+});
+
+function published(){
+ const x=setup(),{state,snapshot:v,turn}=x,key='DEV-033/7';
+ const {succession,...origin}=state.options.origin;
+ state.options.origin=origin;
+ Object.assign(state.options.binding,{url:path(2),pending:false});
+ Object.assign(v.resume,{current:true,expectedOffice:'1'.repeat(64),noticeForCurrent:key,noticeDigest:'2'.repeat(64),
+  predecessor:path(1),reservations:[],receiptReview:[],finished:[],reviewed:false});
+ v.jobs=[];v.repositories.status='verified';
+ const read=()=>x.run({key},'resume');
+ const report=f=>({checkpoint:f.checkpoint,predecessor:path(1),instructions:'前任での最終依頼と範囲を確認',
+  operations:'保存・送信の結果確認',artifacts:'試験に合格し現物の一致を確認',remaining:[],additional:[],
+  findings:f.refs.map(ref=>({ref,evidence:'照合結果',reason:'情報のみ'}))});
+ const complete=data=>x.run(data,'completeHandover');
+ turn.review=()=>({commit:async request=>{
+  x.written.push(request);
+  const row=request.records[0];
+  v.resume.finished.push(row.job);v.resume.reviewed=true;
+  v.resume.reviewedRefs=JSON.parse(row.text).findings.map(x=>x.ref);
+  return {status:'verified',ownerVersion:++v.resume.versions[2]};
+ }});
+ return {...x,v,key,read,report,complete};
+}
+test('公開確認だけでは指示を求めない。前任の依頼・操作・成果物の照合と最終再読を必須にする',async()=>{
+ const {turn,state,key,report,complete,written,v}=published();
+ const p=await flow.publication({turn,state,key,reopen:async()=>turn});
+ assert.equal(p.publication,'confirmed');assert.equal(p.canAskCommand,false);
+ assert.equal(p.followUp.status,'review');
+ assert.equal((await flow.finish(state,turn)).canAskCommand,false);
+ const data=report(p.followUp);
+ for(const edit of [{instructions:''},{operations:null},{artifacts:' '},{predecessor:path(3)},
+  {remaining:['記録にない作業']},{additional:['未検証']},{checkpoint:{}}])
+  assert.equal((await complete({...data,...edit})).status,'review');
+ assert.deepEqual(written,[]);
+ v.resume.finished=['別途記録した前任の依頼'];
+ const saved=await complete({...data,additional:v.resume.finished});
+ assert.equal(saved.canAskCommand,false);assert.equal(written.length,1);
+ assert.deepEqual(Object.keys(written[0]),['records']);assert.equal(written[0].records.length,1);
+ assert.equal((await flow.finish(state,turn)).canAskCommand,true);
+ v.resume.versions[2]++;
+ assert.equal((await flow.finish(state,turn)).canAskCommand,false);
+ assert.equal((await complete(data)).reason,'checkpoint');assert.equal(written.length,1);
+});
+test('分割した進捗も全件再検査し、差分なし・単なる消失・親案件の保護を完了としない',async()=>{
+ const {read,v,report,complete,written}=published();
+ const job=(job,state,extra={})=>({job,state,assignee:who,...extra});
+ v.jobs=[job('A','進行中'),job('B','未着手'),job('C','保留',{hold:'機器なし',resume:'接続'}),
+  job('D','凍結'),job('D/1','進行中'),job('E','本人判断待ち'),job('F','未着手',{assignee:board}),job('G','完了')];
+ v.resume.unconfirmed=['H'];v.resume.receiptReview=[{job:'G',key:'G/4'}];
+ await read();const again=await read(),a=again.followUp;
+ assert.equal(again.jobs,undefined);assert.deepEqual(a.active,['A','B']);
+ assert.deepEqual(a.waiting,['C']);assert.deepEqual(a.other,['F']);
+ assert.deepEqual(a.unknown,['H']);assert.deepEqual(a.protectedJobs,['D','D/1','E']);
+ assert.deepEqual(a.receipts,['G/4']);assert.deepEqual(a.unreceived,['T/1']);
+ assert.equal((await complete(report(a))).reason,'unfinished');
+ v.jobs.splice(0,2);v.resume.versions[2]++;
+ assert.deepEqual((await read()).followUp.missing,['A','B']);
+ v.resume.finished.push('A','B');v.resume.versions[2]++;
+ const b=(await read()).followUp;
+ assert.equal((await complete({...report(b),findings:[]})).reason,'evidence');
+ assert.deepEqual(written,[]);
+ assert.equal((await complete(report(b))).followUp.status,'verified');
+ assert.equal(v.pending,1);assert.equal(v.jobs.find(j=>j.job==='D').state,'凍結');
+});
+test('版競合、未確定送信、異なる現任、通知の取り違えでは点検を確定しない',async()=>{
+ for(const change of [x=>x.v.resume.versions[1]++,x=>x.v.resume.reservations.push({key:'X/3'}),
+  x=>x.v.resume.current=false,x=>x.v.resume.expectedOffice='8'.repeat(64),x=>x.v.resume.noticeForCurrent='DEV-033/8',
+  x=>x.v.resume.noticeDigest='9'.repeat(64),x=>x.state.options.origin.acting=true,x=>x.v.cursor='別の原文']){
+  const x=published(),data=x.report((await x.read()).followUp);
+  change(x);assert.equal((await x.complete(data)).status,'review');assert.deepEqual(x.written,[]);
+  assert.equal((await flow.finish(x.state,x.turn)).canAskCommand,false);
+ }
+ const x=published(),data=x.report((await x.read()).followUp);
+ x.turn.review=()=>({commit:async()=>({status:'reconcile',operation:'b'.repeat(64)})});
+ assert.equal((await x.complete(data)).reason,'reconcile');
+ assert.equal((await x.complete(data)).reason,'checkpoint');
+});
+test('点検保存後に増えた受領や未確認分は再点検し、完了記録を重複させない',async()=>{
+ const {state,turn,v,read,report,complete,written}=published();
+ assert.equal((await complete(report((await read()).followUp))).followUp.status,'verified');
+ v.resume.receiptReview.push({job:'X',key:'X/5'});v.resume.versions[2]++;
+ assert.equal((await flow.finish(state,turn)).canAskCommand,false);
+ const p=(await read()).followUp;
+ assert.equal(p.status,'review');assert.deepEqual(p.refs,['receipt:X/5']);
+ assert.equal((await complete({...report(p),findings:[]})).reason,'evidence');
+ assert.equal((await complete(report(p))).followUp.status,'verified');
+ assert.equal(written.length,1);assert.equal((await flow.finish(state,turn)).canAskCommand,true);
 });
