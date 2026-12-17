@@ -106,10 +106,12 @@ export async function check(dir,owner,url,receipts,{latest,next=false,originals}
  need(sameDirectory(index,tree)&&stamp.org.version>=Number(index.org_version)&&
    (stamp.org.version!==Number(index.org_version)||stamp.org.sha256===index.org_sha256),'directory');
  for(const k of ['url','name','file','library_file_id'])need(ds.filter(x=>x[k]===d[k]).length===1,'ambiguous '+k);
+ let verified;
  if(index.lanes){
   const {hydrate}=await import('./ledger-lanes.mjs');
   const path=originals?.[owner].path??join(dir,d.file);
-  Object.assign(d,hydrate(index,d,{...pinned[owner],path,sha256:pinned[owner].sha256??sha(readFileSync(path))}).row);
+  verified=hydrate(index,d,{...pinned[owner],path,sha256:pinned[owner].sha256??sha(readFileSync(path))}).row;
+  Object.assign(d,verified);
   for(const x of ds)if(x.anchor&&x!==d)x.version=x.anchor.version;
  }
  const changes=index.operation?.changes;
@@ -126,7 +128,7 @@ export async function check(dir,owner,url,receipts,{latest,next=false,originals}
  verifyHistory(path,d,index);
  if(d.pending||next){
   const {read}=await import('./direct-ledger.mjs');
-  const full=read(index,dir,owner,url);
+  const full=read(index,dir,owner,url,verified);
   const current=full.retired?full.closed:full.pending;
   need(!full.updating&&JSON.stringify(current.map(m=>m.key))===JSON.stringify(d.pendingKeys),'pending keys');
   if(full.retired)return {stamp,report:{owner,pending:0,letters:[],retired:true,closed:full.closed,...(next?{jobs:[]}:{})}};

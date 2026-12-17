@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {basename,dirname,join} from 'node:path';
 import {existsSync,lstatSync,mkdtempSync,copyFileSync,chmodSync,readFileSync,rmSync} from 'node:fs';
-import {bind,hash,jobVersion,retiredOffice,requireOffice} from './work-ledger.mjs';
+import {statement,bind,hash,jobVersion,retiredOffice,requireOffice} from './work-ledger.mjs';
 import {makeKey,parseKey} from './sender-id.mjs';
 
 export const senderSchema=`
@@ -20,9 +20,9 @@ CREATE INDEX IF NOT EXISTS sender_unconfirmed ON sender_delivery(phase,job);
 CREATE TABLE IF NOT EXISTS sender_deferred_progress (
  operation TEXT PRIMARY KEY NOT NULL REFERENCES sender_delivery(operation), deferred TEXT NOT NULL
 );`;
-const one=(db,q,...params)=>db.prepare(q).get(...params);
-const all=(db,q,...params)=>db.prepare(q).all(...params);
-const run=(db,q,...params)=>db.prepare(q).run(...params);
+const one=(db,q,...params)=>statement(db,q).get(...params);
+const all=(db,q,...params)=>statement(db,q).all(...params);
+const run=(db,q,...params)=>statement(db,q).run(...params);
 const stamp=()=>new Date().toISOString();
 const validStamp=s=>typeof s==='string'&&Number.isFinite(Date.parse(s));
 const line=s=>typeof s==='string'&&s.trim()===s&&s.length&&!/[\p{C}\u2028\u2029]/u.test(s);
@@ -145,7 +145,8 @@ function insert(db,request,key,recipient){
  for(const to of recipient===owner?d.to:[recipient])
   run(db,'INSERT INTO route VALUES(?,?,?)',key,to,recipient===owner?'out':'in');
  for(const parent of d.parents)run(db,'INSERT INTO edges VALUES(?,?,?)',key,parent,'明示');
- assert(matchMail(db,request,key,recipient));
+ // reserve verifies the full sender row, including this envelope, below.
+ if(recipient!==owner)assert(matchMail(db,request,key,recipient));
 }
 function reserve(db,request,operation){
  const {owner,draft:d,code,progress}=request;
@@ -185,7 +186,8 @@ async function dispatch(host,input,mode){
   if(readback)stats.readbacks++;else stats.reads++;
   const r=await host.read(name);
   assert(r.owner===name&&r.id===id&&Number.isSafeInteger(r.version)&&r.version>=0&&r.sha256===fingerprint(r.path),'unverified read');
-  withDB(r.path,name,()=>{});
+  // Each read is immediately consumed by a checked withDB below. Do not
+  // open the same file once more just to run an empty callback.
   return r;
  };
  const save=async(previous,guards,edit)=>{
@@ -225,9 +227,17 @@ async function dispatch(host,input,mode){
   await grant();
   phase='source';
   let source=await read(owner,ownerId);
+  const checkLocks=(db,d,k,progress)=>{
+   const targets=[d.caseId,k,...d.parents];
+   assert(!locked(db,progress?[...targets,progress.job]:targets),'protected source');
+  };
   let existing=withDB(source.path,owner,db=>{
    const prior=hasTable(db)&&one(db,'SELECT key FROM sender_delivery WHERE operation=?',operation);
-   if(prior)return verifySenderRow(db,prior.key);
+   if(prior){
+    const entry=verifySenderRow(db,prior.key);
+    if(recovery)checkLocks(db,entry.request.draft,prior.key,entry.request.progress);
+    return entry;
+   }
    if(recovery)throw Error('unknown original operation');
    const d=request.draft;
    const duplicate=all(db,'SELECT DISTINCT key,original FROM sent WHERE job=? AND sender=? AND subject=?',d.caseId,owner,'件名　'+d.subject)
@@ -245,12 +255,15 @@ async function dispatch(host,input,mode){
   }else{
    phase='reserve';
    source=await save(source,[],p=>{key=withDB(p,owner,db=>reserve(db,request,operation),true)});
-   existing=withDB(source.path,owner,db=>verifySenderRow(db,key));
+   existing=withDB(source.path,owner,db=>{
+    const result=verifySenderRow(db,key);
+    checkLocks(db,request.draft,key,request.progress);
+    return result;
+   });
    assert(existing.row.operation===operation&&existing.row.phase==='pending');
   }
   const d=request.draft,progress=request.progress;
   const targets=[d.caseId,key,...d.parents];
-  withDB(source.path,owner,db=>assert(!locked(db,progress?[...targets,progress.job]:targets),'protected source'));
   phase='inspect';
   // Validate EVERY recipient before repairing the first gap.
   const destinations=[],missing=[];

@@ -973,10 +973,10 @@ export function build(s){
  assert(expected===undefined||hex(expected));
  if(expected!==undefined)assert.equal(expected,id,'wrong recovery ticket');
  assert.equal(rows.length,names.length);
- const dir=work(s.base.path),sources=[],pairs=[];
+ const dir=work(s.base.path),sources=[],pairs=[],verified=new Map();
  for(const [i,n] of names.entries()){
   const d=find(ix,n),r=rows[i],local=hydrate(ix,d,r);
-  Object.assign(d,local.row);pairs.push(local.pairs);sources.push(copy(r,dir));
+  verified.set(n,local.row);Object.assign(d,local.row);pairs.push(local.pairs);sources.push(copy(r,dir));
  }
  copy(s.tree,dir);
  // Validate the actual hydrated owner version on every path, including
@@ -1046,7 +1046,7 @@ export function build(s){
  if(!done[0]){
   const known=new Set((ix.urlIdPairs??[]).map(x=>x.event));
   ix.urlIdPairs=[...(ix.urlIdPairs??[]),...pairs[0].filter(x=>!known.has(x.event))];
-  const op=stage(ix,dir,who,url,q,output,s.pending||s.source?.appointment?'--handover-pending':s.confirmedUrl).operation;
+  const op=stage(ix,dir,who,url,q,output,s.pending||s.source?.appointment?'--handover-pending':s.confirmedUrl,verified).operation;
   sample=op.sample;
   paths=names.map(n=>join(output,filename(n)));
  }else{

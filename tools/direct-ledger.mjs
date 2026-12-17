@@ -7,7 +7,7 @@ import {readFileSync,writeFileSync,copyFileSync,chmodSync,mkdirSync,existsSync} 
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
-import {hash,bind,filename,inspect,inspectArchive,retiredOffice,auxiliaryOffice,requireOffice} from './work-ledger.mjs';
+import {hash,bind,filename,inspect,scanArchive,retiredOffice,auxiliaryOffice,requireOffice} from './work-ledger.mjs';
 import {parseKey,senderCodes} from './sender-id.mjs';
 import {senderSchema,deferredProgress,verifySenderRow} from './sender-delivery.mjs';
 import {readSenderOverview} from './sender-overview.mjs';
@@ -44,32 +44,43 @@ function hint({sender,subject,original}){
 }
 // Old snapshots must still reproduce exactly during backup verification.
 export const attentionDigest=(r,items)=>hash(JSON.stringify([r.sha256,r.pendingKeys,items]));
+// A proof stays local to the returned object. A JSON row or a copy cannot
+// suppress inspection. Only closed byte-identical files can use its projection.
+const snapshots=new WeakMap();
+function checkedArchive(row,path,owner,digest){
+ const hit=snapshots.get(row);
+ if(!hit||hit.owner!==owner||hit.digest!==digest||retiredOffice(owner))return;
+ assert(['-wal','-shm','-journal'].every(ext=>!existsSync(path+ext)),'open snapshot');
+ return hit.archive;
+}
 export function summary(row,dir,withHints=!!row.attention&&row.attention.digest===attentionDigest(row,row.attention.items)){
- const p=join(dir,row.file),i=inspectArchive(p,row.name),db=new DatabaseSync(p,{readOnly:true});
- try{
-  const all=q=>db.prepare(q).all();
-  const identity=all('SELECT id FROM identity');
-  assert.equal(identity[0].id,hash(row.name).slice(0,16));
-  const incoming=all("SELECT key,recipient FROM route WHERE direction='in'");
-  assert(incoming.every(x=>x.recipient===row.name));
-  assert(all("SELECT DISTINCT sender FROM sent").every(x=>x.sender===row.name));
-  const pendingKeys=i.pending.map(m=>m.key);
-  const extra={},digest=sha(p);
+ const p=join(dir,row.file),name=row.name,digest=sha(p);
+ return scanArchive(p,name,undefined,(db,i)=>{
+  const counts=db.prepare(`SELECT
+   (SELECT count(*) FROM route WHERE direction='in') incoming,
+   EXISTS(SELECT 1 FROM route WHERE direction='in' AND recipient IS NOT ?) wrongRecipient,
+   EXISTS(SELECT 1 FROM sent WHERE sender IS NOT ?) wrongSender,
+   (SELECT count(*) FROM (SELECT DISTINCT key FROM sent)) sent`).get(name,name);
+  assert(!counts.wrongRecipient&&!counts.wrongSender);
+  const pendingKeys=i.pending.map(m=>m.key),extra={};
   if(withHints){
-   const byKey=new Map(all('SELECT key,sender,subject,original FROM inbox').map(m=>[m.key,hint(m)]));
-   const missing=all(`SELECT key FROM route r WHERE direction='in' AND NOT EXISTS
+   const missing=db.prepare(`SELECT 1 FROM route r WHERE direction='in' AND NOT EXISTS
     (SELECT 1 FROM inbox i WHERE i.key=r.key AND i.recipient=r.recipient) AND NOT EXISTS
-    (SELECT 1 FROM history h WHERE h.key=r.key AND h.recipient=r.recipient AND month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]' AND substr(month,6,2) BETWEEN '01' AND '12')`);
-   assert.equal(missing.length,0,'missing monthly receipt');
-   const items=pendingKeys.map(k=>byKey.get(k));
+    (SELECT 1 FROM history h WHERE h.key=r.key AND h.recipient=r.recipient AND month GLOB '[0-9][0-9][0-9][0-9]-[01][0-9]' AND substr(month,6,2) BETWEEN '01' AND '12') LIMIT 1`).get();
+   assert(!missing,'missing monthly receipt');
+   const items=i.pending.map(m=>hint(m));
    extra.attention={schema:1,digest:attentionDigest({sha256:digest,pendingKeys},items),items};
   }
-  return {...row,...extra,sha256:digest,incoming:incoming.length,received:incoming.length-pendingKeys.length,
+  const result={...row,...extra,sha256:digest,incoming:counts.incoming,received:counts.incoming-pendingKeys.length,
    pending:pendingKeys.length,pendingKeys,cases:new Set(pendingKeys.map(group)).size,
-   sent:all('SELECT DISTINCT key FROM sent').length,unchecked:i.jobs.filter(x=>x.state==='状態未確認').length,
+   sent:counts.sent,unchecked:i.jobs.filter(x=>x.state==='状態未確認').length,
    progress:i.jobs.filter(x=>x.state!=='状態未確認').map(({job,state,assignee,next_step,hold_reason,resume_when})=>
      ({job,state,assignee,next_step,hold_reason,resume_when}))};
- }finally{db.close()}
+  assert.equal(sha(p),digest,'snapshot changed');
+  for(const item of i.pending)delete item.original;
+  snapshots.set(result,{owner:name,digest,archive:i});
+  return result;
+ });
 }
 export function totals(idx){
  const rows=idx.departments,keys=rows.flatMap(r=>r.pendingKeys);
@@ -198,14 +209,15 @@ export function seedOverview(index,dir,live){
  assert.deepEqual({...verified,recorded:seeded.recorded},seeded);
  return seeded;
 }
-export function read(index,dir,owner,url){
+export function read(index,dir,owner,url,verified){
  const d=registry(index)(owner);
  requireOffice(owner,url,d,index.taskRegistry);
  assert.equal(d.url,url,'conversation mismatch');
  const p=join(dir,d.file);
  assert.equal(sha(p),d.sha256,'version mismatch');
+ const prior=checkedArchive(verified,p,owner,d.sha256);
  if(!index.senderMode)checkLegacyLedger(p,owner);
- return {...inspect(p,owner),mode:index.mode,updating:index.operation?.changes.some(x=>x.name===owner)||false};
+ return {...(prior?structuredClone(prior):inspect(p,owner)),mode:index.mode,updating:index.operation?.changes.some(x=>x.name===owner)||false};
 }
 function active(index,owner,url){
  assert.equal(index.mode,'direct');assert(index.cutover?.at);
@@ -274,7 +286,7 @@ export function probeReport(idx){
  });
  return {survey,groups:[...groups.values()],moves,alerts,unobserved:idx.departments.filter(d=>!rows.some(r=>r.owner===d.name&&r.workspace&&r.url===canonical(d.url))).map(d=>d.name)};
 }
-export function stage(index,dir,owner,url,req,output,actual){
+export function stage(index,dir,owner,url,req,output,actual,verified){
  const idx=structuredClone(index),find=active(idx,owner,url);
  requireOffice(owner,actual?.conversationUrl??actual,actual,index.taskRegistry);
  assert(!idx.operation,'operation in progress');
@@ -298,7 +310,7 @@ export function stage(index,dir,owner,url,req,output,actual){
   const row=find(n),src=join(dir,row.file);assert.equal(sha(src),row.sha256,'stale '+n);
   copyFileSync(src,p(n));chmodSync(p(n),0o600);assert.equal(sha(p(n)),row.sha256);
   if(!idx.senderMode&&!idx.lanes)checkLegacyLedger(p(n),n);
-  inspect(p(n),n);
+  if(!checkedArchive(verified?.get(n),p(n),n,row.sha256))inspect(p(n),n);
  }
  const actor=bind(owner,p(owner),idx.departments.filter(d=>d.appointed).map(d=>d.name),{taskRegistry:idx.taskRegistry});let key;
  if(action==='send'){

@@ -6,19 +6,20 @@
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {basename} from 'node:path';
-import {chmodSync} from 'node:fs';
+import {chmodSync,existsSync,lstatSync,readFileSync} from 'node:fs';
 import policy from './project-policy.cjs';
-import {requireOffice} from './work-ledger.mjs';
+import {requireOffice,hash,statement} from './work-ledger.mjs';
 import {registry,hydrate,seal,checkOffice,officeCandidate,validate} from './ledger-lanes.mjs';
 import {senderCodes} from './sender-id.mjs';
 import {sendBySender,recoverBySender,verifySenderRow} from './sender-delivery.mjs';
 const hex=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const direct=s=>typeof s==='string'&&/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(s);
 const permitted=(obj,keys)=>Object.keys(obj).every(k=>keys.includes(k));
-function inspectFile(r,fn){
+function inspectFile(r,fn,shape=true){
  const db=new DatabaseSync(r.path,{readOnly:true});
  try{
   db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON');
+  if(!shape)return fn(db);
   // Reject old UNIQUE(job,seq) and unknown write triggers. Migration is
   // a separately fenced administrative operation, never a send side effect.
   const indexes=db.prepare('PRAGMA index_list(mail)').all();
@@ -87,8 +88,22 @@ export async function dispatchSender(io,scope,input){
    }
    clock(expiresAt);
   };
+  // One dispatch, one pinned roster. Reuse only a closed, identical revision.
+  // Never memoize authorization, CAS, a write result or a delivery decision.
+  const checked=new Map();
   const inspect=(name,r)=>{
-   const verified=hydrate(ix,department(name),r);
+   const dept=department(name);
+   assert(r.id===dept.library_file_id&&basename(r.path)===dept.file&&
+    Number.isSafeInteger(r.version)&&r.version>=0&&hex(r.sha256));
+   const closed=()=>assert(lstatSync(r.path).isFile()&&
+    ['-wal','-shm','-journal'].every(ext=>!existsSync(r.path+ext)),'open snapshot');
+   closed();
+   const hit=checked.get(name);
+   if(hit&&hit.version===r.version&&hit.digest===r.sha256){
+    assert.equal(hash(readFileSync(r.path)),hit.digest,'changed snapshot');
+    return hit.value;
+   }
+   const verified=hydrate(ix,dept,r);
    inspectFile(r,()=>{});
    if(name===owner){
     if(!o.succession){
@@ -100,7 +115,11 @@ export async function dispatchSender(io,scope,input){
      if(department(owner).handoverPending)assert(prior&&prior.to!==b.url);
     }
    }
-   return verified;
+   closed();
+   assert.equal(hash(readFileSync(r.path)),r.sha256,'changed during inspection');
+   const value={pairs:verified.pairs};
+   checked.set(name,{version:r.version,digest:r.sha256,value});
+   return value;
   };
   const read=async name=>{
    const r=await io.read(department(name).library_file_id);
@@ -152,12 +171,15 @@ export async function dispatchSender(io,scope,input){
      // Refuse unmigrated or unreadable participants before reserving.
      for(const n of draft.to)snapshots.set(n,await read(n));
      const names=[draft.caseId,...(draft.parents??[])];
-     for(const r of snapshots.values())inspectFile(r,db=>{
-      for(const name of names){
-       const state=db.prepare('SELECT state FROM jobs WHERE job=?').get(name)?.state;
-       assert(!['凍結','本人判断待ち'].includes(state));
-      }
-     });
+     for(const [name,r] of snapshots){
+      inspect(name,r);
+      inspectFile(r,db=>{
+       for(const name of names){
+        const state=statement(db,'SELECT state FROM jobs WHERE job=?').get(name)?.state;
+        assert(!['凍結','本人判断待ち'].includes(state));
+       }
+      },false);
+     }
      await current([base,tree,...snapshots.values()]);
     }
     return true;

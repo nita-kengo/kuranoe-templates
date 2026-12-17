@@ -184,3 +184,32 @@ test('監視で新方式の配達途中を把握し、同じ元操作の確定�
  assert.equal(c.status,'verified');
  assert.deepEqual(check(),{pending:[],completed:[r.operation]});
 });
+
+test('一つの送信で同じ版の全件集計は一回。送信元3版、宛先2版を区別する',async t=>{
+ const {call,saved}=setup(t);
+ const original=DatabaseSync.prototype.prepare;
+ let scans=0;
+ t.mock.method(DatabaseSync.prototype,'prepare',function(sql,...args){
+  if(sql==='SELECT * FROM mail')scans++;
+  return original.call(this,sql,...args);
+ });
+ assert.equal((await call()).status,'verified');
+ assert.equal(scans,5);
+ assert.deepEqual(saved,['ledger-0','ledger-1','ledger-0']);
+});
+
+test('同一版の読取後にファイルが変われば、保存前に拒否する',async t=>{
+ const {io,map,call,saved}=setup(t);
+ const current=io.current;
+ let changed=false;
+ io.current=async rows=>{
+  const result=await current(rows);
+  if(!changed){
+   changed=true;
+   dbAt(map.get('ledger-0').path,db=>db.exec('PRAGMA user_version=19'));
+  }
+  return result;
+ };
+ assert.notEqual((await call()).status,'verified');
+ assert(changed);assert.deepEqual(saved,[]);
+});

@@ -51,9 +51,18 @@ CREATE VIEW IF NOT EXISTS sent AS
 CREATE INDEX IF NOT EXISTS journal_job ON journal(job);
 CREATE INDEX IF NOT EXISTS monthly ON receipts(month);
 `;
-const rows=(db,q,...p)=>db.prepare(q).all(...p);
-const one=(db,q,...p)=>db.prepare(q).get(...p);
-const run=(db,q,...p)=>db.prepare(q).run(...p);
+// Statements are bound to one connection. Do not cache rows or authority.
+const prepared=new WeakMap();
+export function statement(db,sql){
+ let queries=prepared.get(db);
+ if(!queries){queries=new Map();prepared.set(db,queries)}
+ let stmt=queries.get(sql);
+ if(!stmt){stmt=db.prepare(sql);queries.set(sql,stmt)}
+ return stmt;
+}
+const rows=(db,q,...p)=>statement(db,q).all(...p);
+const one=(db,q,...p)=>statement(db,q).get(...p);
+const run=(db,q,...p)=>statement(db,q).run(...p);
 const open=(p,owner,create=false,readOnly=false)=>{
  if(!readOnly)requireOffice(owner);
  if(!create)assert(existsSync(p),'missing ledger');
@@ -61,7 +70,7 @@ const open=(p,owner,create=false,readOnly=false)=>{
  try{
  db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000; PRAGMA trusted_schema=OFF;');
  if(create){db.exec(schema);run(db,'INSERT OR IGNORE INTO identity VALUES(?,?)',hash(owner).slice(0,16),owner)}
- assert.deepEqual(rows(db,'SELECT owner FROM identity').map(x=>x.owner),[owner],'owner mismatch');
+ assert.deepEqual(rows(db,'SELECT id,owner FROM identity').map(x=>[x.id,x.owner]),[[hash(owner).slice(0,16),owner]],'owner mismatch');
  return db;
  }catch(e){db.close();throw e}
 };
@@ -120,9 +129,21 @@ export function inspect(path,owner,month){
 }
 // Raw counts are required for cross-ledger audits and restoring old backups.
 export function inspectArchive(path,owner,month){
+ return scanArchive(path,owner,month);
+}
+// The summary projection reads the exact transaction that passed verification.
+export function scanArchive(path,owner,month,project){
  const db=open(path,owner,false,true);
- try{verify(db);return {owner,pending:rows(db,'SELECT key,sender,subject FROM inbox ORDER BY (SELECT m.rowid FROM mail m WHERE m.key=inbox.key)'),
- jobs:rows(db,'SELECT * FROM jobs WHERE state<>?', '完了'),history:month?rows(db,'SELECT * FROM history WHERE month=?',month):undefined}}
+ try{
+  db.exec('PRAGMA query_only=ON; BEGIN');
+  verify(db);
+  const pending=rows(db,project?
+   'SELECT key,sender,subject,original FROM inbox ORDER BY (SELECT m.rowid FROM mail m WHERE m.key=inbox.key)':
+   'SELECT key,sender,subject FROM inbox ORDER BY (SELECT m.rowid FROM mail m WHERE m.key=inbox.key)');
+  const result={owner,pending,jobs:rows(db,'SELECT * FROM jobs WHERE state<>?', '完了'),
+   history:month?rows(db,'SELECT * FROM history WHERE month=?',month):undefined};
+  return project?project(db,result):result;
+ }
  finally{db.close()}
 }
 // Bind operator once. Sender can append only the sender's exact envelope to the receiving copy.
