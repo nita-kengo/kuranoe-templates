@@ -784,9 +784,16 @@ else:
  save.inspectTurn=async input=>{
   checkSource(input,'inspectTurn',['check','resume'].includes(input.purpose??'check'));
   const {who,url,ownerId,pins,purpose='check',cursor}=input;
-  if(!['check','next','overview','resume','board'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
+  if(!['check','next','overview','resume','board','evidence'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
   const cfg={who,url,ownerId,pins,purpose,cursor,privateDir,policy:input.policy,inline:input.inline===true,local:input.local};
+  if(purpose==='evidence'){
+   if(source?.kind!=='manual'||source.designatedOwner!==who||source.conversationUrl!==url||acting||input.pending||source.appointment||
+      source.succession||source.test||source.stopped||source.revoked||source.generated||source.automatic||
+      input.message!==undefined||cursor||input.link!==undefined)throw Error('現任の本人指定が必要');
+   cfg.stamp=input.stamp;
+   cfg.evidenceKeys=input.evidenceKeys;
+  }
   if(input.finalCheck===true&&purpose==='resume'&&!acting&&!transition&&source?.kind==='manual'&&
      !source.appointment&&source.conversationUrl===url)cfg.finalCheck=true;
   if(!transition){cfg.source=source;cfg.pending=input.pending;cfg.confirmedUrl=input.confirmedUrl}

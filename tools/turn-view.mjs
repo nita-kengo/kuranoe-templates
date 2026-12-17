@@ -14,6 +14,7 @@ import {resumeStep} from './save-check.mjs';
 import {overview,formatOverview,verifyRoster} from './ledger-overview.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {checkOriginals} from './inbox-check.mjs';
+import {ownerEvidence} from './owner-evidence.mjs';
 import repos from './repository-directory.cjs';
 import {saveOne,identify as seriesOwner,excludeTasks} from './series.mjs';
 import {collectSample} from './efficiency.mjs';
@@ -30,11 +31,12 @@ function directory({privateDir,who,url,ownerId,pins,officeKey}){
 }
 function persist(dir,name,body){
  const dst=join(dir,name);
- try{if(readFileSync(dst,'utf8')===body)return}catch{}
+ try{if(readFileSync(dst,'utf8')===body)return false}catch{}
  const tmp=mkdtempSync(join(dir,'view-'));
  writeFileSync(join(tmp,'data'),body,{mode:0o600});
  renameSync(join(tmp,'data'),dst);
  rmdirSync(tmp);
+ return true;
 }
 function remember(s,rows){
  persist(directory(s),'latest.json',JSON.stringify({rows,digest:hash(JSON.stringify(rows))}));
@@ -178,7 +180,7 @@ function completionReview(cx,who,unrecorded){
  return {receiptReview,finished};
 }
 export async function view(s){
- assert(['next','check','overview','resume','board'].includes(s.purpose));
+ assert(['next','check','overview','resume','board','evidence'].includes(s.purpose));
  const d=directory(s),{base,tree,ledger}=s,stamp=[base,tree,ledger];
  rejectConflict(readFileSync(tree.path,'utf8'),s);
  if(s.purpose==='resume'){
@@ -186,7 +188,7 @@ export async function view(s){
   if(recovery)return recovery.required?recovery:{status:'reconcile',recovery,owner:s.who,versions:stamp.map(r=>r.version)};
  }
  const inspected=await checkOriginals(s);
- if(s.purpose==='next'||s.series)checkOffice(s,ledger);
+ if(s.purpose==='next'||s.purpose==='evidence'||s.series)checkOffice(s,ledger);
  if(s.series){
   seriesOwner(s);
   const ix=get(base.path),dept=ix.departments.find(d=>d.name===s.who);
@@ -211,6 +213,19 @@ export async function view(s){
  const cx=new DatabaseSync(ledger.path,{readOnly:true});
  try{
   cx.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; BEGIN');
+  if(s.purpose==='evidence'){
+   const source=s.source;
+   assert(source?.kind==='manual'&&source.designatedOwner===s.who&&source.conversationUrl&&
+    !source.appointment&&!source.succession&&!source.stopped&&!source.test&&!source.revoked&&
+    !source.generated&&!source.automatic&&!retiredOffice(s.who)&&
+    !source.acting&&source.conversationUrl===s.url&&!s.pending&&
+    !get(base.path).operation&&s.stamp===policyCompiler.current().stamp,'現任と設定印を照合してください');
+   const entries=ownerEvidence(cx,s.who,s.evidenceKeys);
+   const data=JSON.stringify({schema:1,owner:s.who,ownerId:s.ownerId,entries},null,2)+'\n';
+   const digest=hash(data),name='evidence-'+digest+'.json';
+   const written=persist(d,name,data);
+   return {status:'checked',same:!written,count:entries.length,digest,path:join(d,name),ledgerVersion:ledger.version};
+  }
   const letters=retiredOffice(s.who)?[]:cx.prepare('select m.key,m.job,m.sender,m.subject,m.original,m.digest from inbox m join mail x using(key) where m.recipient=? order by x.rowid').all(s.who);
   for(const r of letters)assert(hash(r.original)===r.digest);
   const jobs=!retiredOffice(s.who)&&['next','resume'].includes(s.purpose)?cx.prepare("select * from jobs where state<>'完了' or job in (select job from inbox) order by job").all().map(r=>({

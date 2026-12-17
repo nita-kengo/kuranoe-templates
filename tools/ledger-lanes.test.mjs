@@ -1886,3 +1886,65 @@ test('業務改善室の順次進行で自部署だけ準備し、未移行の�
  assert.equal((await k.end()).pending,3);
  assert.deepEqual(x.writes,[office]);
 });
+
+test('長い受信原文をまとめて読み、出力制限があるホストでも全文を受領できる',async t=>{
+ const f=await callFixture(t,'normal'),{x,settings,tools}=f;
+ delete settings.binding.pending;
+ const body='あ😀e\u0301\n'.repeat(6000);
+ const mail=await x.mail.send('DEV-701',app,'長い原文',body);
+ assert.equal(mail.status,'verified');
+ const original=bind(app,x.map.get(app).path).read(mail.key).original;
+ const exec=tools.exec_command, chunks=[];
+ let shortHost=false, cutCommand;
+ tools.exec_command=async args=>{
+  const out=await exec(args);
+  if(args.cmd.startsWith('python3 -I -c ')&&args.cmd.includes('/response.json')){
+   chunks.push(args.cmd);
+   if(shortHost&&!cutCommand&&/ [1-9]\d* 16384$/.test(args.cmd)){
+    cutCommand=args.cmd;return {...out,output:'truncated'};
+   }
+  }
+  return out;
+ };
+ const k=await f.make();
+ const first=await k.begin('次',settings);
+ assert.equal(first.status,'checked');
+ assert.equal(first.letters.find(r=>r.key===mail.key).original,original);
+ assert.ok(chunks.length>0);
+ const largeRead=chunks.find(cmd=>cmd.endsWith(' 0 16384'));
+ assert.ok(largeRead);
+ await k.end();
+ chunks.length=0;shortHost=true;
+ const second=await k.begin('次',settings);
+ assert.ok(cutCommand);
+ assert.equal(second.letters.find(r=>r.key===mail.key).original,original);
+ const retry=chunks[chunks.indexOf(cutCommand)+1];
+ assert.equal(retry,cutCommand.replace(/ 16384$/,' 4096'));
+ assert.equal((await k.receive({[mail.key]:'全文を確認'})).status,'verified');
+ assert.equal((await k.end()).pending,0);
+});
+test('便87 短縮入口は再接続時も現任と原本を照合し、承認済み範囲の資料のみ返す',async t=>{
+ const f=await callFixture(t,'new'),k=await f.make();
+ const settings={...f.settings,binding:{...f.settings.binding,pending:false}};
+ assert.equal((await k.begin('次',settings)).status,'checked');
+ assert.equal((await k.receive(f.summaries)).status,'verified');
+ assert.equal((await k.end()).status,'checked');
+ assert.equal((await k.begin('この便の控えを照合',settings)).status,'checked');
+ const keys=f.x.items.map(x=>x.key);
+ const before=f.x.writes.slice();
+ const output=await k.evidence(keys);
+ assert.equal(output.status,'checked',JSON.stringify(output));
+ assert.equal(output.count,3);
+ assert.equal(output.same,false);
+ const entries=read(output.path).entries;
+ assert.deepEqual(entries.map(r=>r.key),keys);
+ assert(entries.every(r=>r.received&&!r.sentCopy&&hash(r.original)===r.digest));
+ const reconnected=f.reopen();
+ assert.deepEqual(await reconnected.evidence(keys),{...output,same:true});
+ assert.deepEqual(f.x.writes,before);
+ await reconnected.end();
+ assert.equal((await reconnected.evidence(keys)).status,'stopped');
+ const retired={...f.settings,origin:{...f.settings.origin,conversationUrl:'https://chatgpt.com/c/10000000-0000-0000-0000-000000000001',acting:true},binding:{...f.settings.binding,pending:true}};
+ const host=f.x.as(retired.origin);
+ await assert.rejects(host.inspectTurn({...retired.binding,purpose:'evidence',stamp:retired.stamp,evidenceKeys:keys}));
+});

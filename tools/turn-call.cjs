@@ -328,6 +328,12 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     }
     return step==='end'&&state.command==='overview'?overviewEnd(data,check):check;
    }
+   if(step==='evidence'){
+    if(state.brief||state.handover?.uncertain||state.taskNotice||state.options.context.stop||
+       state.options.origin.acting||state.options.binding.pending||
+       !['other','next'].includes(state.command)||state.view?.status!=='checked')return {status:'stopped'};
+    return await session.evidence(data);
+   }
    if(state.handover?.uncertain)return {status:'stopped',step,retry:false};
    if(step==='priorityOpen'||step==='priorityReceive'){
     const stop={status:'stopped',step,executed:false,retry:false};
@@ -602,7 +608,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   if(r.exit_code!==0)throw Error('program not confirmed');
   return ['policy','help'].includes(name)?r.output.trim():JSON.parse(r.output);
  }
- return {use,series,driveSeries,replyMany,efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ return {use,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   priorityOpen:data=>run('priorityOpen',copy(data??{})),priorityReceive:data=>run('priorityReceive',copy(data??{})),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   completeHandover:review=>run('completeHandover',review),

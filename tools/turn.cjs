@@ -42,10 +42,24 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  if(pkg.revision!==revision)throw Error('incorrect runtime version');
  const readText=async p=>{
   const data=[];
-  for(let i=0;;i+=4096){
-   const code='import json,pathlib,sys; s=pathlib.Path(sys.argv[1]).read_text(); i=int(sys.argv[2]); print(json.dumps([s[i:i+4096],i+4096>=len(s)],ensure_ascii=False))';
-   const [piece,end]=JSON.parse(await shell('python3 -I -c '+quote(code)+' '+quote(p)+' '+i));
+  const code='import json,sys; f=open(sys.argv[1],encoding="utf-8"); f.seek(int(sys.argv[2])); '+
+   'part=f.read(int(sys.argv[3])); cursor=str(f.tell()); end=not f.read(1); f.close(); '+
+   'print(json.dumps([part,cursor,end],ensure_ascii=False))';
+  let cursor='0', limit=16384;
+  for(;;){
+   const raw=await shell('python3 -I -c '+quote(code)+' '+quote(p)+' '+cursor+' '+limit,limit===4096?9000:24000);
+   let frame;
+   try{frame=JSON.parse(raw)}catch(err){
+    // A host with a smaller output budget can retry this same position.
+    if(limit===4096)throw err;
+    limit=4096;continue;
+   }
+   if(!Array.isArray(frame)||frame.length!==3)throw Error('invalid local text frame');
+   const [piece,next,end]=frame;
+   if(typeof piece!=='string'||typeof next!=='string'||!/^\d+$/.test(next)||typeof end!=='boolean'||
+      (!end&&(!piece||next===cursor)))throw Error('invalid local text frame');
    data.push(piece);if(end)return data.join('');
+   cursor=next;
   }
  };
  const modules=await Promise.all(['ledger-bridge.cjs','ledger-host.cjs','ledger-writer.cjs','ledger-alert-host.cjs'].map(async (n,i)=>{
@@ -242,6 +256,11 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    plan.detail=lines.join('\n');
   }
   if(first.status==='checked')policyStamp=stamp;
+  const evidenceReady=first.status==='checked'&&(!first.alerts||first.alerts.status==='checked')&&
+   ['other','next'].includes(first.command)&&!titleHint&&!context.quoted&&
+   !context.inEnvelope&&!context.awaitingNumber&&!context.stop&&!transition&&!acting&&!input.pending&&
+   origin.kind==='manual'&&origin.designatedOwner===input.who&&origin.conversationUrl===input.url&&
+   !origin.test&&!origin.revoked&&!origin.stopped&&!origin.appointment;
   const active=first.command==='overview'?'overview':['next','directory'].includes(first.command)?'next':'check';
   let seen=[...previous];
   const next=async last=>{
@@ -253,7 +272,8 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   const eligible=priorityOwner===true&&!transition&&!acting&&!titleHint&&!input.pending&&
    !input.confirmedUrl&&origin.conversationUrl===input.url&&!origin.appointment&&
    ![origin,context].some(o=>o.quoted||o.inEnvelope||o.awaitingNumber||o.test||o.stop||o.stopped||o.revoked||o.readOnly);
-  return module.exports.session({first:initial,started,next,plan,review,eligible,priority});
+  return module.exports.session({first:initial,started,next,plan,review,eligible,priority,
+   evidence:evidenceReady?keys=>evidence(keys,stamp):null});
  }
   // A preview is read-only. The sender explicitly reviews and submits
   // its request via apply, subject to the usual lease and delivery checks.
@@ -342,6 +362,12 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   const cmd='node --experimental-sqlite --disable-warning=ExperimentalWarning '+quote(pkg.codeDir+'/chat-step.cjs')+
    " <<'POST'\n"+JSON.stringify({scope,permit,delivery,event})+"\nPOST";
   return JSON.parse(await shell(cmd));
+ }
+ async function evidence(keys,stamp){
+  const r=await host.inspectTurn({...input,purpose:'evidence',stamp,evidenceKeys:keys,inline:true});
+  const result=r.inline??JSON.parse(await readText(r.path));
+  if(result.status!=='checked'||!result.path||!result.digest)throw Error('原文の再照合が必要');
+  return result;
  }
  return {efficiency:period=>host.efficiency({...input,period}),directoryPermit,successorRecovery,postStep,seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
   ...module.exports.outbox(host,input,onHandoverDelivery,()=>policyStamp),
@@ -510,7 +536,7 @@ module.exports.commandInput=function commandInput(value,who){
 
 // One session per actual user message. No message body grants permission.
 // The private snapshot is never replaced by a displayed, abbreviated copy.
-module.exports.session=function session({first,started,next,plan,review,eligible=false,priority,now=Date.now}){
+module.exports.session=function session({first,started,next,plan,review,eligible=false,priority,evidence,now=Date.now}){
  const directoryOnly=first.command==='directory'&&plan.access==='directory';
  const canReceive=directoryOnly||first.command==='next'&&plan.access==='owner';
  function select(value){
@@ -617,6 +643,12 @@ module.exports.session=function session({first,started,next,plan,review,eligible
   }catch(e){closed=true;throw e}finally{busy=false}
  }
  return {version:plan.version,detail:plan.detail,view:view(),receive,record,after,end,
+  async evidence(keys){
+   ensure();
+   if(!evidence||current.alerts&&current.alerts.status!=='checked')throw Error('現任の通常確認が必要');
+   busy=true;
+   try{return await evidence(keys)}finally{busy=false}
+  },
   get priorityEligible(){return priorityEligible()},
   priorityOpen:data=>one(data,false),priorityReceive:data=>one(data,true),
   proof:()=>({cursor:current.cursor,owner:canReceive,processed,closed})};

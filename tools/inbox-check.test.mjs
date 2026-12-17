@@ -233,3 +233,36 @@ test('旧1と改1の混在。固定IDと原文を照合し、受領済み0件表
  await assert.rejects(f.open(),/sender key/);
  assert.deepEqual(readFileSync(path),before);
 });
+
+test('evidence returns exact received and own sent originals only to the active office',async t=>{
+ const {view}=await import('./turn-view.mjs');
+ const {default:policy}=await import('./project-policy.cjs');
+ const f=fixture(t);
+ const parameters=keys=>{
+  const proof=(id,path)=>({...f.meta[id],path,sha256:hash(readFileSync(path))});
+  return {purpose:'evidence',privateDir:f.dir,base:proof('idx',f.ip),tree:proof('org',f.tp),
+   ledger:proof(a,f.path(a)),pins:{idx:'idx',org:'org'},ownerId:a,who:a,url:f.url,
+   source:{kind:'manual',designatedOwner:a,conversationUrl:f.url},
+   stamp:policy.current().stamp,evidenceKeys:keys};
+ };
+ f.send();
+ await assert.rejects(view(parameters([k])),/指定便/);
+ f.ack();
+ f.apply(a,{action:'send',data:{caseId:'DEV-888',number:2,to:[b],subject:'回答',body:'返信の原文',parents:[k]}});
+ const second='DEV-888/2',s=parameters([second,k]);
+ const first=await view(s);
+ const raw=readFileSync(first.path,'utf8'),entries=JSON.parse(raw).entries;
+ assert.equal(hash(raw),first.digest);
+ assert.deepEqual(entries.map(r=>[r.key,r.received,r.sentCopy,r.parents]),[[k,true,false,[]],[second,false,true,[k]]]);
+ for(const r of entries)assert.equal(hash(r.original),r.digest);
+ assert.equal(entries[0].original,bind(a,f.path(a)).read(k).original);
+ assert.equal(first.same,false);
+ assert.deepEqual(await view(s),{...first,same:true});
+ await assert.rejects(view({...s,ledger:{...s.ledger,sha256:'0'.repeat(64)}}));
+ for(const keys of [[],[k,k],[k,'DEV-888/3'],['../../file'],[null]])await assert.rejects(view(parameters(keys)));
+ for(const key of ['ownerId','url','stamp'])await assert.rejects(view({...s,[key]:'wrong'}));
+ for(const source of [{}, {...s.source,kind:'scheduled'}, {...s.source,conversationUrl:f.idx().departments[1].url},
+  {...s.source,revoked:true},{...s.source,test:true},{...s.source,acting:true}]){
+  await assert.rejects(view({...s,source}));
+ }
+});

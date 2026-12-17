@@ -182,3 +182,14 @@ const result = await adapter.exports({tools, ready, binding, origin, privateDir}
 ```
 
 アダプターは当該版の turn.cjs で読取専用の resume 照会を2回行い、各回に GitHub で実装版と共通 main を確認する。照会前と保存前の担当記録、既存資料、2回の観測に差があれば更新しない。照合に用いる作業ファイルは非公開の一時領域に置き、処理後に取り除く。
+
+## 自部署の専門SQLiteの構成・件数の確認
+
+担当部署が既存手順で取得し、固定ID・実版・所有関係を照合した自部署のスナップショットで使う。実行元が開いている読取専用接続と、確認したい表名だけを `tools/development/specialist_inventory.py` の `inventory` に渡す。業務台帳の受信や案件照合は従来の部署用入口を使う。
+
+```python
+checkpoint, report = inventory(connection, source_id=verified_id, version=verified_version,
+                               tables=approved_tables, previous=previous_checkpoint)
+```
+
+初回の `previous_checkpoint` は `None`。同じ担当の非公開作業先に checkpoint を保持し、次回の比較に使う。report は指定した通常表の列名・型・必須指定・主キー順・隠し列フラグの変化、前回から消えた表、見つからない表を返す。件数も必要な用途では初回から `count_rows=True` を指定する。同じ行数の本文変更、制約式、索引やトリガーの変更はこの結果の判定範囲外。保存後の原本照合や復元検査は各DBの既存手順で行う。対象表や件数モードを変更したときは新しい比較を開始する。
