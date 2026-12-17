@@ -1,6 +1,7 @@
 // Work host only. Code and settings come from the verified checkout and
 // the caller. No envelope, display result or checkpoint is a write permit.
 module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,chatPost}){
+ const directory=typeof directoryText==='undefined'?require('./directory-text.cjs'):directoryText;
  const slot='kuranoe.turn';
  const copy=x=>JSON.parse(JSON.stringify(x));
  const same=(x,y)=>JSON.stringify(x)===JSON.stringify(y);
@@ -221,8 +222,10 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted:wasQuoted,inEnvelope,compact=false,handover=false,stop=false,readOnly=false}]=data;
     const msg=typeof input==='string'?input.trim():'';
     const quoted=!!wasQuoted||msg.startsWith('【自動連絡');
-    const brief=!!(handover===true||origin?.succession||binding?.titleHint||msg==='完了せり')&&!quoted&&!inEnvelope;
-    state=copy({revision,taskNotice:msg.startsWith('【自動連絡'),brief,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:open.commandInput?open.commandInput(msg,binding?.who):(binding?.who==='取締役会'&&msg.length<=360&&(msg.endsWith('スレ、引継いたします。更新願います。')||msg.endsWith('スレ、新規着任いたします。更新願います。'))||msg.length<=12||(msg.length===13&&msg.endsWith('。')))?msg:'',
+    const brief=!!(handover===true||origin?.succession||binding?.titleHint||directory.isReply(msg))&&!quoted&&!inEnvelope;
+    const bounded=msg.length<=12||msg.length===13&&msg.endsWith('。')||binding?.who==='取締役会'&&directory.parse(msg);
+    const message=open.commandInput?open.commandInput(msg,binding?.who):bounded?msg:'';
+    state=copy({revision,taskNotice:msg.startsWith('【自動連絡'),brief,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message,
      context:{stamp,awaitingNumber,quoted,inEnvelope,...(stop?{stop:true}:{}),...(readOnly?{readOnly:true}:{}),
       ...(!msg||/^(?:[0-9０-９]+|[一二]|順次進行)[。．、.,，｡､]?(?:[ \t　]*\/\/[^\n]*)?$/u.test(msg)?{priorityBlocked:true}:{})}},seen:previous,receipts:[]});
     await connect();
@@ -615,7 +618,11 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   successorRecovery:(data={mode:'inspect'})=>run('successorRecovery',copy(data)),
   successor:options=>flow.successor(options),discover:(adapter,options)=>flow.discover(adapter,options),
   publication:(key,options={})=>run('publication',{...options,key}),
-  chat:browser=>chatPost(browser),directoryPermit:facts=>run('directoryPermit',copy(facts)),postStep:data=>run('postStep',copy(data)),
+  chat:(browser,tab)=>chatPost(browser,tab,async permit=>{
+   const fresh=await run('directoryPermit',copy(permit.facts));
+   return fresh.status==='ready'&&same(fresh.permit,permit);
+  }),
+  directoryPermit:facts=>run('directoryPermit',copy(facts)),postStep:data=>run('postStep',copy(data)),
   programs:async(query='',offset=0,limit=30)=>{
    if(!/^[a-f0-9]{40}$/.test(revision)||!/^[-a-zA-Z0-9_./]+$/.test(repo)||repo.startsWith('-'))throw Error('unverified checkout');
    const payload=JSON.stringify({query,offset,limit});

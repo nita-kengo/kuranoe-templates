@@ -1,10 +1,11 @@
-// handover-reviewed ff506286bbb38424a38fa123480cbedfb174c2fcceddcdcab29d84d7b9fc84fe
+// handover-reviewed d4f4bd2d70b8c16bf6a70a1fa86076510ba2e26105b653dfe4f3067999620926
 // Loaded from the same verified commit as turn-call. Every observation comes
 // from the host. Nothing here accepts a task, a receipt or a chat as a permit.
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const copy=x=>JSON.parse(JSON.stringify(x));
 // The private bundle injects the same committed classifier as Node uses.
 const {isAuxiliary}=typeof taskOrigin==='undefined'?require('./task-origin.cjs'):taskOrigin;
+const directory=typeof directoryText==='undefined'?require('./directory-text.cjs'):directoryText;
 function taskContext(info){
  const {binding:b,origin,taskRegistry}=info,h=origin?.succession??info,o=h.observation;
  const task=(url,metadata)=>isAuxiliary(b?.who,url,metadata,taskRegistry);
@@ -101,7 +102,7 @@ function notification(origin,reviewerUrl,key){
  const scoped=u=>u.replace('/c/','/g/'+project+'/c/');
  if(origin.designatedOwner==='取締役会'||!direct.test(reviewerUrl)||reviewerUrl===origin.conversationUrl)return null;
  return {key:key+':handover-to-board',source:scoped(origin.conversationUrl),url:scoped(reviewerUrl),
-  body:successor+'スレ、引継いたします。更新願います。'};
+  body:directory.request(successor)};
 }
 async function run({state,turn,step,data,reopen,guard}){
  const {binding,origin,context}=state.options,h=origin?.succession;

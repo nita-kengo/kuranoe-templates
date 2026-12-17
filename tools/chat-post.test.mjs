@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import chatPost from './chat-post.cjs';
+import directory from './directory-text.cjs';
 import openTurn from './turn.cjs';
 const base='https://chatgpt.com/g/g-p-'+'a'.repeat(32);
 const path=n=>base+'/c/00000000-0000-0000-0000-'+String(n).padStart(12,'0');
@@ -10,9 +11,9 @@ function fixture(){
  const waiting=new Promise(r=>started=r);
  const pending=new Promise(r=>wake=r);
  const x={waiting,wake,history:[],calls:0,opens:0,busy:false,draft:'',title:permit.title};
- const box={waitFor:async()=>{},innerText:async()=>x.draft,fill:async text=>{x.draft=text;x.onFill?.()},isEnabled:async()=>true};
+ const box={isVisible:async()=>!x.hidden,waitFor:async()=>{x.hidden=false},innerText:async()=>x.draft,fill:async text=>{x.draft=text;x.onFill?.()},isEnabled:async()=>true};
  const stop={isVisible:async()=>x.busy,waitFor:async opts=>{started();if(x.onWait)return x.onWait(opts);if(x.timeout)throw Error();await pending;x.busy=false}};
- const send={waitFor:async()=>{},isEnabled:async()=>true,click:async()=>{
+ const send={isVisible:async()=>true,waitFor:async()=>{},isEnabled:async()=>true,click:async()=>{
   assert(!x.busy);x.calls++;
   if(!x.noPost)x.history.push(x.draft);
   x.draft='';
@@ -20,7 +21,7 @@ function fixture(){
  }};
  const tab={url:async()=>x.url,title:async()=>x.title,goto:async url=>{x.url=url.replace('/c/','-example/c/')},
   playwright:{getByRole:(role,{name})=>role==='textbox'?box:name==='Stop'?stop:send,
-   domSnapshot:async()=>x.history.map(s=>'- heading "You said:" [level=4]\n    - generic: '+s+'\n    - heading "ChatGPT said:" [level=4]\n    - paragraph: '+permit.body).join('\n'),
+   domSnapshot:async()=>x.history.map(s=>'- heading "You said:" [level=4]\n    - generic: '+s.split('\n').join('\n    - paragraph: ')+'\n    - heading "ChatGPT said:" [level=4]\n    - paragraph: '+permit.body).join('\n'),
    getByText:()=>({waitFor:async()=>{}})}};
  x.tab=tab;
  x.submit=chatPost({tabs:{new:async()=>{x.opens++;return tab}}});
@@ -251,10 +252,11 @@ test('掲載前の定型依頼は照合済みの本人指定名のみ。入力�
  delete x.input.delivery;delete s.resume;
  s.founder=true;
  Object.assign(p,{key:'DEV-033/12:appointment-to-board',policy:'R16',direction:'appointment',purpose:'appointment',
-  delivered:true,facts:{owner:s.owner,key:'DEV-033/12'},body:s.owner+'スレ、新規着任いたします。更新願います。'});
+  delivered:true,facts:{...boardPermit('handover').facts,owner:s.owner,key:'DEV-033/12'},body:directory.request(s.owner,true)});
  assert.equal(x.open().reason,'directory_evidence');
  s.directoryChecked=true;
- assert.equal(step({...x.input,permit:{...p,body:'他'+p.body}}).reason,'founder');
+ assert.equal(step({...x.input,permit:{...p,body:p.body.split('\n')[0]}}).reason,'founder');
+ assert.throws(()=>step({...x.input,permit:{...p,body:'他'+p.body}}),/invalid/);
  const fill=x.fill(),c=x.click(fill.token);
  assert.equal(c.action,'click_once');assert(!x.click(fill.token).action);
  assert.equal(x.run('verify',c.token,{users:6,matches:1,lastUser:p.body}).status,'posted');
@@ -393,5 +395,100 @@ test('本人欄が3件のまま移動しても投稿を検出し、15秒の待�
   assert.equal(r.type,'posted');assert.equal(r.body,task.body);assert.equal(r.matches,1);
   assert.equal(waited,delayed);assert.equal(x.history.length,3);assert.equal(x.calls,1);
   assert.equal((await submit.series({...task,token:'c'})).reason,'duplicate');
+ }
+});
+
+function boardPermit(direction){
+ const key='DEV-033/34',reply=direction==='response',source=permit.source,url=permit.url;
+ const facts={key,owner:'担当',requester:'担当',title:permit.title,project:base.split('/').at(-1),
+  source,url,historyClear:true,identityChecked:true,allowed:true};
+ return {...permit,key:key+(reply?':board-response':':handover-to-board'),policy:'R16',direction,facts,
+  ...(reply?{purpose:'response',published:true,body:directory.reply}:{body:directory.request(facts.owner)})};
+}
+test('R16 引継ぎの二行を一投稿で照合し、改変・重複・汎用の複数行を拒否する',async()=>{
+ const x=fixture(),p=boardPermit('handover'),delivery={status:'delivered',key:p.facts.key,post:p};
+ assert.throws(()=>x.submit({...permit,body:p.body}));
+ assert.throws(()=>x.submit({...p,body:p.body+'追記'}));
+ assert.throws(()=>x.submit({...p,body:p.body.replace('1回','2回')}));
+ assert.equal(await x.submit.handover(delivery,p).done,'posted');
+ assert.deepEqual(x.history,[p.body]);
+ for(const previous of [p.body,p.body.split('\n')[0]]){
+  const seen=fixture();seen.history.push(previous);
+  assert.equal(await seen.submit.handover(delivery,p).done,'already_visible');
+  assert.equal(seen.calls,0);
+ }
+});
+test('R16 更新完了せりは5分超・非表示・入力後の再ロックを越えて一度だけ投稿',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1000000});
+ const x=fixture(),p=boardPermit('response');
+ let checks=0,waits=0,fills=0;
+ x.hidden=true;x.busy=true;
+ x.onWait=({timeoutMs})=>{
+  waits++;t.mock.timers.tick(timeoutMs);
+  if(waits<=40)throw Error('Timeout exceeded');
+  x.busy=false;
+ };
+ x.onFill=()=>{fills++;x.busy=true};
+ const options={recheck:async()=>{checks++;return true}};
+ const ticket=x.submit(p,options);
+ assert.equal(await ticket.done,'posted');
+ assert.equal(waits,42);assert.equal(fills,1);assert.equal(checks,2);
+ assert.equal(x.submit(p,options),ticket);assert.deepEqual(x.history,['更新完了せり']);
+});
+test('R16 待機中の旧・新の返信、転送先変更、取消、既存下書き、失効を保護する',async()=>{
+ for(const [mode,want] of [['旧','already_visible'],['既報','already_visible'],['移動','wrong_target'],
+  ['取消','cancelled'],['下書き','draft'],['失効','review']]){
+  const x=fixture(),p=boardPermit('response');
+  x.busy=true;
+  const ticket=x.submit(p,{recheck:async()=>mode!=='失効'});
+  await x.waiting;
+  if(mode==='旧'||mode==='既報')x.history.push(mode==='旧'?'完了せり':p.body);
+  if(mode==='移動')x.url=path(3);
+  if(mode==='取消')ticket.cancel();
+  if(mode==='下書き')x.draft='編集中';
+  x.wake();
+  assert.equal(await ticket.done,want);assert.equal(x.calls,0);
+ }
+});
+
+function responseSession(t){
+ const x=split(t);
+ delete x.input.delivery;
+ const p=boardPermit('response');
+ x.input.permit=p;
+ const s=x.input.scope;
+ Object.assign(s,{owner:'取締役会',directoryChecked:true,acting:false});
+ Object.assign(s.resume,{who:s.owner,current:true});
+ const screen={...x.live,legacyVisible:false,busy:false,enabled:true,draft:''};
+ return {p,open:x.open,observe:(event,extra)=>x.run(event.nextEvent||'observed',event.token,{...screen,...extra})};
+}
+test('R16 分離画面で待機・再接続・再ロック中も入力と送信は各1回',t=>{
+ t.mock.timers.enable({apis:['Date'],now:1000000});
+ const {open,observe,p}=responseSession(t);
+ const a=open();
+ const b=observe(a,{busy:true,visible:false,draft:null,enabled:false});
+ assert.equal(b.action,'wait');assert.equal(b.nextEvent,'observed');
+ t.mock.timers.tick(900000);
+ const resumed=open();
+ assert.equal(resumed.action,'wait');assert.notEqual(resumed.token,b.token);
+ assert.equal(observe(b).status,'stopped');
+ const c=observe(resumed,{enabled:false});
+ assert.equal(c.action,'wait');
+ const fill=observe(c);
+ assert.equal(fill.action,'fill');
+ const wait=observe({...fill,nextEvent:'filled'},{draft:p.body,sendEnabled:false});
+ assert.equal(wait.action,'wait');assert.equal(wait.nextEvent,'filled');
+ const click=observe(wait,{draft:p.body,sendEnabled:true});
+ assert.equal(click.action,'click_once');
+ assert.equal(open().reason,'verify_only');
+ assert.equal(observe(wait,{draft:p.body,sendEnabled:true}).status,'stopped');
+ assert.equal(observe({...click,nextEvent:'verify'},{users:6,matches:1,lastUser:p.body}).status,'posted');
+});
+test('R16 分離画面の待機後も別宛先・操作不明・旧返信・下書きを保護する',t=>{
+ for(const [extra,want] of [[{url:path(3)},'stopped'],[{legacyVisible:true},'already_visible'],
+     [{legacyVisible:undefined},'stopped'],[{draft:'下書き'},'stopped'],[{matches:1},'already_visible']]){
+  const {open,observe}=responseSession(t);
+  const wait=observe(open(),{busy:true});
+  assert.equal(observe(wait,extra).status,want);
  }
 });

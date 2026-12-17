@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import policy from './project-policy.cjs';
+import directory from './directory-text.cjs';
 const path=file=>resolve(import.meta.dirname,file);
 const read=file=>readFileSync(path(file),'utf8').replaceAll('\r\n','\n');
 const code='handover-flow.cjs',test='handover-flow.test.mjs';
@@ -13,11 +14,11 @@ const contract=/^\/\/ handover-reviewed [0-9a-f]{64}$/m;
 const sections={
  'PROJECT-RULES.md':['R01 ','R02 ','R04 ','R08 ','R12 ','R14 ','R16 ','R17 ','R19 ','R20 ','R10 ','R21 ','R22 '],
  'WORK-LEDGER.md':['自部署台帳の事前移行','送信元別採番の照合','順次進行','DEV-048 便37','廃止部門の送り状','担当リポジトリの照合','組織図と索引の自動同期','担当の引継ぎと検証','取締役会自身のスレ交代',
-  '「次」の短い共通入口','新スレの直通URL','権限移行前の未確定送信','分離環境の直接投稿','新設部門の登録','定型往復の継続許可','組織図の即時更新','担当記録と復元','改名通知'],
+  '「次」の短い共通入口','新スレの直通URL','権限移行前の未確定送信','チャット直接投稿','分離環境の直接投稿','新設部門の登録','定型往復の継続許可','組織図の即時更新','担当記録と復元','改名通知'],
  'SENDER-MIGRATION.md':['旧索引のまま各部署で事前移行する','ホストからの接続'],
- '../COMMON-DEVELOPMENT.md':['省略コマンドと業務改善室の順次進行','3. 受信箱に記載する運用手順と書式','ThreadDeckの宛先同期','新環境で開発スレと受信箱を立ち上げる','DEV-048　引き継ぎ・組織図点検・送信結果の確認'],
- '../START-HERE.md':['省略コマンドと台帳の事前移行','4. 最初の1往復を試す','新しい部門・アプリを追加するとき','担当を継ぐ場合の最初の確認','DEV-048　複数の変更をまとめる'],
- '../BACKUP-RESTORE.md':['順次進行とヘルプの復元','優先受領の復元確認','部署別台帳の世代保存と切戻し','スレ交代・部門新設の復旧'],
+ '../COMMON-DEVELOPMENT.md':['組織図の更新を依頼する定型文','省略コマンドと業務改善室の順次進行','3. 受信箱に記載する運用手順と書式','ThreadDeckの宛先同期','新環境で開発スレと受信箱を立ち上げる','DEV-048　引き継ぎ・組織図点検・送信結果の確認'],
+ '../START-HERE.md':['担当リポジトリの確認（DEV-033）','省略コマンドと台帳の事前移行','4. 最初の1往復を試す','新しい部門・アプリを追加するとき','担当を継ぐ場合の最初の確認','DEV-048　複数の変更をまとめる'],
+ '../BACKUP-RESTORE.md':['担当リポジトリの確認（DEV-033）','順次進行とヘルプの復元','優先受領の復元確認','部署別台帳の世代保存と切戻し','スレ交代・部門新設の復旧'],
  '../AGENTS.md':['スレ交代手順を改訂するとき']
 };
 function section(src,name){
@@ -34,20 +35,26 @@ export function fingerprint(get=read){
  });
  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
-const files=[code,test,'turn.cjs','turn-call.cjs','chat-post.cjs','ledger-lanes.mjs',
- 'ledger-lanes.test.mjs','chat-post.test.mjs','project-policy.test.mjs','WORK-LEDGER.md'];
-function line(get){
- const hits=[...section(get('PROJECT-RULES.md'),'R16 ').matchAll(/交代時は「([^」]+)」/gu)];
- assert.equal(hits.length,1,'R16 交代時の文面を確認');
- const s=hits[0][1];
- // A literal only. Do not let Markdown introduce JS syntax, controls or markup.
- assert(/^スレ、[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー、。]{1,100}$/u.test(s),'定型文を個別に確認');
- assert.equal(policy.directoryCaller('確認用'+s),'確認用','取締役会の受信判定を修正');
- return s;
+function checkMessages(get){
+ const rule=section(get('PROJECT-RULES.md'),'R16 ');
+ const helper=get('directory-text.cjs');
+ for(const initial of [false,true]){
+  const message=directory.request('〈正式名〉',initial);
+  const [first,second]=message.split('\n');
+  const suffix=first.slice('〈正式名〉'.length);
+  assert(rule.includes((initial?'新設時':'交代時')+'は「'+suffix+'」')&&rule.includes('二行目「'+second+'」'),'R16 文面');
+  assert(helper.includes(suffix)&&helper.includes(second),'交代文の更新漏れ');
+  for(const file of ['WORK-LEDGER.md','../COMMON-DEVELOPMENT.md'])
+   assert(get(file).includes(initial?first:message),'交代文の更新漏れ '+file);
+  assert.equal(policy.directoryCaller(message),'〈正式名〉','取締役会の受信判定を修正');
+ }
+ for(const f of [code,'turn.cjs','turn-call.cjs','ledger-lanes.mjs','chat-post.cjs','chat-step.cjs','project-policy.cjs','turn-bundle.py'])
+  assert(get(f).includes('directory-text.cjs'),'共通の定型文を使用 '+f);
+ assert(rule.includes('「'+directory.reply+'」だけを一度送信'),'R16 返信');
 }
 export function checkHandover(get=read){
- const suffix=line(get),stamp='// handover-reviewed '+fingerprint(get);
- for(const file of files)assert(get(file).includes(suffix),'交代文の更新漏れ '+file);
+ checkMessages(get);
+ const stamp='// handover-reviewed '+fingerprint(get);
  for(const file of [code,test])assert.equal(get(file).match(contract)?.[0],stamp,'交代手順と実装・試験を再照合 '+file);
  return stamp;
 }
@@ -73,10 +80,8 @@ export function checkBase(){
  checkRevision(f=>git('show',b+':tools/'+f));
 }
 function sync(){
- const suffix=line(read),old=read(code).match(/body:successor\+'(スレ、[^'\n]+)'/)?.[1];
- assert(old,'既存文面を確認');
+ checkMessages(read);
  const pending=new Map(),get=f=>pending.get(f)??read(f);
- for(const f of files)pending.set(f,read(f).replaceAll(old,suffix));
  const stamp='// handover-reviewed '+fingerprint(get);
  for(const f of [code,test])pending.set(f,get(f).replace(contract,stamp));
  checkHandover(get);

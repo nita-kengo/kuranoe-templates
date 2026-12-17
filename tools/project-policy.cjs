@@ -3,6 +3,7 @@
 'use strict';
 const fs=require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
 const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
+const directory=require('./directory-text.cjs');
 const sourceName='PROJECT-RULES.md';
 const read=()=>fs.readFileSync(path.join(__dirname,sourceName),'utf8');
 const check=(ok,where)=>{if(!ok)throw Error('正本参照・自動処理停止 '+where)};
@@ -11,7 +12,7 @@ const required=['名乗りを最初の一文 見出しより先に 現行担当�
  '着手前 停止・範囲指定','追加の「次」は不要','設定先ごと 非公開 新規スレ','受付状況 自動デバッガ 返送漏れ',
  '現行URL リンク未確認','版・ハッシュ 代理受領 旧Google文書 未確定','単独 選択','全担当分 読み取り専用 0件扱いしない 事前移行の進捗 未確認',
  '3案件 必須返信','回答前 未確認 月別受領履歴 現在のタスクに具体的に役立ち、かつ優先度が高い 自部署宛て 両方の理由 1便ずつ priorityOpen priorityReceive 受領と内容の確認に限り','単独 送り状本文','登録順 返信全文 保留 現任 自部署の台帳だけを事前移行 版指定で保存・再読 従来の案件別採番','受領履歴 追加分',
- '予約 再読 未送信 下書き 継続して許可する 都度確認せず 停止・取消 完了せり lanes.schema=1 lanes.schema=2 senderMode.schema=1 senderMode.phase=active DEV-033 案件と送信元ごと 通常書き込みを禁止 親便のキー全体','初回 専用スレ 重複登録 会話一覧 会話ID・正式名・本人発言 確認中 既存届は再送しない 独立して照合','未反映 正本','代理受領 本人判断待ち 凍結解除',
+ '予約 再読 未送信 下書き 継続して許可する 都度確認せず 停止・取消 更新完了せり 書き込めるまで待つ lanes.schema=1 lanes.schema=2 senderMode.schema=1 senderMode.phase=active DEV-033 案件と送信元ごと 通常書き込みを禁止 親便のキー全体','初回 専用スレ 重複登録 会話一覧 会話ID・正式名・本人発言 確認中 既存届は再送しない 独立して照合','未反映 正本','代理受領 本人判断待ち 凍結解除',
  'turn.begin 正本 〈組織図ID〉 〈索引ID〉','単独発言 順次進行 自室の台帳だけを事前移行 最新の「1」を一度取得 未受領0件を含む 業務改善室自身 凍結中の部署 表示順 10分以上 再送せず','単独発言 コマンド --help --? 判定表'];
 const byId=n=>'R'+String(n).padStart(2,'0');
 const stages={R01:'role',R21:'series',R22:'help',R09:'overview',R13:'next',R12:'start/end',R15:'after',R19:'protect',R14:'receive',R16:'send',R10:'read-only',R08:'bind'};
@@ -105,7 +106,7 @@ function compile(source){
   priorityReceipt:{rule:'R12',command:'other',scope:'one-owned-letter',requires:['usefulness','urgency']},
   permissions:{series:'series',help:'read',directory:'directory',overview:'read',next:'owner',other:'notify',selection:'notify'},stop:'正本参照',resume:'検証済み同版一式'};
  const cards=Object.fromEntries([...new Set(scopes)].filter(s=>s!=='常時').map(s=>[s,rulesFor(s)]));
- const runtime=Object.fromEntries(['project-policy.cjs','turn-call.cjs','turn.cjs','turn-view.mjs','thread-inbox.mjs','ledger-host.cjs']
+ const runtime=Object.fromEntries(['project-policy.cjs','directory-text.cjs','turn-call.cjs','turn.cjs','turn-view.mjs','thread-inbox.mjs','ledger-host.cjs']
   .map(file=>[file,sha(fs.readFileSync(path.join(__dirname,file)))]));
  const hashes={source:sha(source),runtime,prompt:sha(prompt),
   program:sha(JSON.stringify(program)),cards:sha(JSON.stringify(cards)),trace:sha(JSON.stringify(trace))};
@@ -123,7 +124,7 @@ const GRAMMAR={
  "R13": "bfa813d897d98dda7944de52b8a82422577b863eb9e40f19b3baed4e47b14a55",
  "R14": "523f0296e63efb976a99e1143ceef5bf57343cf91cfdbf5c126fe94124fe8762",
  "R15": "e12dc460730adbcd64af614f51f8bb5f6da4cf9a71a092bd6885207ce8b2ab2c",
- "R16": "cdc5e7a42e8175a5b29855de59f2d50d717970b91d91e571a85e162013ccb1cb",
+ "R16": "0c6ffdc1a83bfed05e972a754e6388d842cd67d48d2bf145b6951a9021e5395b",
  "R19": "d6785e7effb0036b8447ef2fc860d216d4bd5f336a4509dd94ef19541db88edc"
 };
 function verify(bundle,source){
@@ -135,8 +136,7 @@ function verify(bundle,source){
 function isTaskNotice(text){return typeof text==='string'&&text.trimStart().startsWith('【自動連絡')}
 function directoryCaller(text){
  if(typeof text!=='string'||isTaskNotice(text))return null;
- const name=/^([^。！？!?「」『』\x00-\x1f\x7f]{1,160})スレ、(?:引継|新規着任)いたします。更新願います。$/u.exec(text.trim())?.[1];
- return name&&name===name.trim()?name:null;
+ return directory.parse(text.trim())?.name??null;
 }
 function classify(policy,input,{awaitingNumber=false,quoted=false,inEnvelope=false,who}={}){
  if(quoted||inEnvelope||typeof input!=='string'||isTaskNotice(input))return 'other';

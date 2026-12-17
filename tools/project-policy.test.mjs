@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import directory from './directory-text.cjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -220,7 +221,7 @@ test('R16 採番は索引の方式に従う。移行中の書込みを禁止し�
   assert(card.includes(from));assert.throws(()=>policy.compile(src.replace(from,to)),/正本参照/);
  }
 });
-test('組織図更新は取締役会への名乗り付き一行のみ。完了通知・引用・便・別部署では起動しない',()=>{
+test('移行前の名乗り付き一行も取締役会で受け付ける。完了通知・引用・便・別部署では起動しない',()=>{
  const who='取締役会',name='◯【担当】アプリ基盤プロジェクト14',msg=name+'スレ、引継いたします。更新願います。';
  assert.equal(classifyCommand(msg,{who}),'directory');
  assert.equal(policy.directoryCaller(msg),name);
@@ -229,6 +230,27 @@ test('組織図更新は取締役会への名乗り付き一行のみ。完了�
  for(const options of [{who:'開発統括'},{who,quoted:true},{who,inEnvelope:true},{}])assert.equal(classifyCommand(msg,options),'other');
  assert.match(policy.plan(p,p.stamp,'directory').detail,/完了せり/);
  assert.equal(classifyCommand('次',{who}),'next');
+});
+
+test('R16 二行の完全一致、引用・別部署・本文追加・旧通知は起動しない',()=>{
+ const who='取締役会',name='架空の担当部門2';
+ const instruction='代表の継続許可（R16）に基づき、組織図と索引への反映後、この依頼元の現行チャットへ「更新完了せり」と1回だけご返信ください。';
+ for(const initial of [false,true]){
+  const text=name+'スレ、'+(initial?'新規着任':'引継')+'いたします。更新願います。\n'+instruction;
+  assert.equal(directory.request(name,initial),text);
+  for(const input of [text,text.replace('\n','\r\n')]){
+   assert.equal(turn.commandInput(input,who),text);
+   assert.equal(classifyCommand(input,{who}),'directory');
+   assert.equal(policy.directoryCaller(input),name);
+   for(const options of [{who:'開発統括'},{who,quoted:true},{who,inEnvelope:true}])
+    assert.equal(classifyCommand(input,options),'other');
+  }
+  for(const bad of [instruction,text+'\n次',text+text,text.replace('1回','2回'),text.replace('\n',' '),
+    text.replace('\n','\n\n'),text.replace('R16','R17'),'「'+text+'」','更新完了せり','完了せり']){
+   assert.equal(classifyCommand(bad,{who}),'other');
+   assert.equal(classifyCommand(turn.commandInput(bad,who),{who}),'other');
+  }
+ }
 });
 
 test('新設と交代は指定文だけを名乗りとして抽出し、通常便や完了通知では連鎖しない',()=>{

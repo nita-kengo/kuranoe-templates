@@ -16,6 +16,7 @@ import {checkInitialSchema} from './sender-directory.mjs';
 import {verifySuccession,identify} from './handover-link.mjs';
 import {collectSample,includeSamples,periodTotals,allowReport,columns} from './efficiency.mjs';
 import policy from './project-policy.cjs';
+import directory from './directory-text.cjs';
 import {senderCodes,parseKey} from './sender-id.mjs';
 import {senderRequest,verifySenderRow} from './sender-delivery.mjs';
 import {readSenderOverview} from './sender-overview.mjs';
@@ -923,12 +924,15 @@ export function directoryPermit(s){
  assert(dest!==board.url&&[dest,board.url].every(url=>/^https:\/\/chatgpt\.com\/c\/[a-f0-9-]{36}$/.test(url)));
  const scoped=url=>url.replace('/c/','/g/'+project+'/c/');
  const source=scoped(reply?board.url:dest),url=scoped(reply?dest:board.url);
- const request=requester+(initial?'スレ、新規着任いたします。更新願います。':'スレ、引継いたします。更新願います。');
+ const request=directory.request(requester,initial);
  assert(policy.directoryCaller(request)===requester&&source===f.source&&url===f.url&&
   typeof title==='string'&&title.trim()===title&&title&&!/[\p{C}\p{Zl}\p{Zp}]/u.test(title));
- if(reply)assert(s.request===request,'reply only to the actual request');
+ if(reply){
+  const actual=directory.parse(s.request);
+  assert(actual?.name===requester&&actual.initial===initial,'reply only to the actual request');
+ }
  const direction=reply?'response':initial?'appointment':'handover';
- const permit={key:key+':'+(reply?'board-response':direction+'-to-board'),source,url,title,body:reply?'完了せり':request,
+ const permit={key:key+':'+(reply?'board-response':direction+'-to-board'),source,url,title,body:reply?directory.reply:request,
   authorized:true,policy:'R16',direction,facts:f,
   ...(reply?{purpose:'response',published:true}:initial?{purpose:'appointment',delivered:true}:{})};
  return {status:'ready',permit};
@@ -1030,8 +1034,8 @@ export function build(s){
     const registered=who==='開発統括'&&data.body.split('\n').find(l=>l.startsWith('新設照合　'));
     const title=registered?registered.split('　')[1]:
      /^(?:新設届|着任届|新設着任届)　/.test(data.subject)?data.subject.split('　').slice(1).join('　'):null;
-    boardAction=title?'取締役会の現行チャットに共通プログラムで「'+title+'スレ、新規着任いたします。更新願います。」を一度送信し投稿を確認':
-     '取締役会の現行チャットに共通プログラムで正式名に「スレ、引継いたします。更新願います。」を続けた一行を一度送信し投稿を確認';
+    boardAction='取締役会の現行チャットに共通プログラムで次の二行を一度送信し投稿を確認\n'+
+     directory.request(title||'〈正式名〉',!!title);
    }
    return {status:'finish',id,advance:finishCounter(r,c,k,id,who),key,original,digest:hash(original),...(boardAction?{boardAction}:{})};
   }

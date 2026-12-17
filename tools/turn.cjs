@@ -529,9 +529,13 @@ module.exports.commandInput=function commandInput(value,who){
   const left=text.slice(0,slash).replace(/[ \t　]+$/u,'');
   if(short(left))return left+'//';
  }
- const request=who==='取締役会'&&text.length<=360&&
-  (text.endsWith('スレ、引継いたします。更新願います。')||text.endsWith('スレ、新規着任いたします。更新願います。'));
- return request?text:'';
+ if(who!=='取締役会'||text.length>500)return '';
+ const directory=typeof directoryText!=='undefined'?directoryText:
+  typeof require==='function'?require('./directory-text.cjs'):null;
+ // A standalone entry has no bundled parser. The pinned route still
+ // validates the complete message before selecting any directory action.
+ if(!directory)return text.includes('いたします。更新願います。')?text:'';
+ return directory.parse(text)?text.replace('\r\n','\n'):'';
 };
 
 // One session per actual user message. No message body grants permission.

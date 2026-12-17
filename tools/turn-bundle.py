@@ -119,9 +119,11 @@ def entry(repo):
     rev, main = git('rev-parse', 'FETCH_HEAD^{commit}', 'refs/remotes/origin/main^{commit}').decode().split()
     if not re.fullmatch('[a-f0-9]{40}', rev) or rev != main:
         raise ValueError('main commit required')
-    (turn, _), (call, _), (flow, _), (chat, _), (tasks, _) = committed(repo, rev, [
-        'tools/turn.cjs', 'tools/turn-call.cjs', 'tools/handover-flow.cjs','tools/chat-post.cjs','tools/task-origin.cjs'])
+    (turn, _), (call, _), (flow, _), (chat, _), (tasks, _), (directory, _) = committed(repo, rev, [
+        'tools/turn.cjs', 'tools/turn-call.cjs', 'tools/handover-flow.cjs','tools/chat-post.cjs',
+        'tools/task-origin.cjs', 'tools/directory-text.cjs'])
     print('((module)=>{const taskOrigin=((module)=>{', tasks, 'return module.exports})({});',
+          'const directoryText=((module)=>{', directory, 'return module.exports})({});',
           'const open=((module)=>{', turn, 'return module.exports})({});',
           'const flow=((module)=>{', flow, 'return module.exports})({});',
           'const chatPost=((module)=>{', chat, 'return module.exports})({});',

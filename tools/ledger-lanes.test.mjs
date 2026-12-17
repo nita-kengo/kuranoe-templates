@@ -7,6 +7,7 @@ import {mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import connect from './ledger-host.cjs';
 import writer from './ledger-writer.cjs';
 import turn from './turn.cjs';
+import directory from './directory-text.cjs';
 import {audit} from './direct-ledger.mjs';
 import {hash,init,filename,bind,jobVersion} from './work-ledger.mjs';
 import {render,directoryDigest,folder,rejectConflict} from './workspace.mjs';
@@ -1141,7 +1142,7 @@ test('組織図の即時更新は先着の一般便を保留し交代届・着�
  assert.equal((await k.record(record('DEV-899').data.records)).status,'stopped');
  assert.equal((await k.receive({[d.key]:'交代',[post.key]:'着任'})).status,'verified');
  const end=await k.end();assert.equal(end.pending,0);assert.equal(end.deferred,4);
- const again=await k.begin(name+'スレ、新規着任いたします。更新願います。',s);
+ const again=await k.begin(directory.request(name,true),s);
  assert.equal(again.command,'directory');
  assert.equal(again.pending,0);assert.equal(again.requester,name);
  const check=[{owner:lead,key:d.key,reviewer:board}];
@@ -1174,7 +1175,7 @@ test('新規着任は未掲載の新設元から予約・控え・取締役会�
  const result=await host.dispatch({...binding,announce:true});
  assert.equal(result.status,'verified');const d=result.delivery;
  assert(d.rechecked&&d.original.includes('送信元　'+name)&&d.original.includes('現行直通URL　'+url));
- assert(d.boardAction.includes(name+'スレ、新規着任いたします。更新願います。'));
+ assert(d.boardAction.includes(directory.request(name,true)));
  const entry=n=>x.map.get(n),own=()=>bind(name,entry(id).path);
  assert.equal(own().read(d.key).original,bind(board,entry(board).path).read(d.key).original);
  assert.equal((await host.dispatch({...binding,announce:true})).status,'already_sent');
@@ -1222,7 +1223,7 @@ test('依頼済みの空台帳の新設では照合通知の発信担当と、�
  const x=await setup(t),name='〇新設機器1';
  const prior=await x.mail.send('DEV-033',board,'新設照合','新設照合　'+name+'　開発統括　DEV-033/67　資料');
  assert.equal(prior.status,'verified');
- assert(prior.boardAction.includes('「'+name+'スレ、新規着任いたします。更新願います。」'));
+ assert(prior.boardAction.includes(directory.request(name,true)));
  assert(!prior.boardAction.includes('引継'));
 });
 
@@ -1315,7 +1316,7 @@ test('DEV-033 交代一括入口は再接続でも同じ原文を一度だけ届
  const moved=await f.reopen().handover(act);
  assert.equal(moved.status,'delivered',JSON.stringify(moved).slice(0,650));
  assert.equal(moved.key,'DEV-033/1');assert.equal(moved.stamps.length,2);
- assert.equal(moved.post.body,succession.successor+'スレ、引継いたします。更新願います。');
+ assert.equal(moved.post.body,directory.request(succession.successor));
  const writes=x.writes.length;
  assert.notEqual((await f.reopen().handover(act)).status,'delivered');assert.equal(x.writes.length,writes);
  assert.equal((await f.reopen().end()).pending,3);
@@ -1505,7 +1506,7 @@ test('R16 新設は配達後だけ。取締役会は受領・公開した当該�
  const d=(await host.dispatch({...binding,announce:true})).delivery;
  const facts=standingFacts(d.key,name,name,project,url,chair.url),writes=x.writes.length;
  const permit=(await get(facts)).permit;
- assert.equal(permit.body,name+'スレ、新規着任いたします。更新願います。');
+ assert.equal(permit.body,directory.request(name,true));
  assert.equal(permit.direction,'appointment');assert.equal(permit.policy,'R16');assert.equal(permit.authorized,true);
  assert.deepEqual((await get(facts)).permit,permit);
  for(const bad of [{body:'任意文'},{historyClear:false},{allowed:false},{identityChecked:false},{key:'DEV-099/1'},
@@ -1524,8 +1525,11 @@ test('R16 新設は配達後だけ。取締役会は受領・公開した当該�
  await assert.rejects(ask());await assert.rejects(get(facts));
  assert.equal((await x.host.syncDirectory({...chair,publish:true,handover:{kind:'appointment',change,notice:pre.key}})).status,'verified');
  const reply=(await ask()).permit;
- assert.equal(reply.body,'完了せり');assert.equal(reply.url,facts.source);assert(reply.published&&reply.authorized);
+ assert.equal(reply.body,'更新完了せり');assert.equal(reply.url,facts.source);assert(reply.published&&reply.authorized);
  assert.equal(reply.source,facts.url);assert.notEqual(reply.key,permit.key);
+ assert.deepEqual((await ask(permit.body.split('\n')[0])).permit,reply);
+ await assert.rejects(ask(permit.body+'追記'));
+ await assert.rejects(ask(permit.body.replace('1回','2回')));
  await assert.rejects(ask('引用'+permit.body));await assert.rejects(ask('完了せり'));
  await assert.rejects(ask(permit.body,{url:facts.url}));await assert.rejects(get(facts));
 });
@@ -1543,7 +1547,7 @@ test('R16 後継の本人指定と交代届の両原文を照合し、宛先違�
  assert.equal((await k.begin('引継ぎ',work)).status,'checked');
  const gate=await k.directoryPermit(facts);
  assert.equal(gate.status,'ready');const p=gate.permit;
- assert.equal(p.body,h.successor+'スレ、引継いたします。更新願います。');
+ assert.equal(p.body,directory.request(h.successor));
  assert.equal(p.key,d.key+':handover-to-board');
  const delivery={...d,status:'delivered',office,post:p};
  assert.equal((await k.postStep({permit:{...p,body:'変更'},delivery})).status,'stopped');
@@ -1564,7 +1568,7 @@ test('R16 取締役会の共通入口で受領直後の旧URLは拒否し、正�
  await host.takeOffice({...binding,stamp});
  const d=(await host.runWhenFree({...binding,request})).delivery;
  const facts=standingFacts(d.key,binding.who,h.successor,h.project,origin.conversationUrl,b.url,true);
- const k=await f.make(),line=h.successor+'スレ、引継いたします。更新願います。';
+ const k=await f.make(),line=directory.request(h.successor);
  const boardSettings={...settings,binding:b,origin:{kind:'manual',designatedOwner:board,conversationUrl:b.url}};
  assert.equal((await k.begin(line,boardSettings)).command,'directory');
  assert.equal((await k.directoryPermit(facts)).status,'stopped');
@@ -1577,7 +1581,7 @@ test('R16 取締役会の共通入口で受領直後の旧URLは拒否し、正�
   v.version++;v.sha256=hash(body);v.backing=v.id+v.version;
  }
  const gate=await k.directoryPermit(facts);
- assert.equal(gate.status,'ready',JSON.stringify(gate));assert.equal(gate.permit.body,'完了せり');
+ assert.equal(gate.status,'ready',JSON.stringify(gate));assert.equal(gate.permit.body,'更新完了せり');
  const open=await k.postStep({permit:gate.permit});assert.equal(open.action,'inspect',JSON.stringify(open));
  assert.equal(open.url,facts.url);
  await k.begin(line.replace('引継','新規着任'),boardSettings);

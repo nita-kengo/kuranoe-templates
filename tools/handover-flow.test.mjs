@@ -1,4 +1,4 @@
-// handover-reviewed ff506286bbb38424a38fa123480cbedfb174c2fcceddcdcab29d84d7b9fc84fe
+// handover-reviewed d4f4bd2d70b8c16bf6a70a1fa86076510ba2e26105b653dfe4f3067999620926
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -74,7 +74,7 @@ test('切替後の競合、配達の応答消失や片側だけの検証では�
     stamps:[[who,5],[board,7]],key:'DEV-033/1',original}};
   };
   const result=await x.run(x.execute);
-  if(stage==='verified')assert.equal(result.post.body,successor+'スレ、引継いたします。更新願います。');
+  if(stage==='verified')assert.equal(result.post.body,successor+'スレ、引継いたします。更新願います。\n代表の継続許可（R16）に基づき、組織図と索引への反映後、この依頼元の現行チャットへ「更新完了せり」と1回だけご返信ください。');
   else{assert.equal(result.post,undefined);assert.equal(result.status,'review')}
   assert.equal(x.state.writing,null);
   if(stage==='changed')assert.deepEqual(x.written,['office']);
@@ -104,7 +104,7 @@ test('手順の改訂漏れ・定型文の不一致・照合値だけの更新�
   assert(read(f).includes(word));
   assert.throws(()=>checkHandover(p=>p===f?read(p).replaceAll(word,word+'追記'):read(p)));
  }
- assert.throws(()=>checkHandover(f=>f==='turn.cjs'?read(f).replaceAll('スレ、引継いたします。更新願います。','別の合図'):read(f)),/更新漏れ/);
+ assert.throws(()=>checkHandover(f=>f==='directory-text.cjs'?read(f).replaceAll('スレ、引継いたします。更新願います。','別の合図'):read(f)),/更新漏れ/);
  const before=f=>read(f).replace(/handover-reviewed [0-9a-f]{64}/,'handover-reviewed '+'1'.repeat(64));
  assert.throws(()=>checkRevision(before,read),/実装/);
  assert.throws(()=>checkRevision(before,f=>read(f)+(f==='turn.cjs'?'\nrun()':'')),/試験/);
