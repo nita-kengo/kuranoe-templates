@@ -29,7 +29,7 @@ module.exports = async function handoff({tools, ready, binding, origin, privateD
     need(/^\/tmp\/handoff\.[a-zA-Z0-9]{12}$/.test(dir));
     tmp = dir;
     const files = ['development/handoff.cjs','role.mjs','workspace.mjs','task-origin.cjs',
-      'thread-inbox.mjs','project-policy.cjs','PROJECT-RULES.md'];
+      'thread-inbox.mjs','project-policy.cjs','directory-text.cjs','PROJECT-RULES.md'];
     await run('umask 077; mkdir -p ' + tmp + '/tools/development && ' + files.map(file =>
       git + ' show ' + revision + ':tools/' + file + ' > ' + tmp + '/tools/' + file).join(' && '));
     const local = async payload => {
