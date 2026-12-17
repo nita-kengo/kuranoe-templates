@@ -2014,3 +2014,32 @@ test('開発CIを同じコミットごとに集約し未確認・不合格を成
  ctx.closed=true;
  assert.equal((await k.ci(tasks)).status,'unconfirmed');assert.equal(runs,6);
 });
+
+test('成功直後の成果物照合は指定名を一度だけ取得し、別版・期限切れ・重複を採用しない',async()=>{
+ const {default:entry}=await import('./turn-call.cjs');
+ const head='1'.repeat(40),repo='nita-kengo/test',target={repo,head,event:'push',workflow:15},opts={artifactName:'app-debug'};
+ const file={id:8,name:'app-debug',size_in_bytes:70,expired:false,workflow_run:{id:3,head_sha:head},url:'private'};
+ let files=[file],outcome='success',calls=[0,0,0];
+ const tools={
+  mcp__codex_apps__github_fetch_commit_workflow_runs:async()=>{
+   calls[0]++;return {structuredContent:{workflow_runs:[{id:3,workflow_id:15,status:'completed',conclusion:outcome}]}};
+  },
+  mcp__codex_apps__github_fetch_workflow_run_jobs:async()=>{
+   calls[1]++;return {structuredContent:{jobs:[{id:4,status:'completed',conclusion:outcome}]}};
+  },
+  mcp__codex_apps__github_fetch_workflow_run_artifacts:async a=>{
+   calls[2]++;assert.deepEqual(a,{repo_full_name:repo,run_id:3,name:'app-debug'});return {structuredContent:{artifacts:files}};
+  }
+ };
+ const ctx={revision:head,view:{status:'checked'},options:{origin:{kind:'manual'}}};
+ const k=entry({tools,revision:head,load:()=>ctx});
+ assert.deepEqual(await k.build(target,opts),{status:'passed',results:[{run:3,status:'passed',jobs:1,artifact:{id:8,bytes:70}}]});
+ assert.deepEqual(calls,[1,1,1]);
+ outcome='failure';assert.equal((await k.build(target,opts)).status,'review');assert.equal(calls[2],1);outcome='success';
+ assert.equal((await k.ci([{...target,run:3}],opts)).status,'passed');
+ for(const set of [[],[file,{...file,id:9}],...[{expired:true},{expires_at:'2000-01-01'},{name:'other'},
+  {workflow_run:{id:5,head_sha:head}},{workflow_run:{id:3,head_sha:'0'.repeat(40)}},{size_in_bytes:0},{digest:'bad'}].map(d=>[{...file,...d}])]){
+  files=set;const result=await k.build(target,opts);
+  assert.equal(result.status,'unconfirmed');assert.equal(result.results[0].stage,'artifact');
+ }
+});

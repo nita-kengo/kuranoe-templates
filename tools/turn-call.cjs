@@ -632,9 +632,9 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
  }
  // Read-only CI observer. Pin explicit commit, event, workflow and run.
  // No discovery from mail, raw logs, user strings or mutation callbacks.
- const ci=(targets,{waitMs=0}={})=>observe(targets,waitMs,false);
- const build=(target,{waitMs=900000}={})=>observe([target],waitMs,true);
- async function observe(targets,waitMs,discover){
+ const ci=(targets,{waitMs=0,artifactName}={})=>observe(targets,waitMs,false,artifactName);
+ const build=(target,{waitMs=900000,artifactName}={})=>observe([target],waitMs,true,artifactName);
+ async function observe(targets,waitMs,discover,artifactName){
   const positive=x=>Number.isSafeInteger(x)&&x>0;
   const stop={status:'unconfirmed'};
   const current=load(slot);
@@ -644,6 +644,8 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
      current.options?.origin?.acting||current.options?.binding?.pending||current.options?.origin?.test||
      !Array.isArray(targets)||!targets.length||targets.length>12||
      !Number.isSafeInteger(waitMs)||waitMs<0||waitMs>900000)return stop;
+  if(artifactName!==undefined&&(targets.length!==1||typeof artifactName!=='string'||!artifactName.trim()||
+     artifactName.length>255||/[\x00-\x1f\x7f]/.test(artifactName)))return stop;
   const requests=copy(targets);
   const groups=new Map(),ids=new Set();
   for(const [i,t] of requests.entries()){
@@ -704,9 +706,21 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
        {repo_full_name:repo,run_id:run},'jobs',30);
       if(!list.length||list.some(j=>!matches(j,t)||j.run_attempt!==undefined&&!positive(j.run_attempt)||j.status!=='completed'||
           (r.run_attempt!==undefined&&j.run_attempt!==undefined&&j.run_attempt!==r.run_attempt)))continue;
-      if(r.conclusion==='success'&&list.every(j=>j.conclusion==='success'))
-       results[i]={run,status:'passed',jobs:list.length};
-      else results[i]={run,status:'review',conclusion:r.conclusion,
+      if(r.conclusion==='success'&&list.every(j=>j.conclusion==='success')){
+       const passed={run,status:'passed',jobs:list.length};
+       if(artifactName!==undefined){
+        results[i]={run,status:'unconfirmed',stage:'artifact'};
+        const files=await get(tools.mcp__codex_apps__github_fetch_workflow_run_artifacts,
+         {repo_full_name:repo,run_id:run,name:artifactName},'artifacts',30);
+        const f=files[0],w=f?.workflow_run;
+        if(files.length!==1||f.name!==artifactName||!matches(f,t)||w?.id!==run||w.head_sha!==head||!matches(w,t)||
+           f.repository!==undefined&&f.repository?.full_name!==repo||
+           f.expired!==false||f.expires_at!=null&&!(Date.parse(f.expires_at)>Date.now())||
+           !positive(f.size_in_bytes)||f.digest!=null&&(typeof f.digest!=='string'||!/^sha256:[a-f0-9]{64}$/.test(f.digest)))continue;
+        passed.artifact={id:f.id,bytes:f.size_in_bytes};
+       }
+       results[i]=passed;
+      }else results[i]={run,status:'review',conclusion:r.conclusion,
        jobs:list.filter(j=>j.conclusion!=='success').map(j=>[j.id,failure.includes(j.conclusion)?j.conclusion:'other'])};
      }catch{/* Preserve unconfirmed, never infer success from a missing page. */}
     }
