@@ -632,7 +632,9 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
  }
  // Read-only CI observer. Pin explicit commit, event, workflow and run.
  // No discovery from mail, raw logs, user strings or mutation callbacks.
- async function ci(targets,{waitMs=0}={}){
+ const ci=(targets,{waitMs=0}={})=>observe(targets,waitMs,false);
+ const build=(target,{waitMs=900000}={})=>observe([target],waitMs,true);
+ async function observe(targets,waitMs,discover){
   const positive=x=>Number.isSafeInteger(x)&&x>0;
   const stop={status:'unconfirmed'};
   const current=load(slot);
@@ -645,10 +647,10 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   const requests=copy(targets);
   const groups=new Map(),ids=new Set();
   for(const [i,t] of requests.entries()){
-   if(!t||Object.keys(t).sort().join()!=='event,head,repo,run,workflow'||
+   if(!t||Object.keys(t).sort().join()!==(discover?'event,head,repo,workflow':'event,head,repo,run,workflow')||
       typeof t.repo!=='string'||!/^nita-kengo\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(t.repo)||
       typeof t.head!=='string'||!/^[a-f0-9]{40}$/.test(t.head)||typeof t.event!=='string'||
-      !/^[a-z][a-z0-9_]*$/.test(t.event)||!positive(t.workflow)||!positive(t.run)||ids.has(t.run))return stop;
+      !/^[a-z][a-z0-9_]*$/.test(t.event)||!positive(t.workflow)||(!discover&&!positive(t.run))||ids.has(t.run))return stop;
    ids.add(t.run);
    const key=JSON.stringify([t.repo,t.head,t.event]);
    if(!groups.has(key))groups.set(key,[]);
@@ -681,7 +683,14 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     try{
      rows=await get(tools.mcp__codex_apps__github_fetch_commit_workflow_runs,
       {repo_full_name:repo,commit_sha:head,event},'workflow_runs',100);
-    }catch{rows=[]}
+    }catch{return stop}
+    if(discover){
+     const t=requests[0],found=rows.filter(x=>x.workflow_id===t.workflow);
+     if(rows.some(x=>!positive(x.workflow_id))||found.length>1)return stop;
+     if(!found.length&&!t.run){results[0]={status:'waiting'};continue}
+     if(found.length!==1||t.run&&t.run!==found[0].id)return stop;
+     t.run=found[0].id;
+    }
     for(const i of pending){
      const t=requests[i],run=t.run,r=rows.find(x=>x.id===run);
      results[i]={run,status:'unconfirmed'};
@@ -727,7 +736,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   if(r.exit_code!==0)throw Error('program not confirmed');
   return ['policy','help'].includes(name)?r.output.trim():JSON.parse(r.output);
  }
- return {use,jobs,ci,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ return {use,jobs,ci,build,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   priorityOpen:data=>run('priorityOpen',copy(data??{})),priorityReceive:data=>run('priorityReceive',copy(data??{})),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   completeHandover:review=>run('completeHandover',review),

@@ -66,3 +66,18 @@ test('未実行・失敗・環境不足・別の実行・設定ずれ・競合�
   const s=setup();mutate(s);await assert.rejects(promote(s.args));assert.deepEqual(s.changes,[]);
  }
 });
+test('本番の再試験省略には同一の変更範囲・検証元・単一の合格が必要',async()=>{
+ const {prior}=await import('./reuse-ci.cjs').then(m=>m.default);
+ const {base,head}=setup(),repo='nita-kengo/kuranoe-templates';
+ const env={GITHUB_REPOSITORY:repo,GITHUB_EVENT_NAME:'push',GITHUB_REF:'refs/heads/main',BASE_SHA:base,HEAD_SHA:head,GH_TOKEN:'test'};
+ const row={head_sha:head,head_branch:'dev048-ledger-compat',event:'push',workflow_id:448755042,
+  display_title:'Ledger from '+base,repository:{full_name:repo},head_repository:{full_name:repo},
+  status:'completed',conclusion:'success',id:11};
+ const get=(diff={},n=1)=>async()=>({ok:true,json:()=>({workflow_runs:[{...row,...diff}],total_count:n})});
+ assert.equal(await prior(env,get()),11);
+ for(const diff of [{display_title:'Ledger from '+head},{conclusion:'failure'},{head_sha:base},{head_branch:'main'},
+  {head_repository:null},{status:'queued'},{event:'pull_request'},{workflow_id:1}])assert.equal(await prior(env,get(diff)),undefined);
+ assert.equal(await prior(env,get({},2)),undefined);
+ assert.equal(await prior(env,async()=>{throw Error()}),undefined);
+ assert.equal(await prior({...env,GITHUB_REF:'refs/heads/dev048-ledger-compat'},get()),undefined);
+});

@@ -1,4 +1,5 @@
 name: Ledger compatibility
+run-name: Ledger from ${{ github.event.before }}
 on:
   push:
     branches: ['dev048-ledger-compat', 'main']
@@ -9,6 +10,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   isolated:
     runs-on: ubuntu-latest
@@ -26,9 +28,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      - name: Check the promoted push range
+        id: prior
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: node tools/reuse-ci.cjs
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
       - run: |
           node --experimental-sqlite --disable-warning=ExperimentalWarning tools/ledger-runtime.mjs
-          node --experimental-sqlite --disable-warning=ExperimentalWarning tools/compat-check.mjs --ci
+          if [ "${{ steps.prior.outputs.tested }}" != "true" ]; then
+            node --experimental-sqlite --disable-warning=ExperimentalWarning tools/compat-check.mjs --ci
+          fi
         env:
           BASE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}

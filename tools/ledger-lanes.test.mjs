@@ -2004,6 +2004,13 @@ test('開発CIを同じコミットごとに集約し未確認・不合格を成
  changed=true;assert.equal((await k.ci(tasks)).status,'unconfirmed');
  partial=true;assert.equal((await k.ci(tasks)).status,'unconfirmed');assert.equal(jobs,4);
  assert.equal((await k.ci([tasks[0],tasks[0]])).status,'unconfirmed');assert.equal(runs,3);
+ partial=false;changed=false;
+ const target={repo,head,event,workflow:11};
+ assert.equal((await k.build(target)).status,'passed');assert.equal(jobs,5);
+ assert.equal((await k.build({...target,workflow:30},{waitMs:0})).status,'waiting');
+ tasks[1].workflow=11;
+ assert.equal((await k.build(target)).status,'unconfirmed');assert.equal(jobs,5);
+ assert.equal((await k.build(tasks[0])).status,'unconfirmed');assert.equal(runs,6);
  ctx.closed=true;
- assert.equal((await k.ci(tasks)).status,'unconfirmed');assert.equal(runs,3);
+ assert.equal((await k.ci(tasks)).status,'unconfirmed');assert.equal(runs,6);
 });
