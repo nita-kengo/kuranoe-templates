@@ -66,6 +66,25 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    }
    if(first&&pending&&priorityAllowed())
     out.priorityReceipt='R12 今の作業に役立ち優先度も高い便のみ、担当判断で priorityOpen({key,usefulness,urgency}) → priorityReceive({key,digest,summary})。受領と確認のみ。';
+   // Render a review queue, never decide that work is done or may resume.
+   // Only defer details for waiting rows. Keep every condition, in order.
+   if(state.compact&&first&&state.command==='next'&&out.jobs?.length>=4&&
+      !state.options.binding.pending&&!state.brief&&!state.taskNotice&&!out.alerts&&!out.unconfirmed?.length&&
+      !out.handoverDue&&!state.options.origin.acting&&!state.options.origin.succession){
+    const touched=new Set(letters.map(l=>l.key.split('/')[0]));
+    const wait=[],active=[];
+    for(const j of out.jobs){
+     if(j.state==='確認待ち'&&j.job&&j.assignee&&j.resume?.trim()&&j.hold?.trim()&&
+        !touched.has(j.job.split('/')[0])&&Object.keys(j).every(k=>['job','state','assignee','resume','next','hold'].includes(k)))
+      wait.push([j.job,j.assignee,j.resume]);
+     else active.push(j);
+    }
+    if(wait.length>=3){
+     out.waiting=wait;
+     out.waitingGuide='確認待ち [案件,担当,再開条件]。全条件を照合し、該当・不明は k.jobs([案件]) で詳細確認。';
+     if(active.length)out.jobs=active;else delete out.jobs;
+    }
+   }
    if(out.jobs?.length>=4){
     const columns=[...new Set(out.jobs.flatMap(row=>Object.keys(row)))];
     const rows=out.jobs.map(row=>columns.map(c=>row[c]??null));
@@ -297,6 +316,18 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     if(step==='after')return check;
     // Reconnecting has already classified this message and performed the
     // full, fresh, read-only overview. Only this end call can consume it.
+    // connect() just performed the final independent, live pass. Never
+    // skip the initial pass, or reuse a prior turn or an outstanding write.
+    if(step==='end'&&state.compact&&['other','next'].includes(state.command)&&
+       !data?.question&&!state.brief&&!state.reviewing&&!state.taskNotice&&
+       !state.options.origin.acting&&!state.options.origin.succession&&!state.options.binding.pending&&
+       !state.options.binding.titleHint&&!state.handover&&!state.recovery&&!state.priority&&
+       !state.view.pending&&!state.view.incomplete?.length&&!state.view.handoverDue&&
+       !state.view.unconfirmed?.length&&!state.view.deferred&&check.status==='checked'&&
+       !check.alerts&&!check.jobs&&!check.jobRows&&!check.removed&&before===state.cursor){
+     state.closed=true;
+     return check;
+    }
     if(step==='end'&&state.command==='overview'){
      state.closed=true;
      return overviewEnd(data,check);
@@ -592,6 +623,91 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   }
   return next;
  }
+ function jobs(keys){
+  const view=read('view');
+  if(view?.status!=='checked'||!Array.isArray(view.jobs)||!Array.isArray(keys)||
+     !keys.length||new Set(keys).size!==keys.length)return {status:'unconfirmed'};
+  const selected=view.jobs.filter(j=>keys.includes(j.job));
+  return selected.length===keys.length?{status:'checked',jobs:copy(selected)}:{status:'unconfirmed'};
+ }
+ // Read-only CI observer. Pin explicit commit, event, workflow and run.
+ // No discovery from mail, raw logs, user strings or mutation callbacks.
+ async function ci(targets,{waitMs=0}={}){
+  const positive=x=>Number.isSafeInteger(x)&&x>0;
+  const stop={status:'unconfirmed'};
+  const current=load(slot);
+  if(!current||current.revision!==revision||current.closed||current.writing||current.blocked||
+     current.view?.status!=='checked'||current.options?.origin?.kind!=='manual'||current.taskNotice||
+     current.options?.context?.stop||current.options?.origin?.stopped||current.options?.origin?.revoked||
+     current.options?.origin?.acting||current.options?.binding?.pending||current.options?.origin?.test||
+     !Array.isArray(targets)||!targets.length||targets.length>12||
+     !Number.isSafeInteger(waitMs)||waitMs<0||waitMs>900000)return stop;
+  const requests=copy(targets);
+  const groups=new Map(),ids=new Set();
+  for(const [i,t] of requests.entries()){
+   if(!t||Object.keys(t).sort().join()!=='event,head,repo,run,workflow'||
+      typeof t.repo!=='string'||!/^nita-kengo\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(t.repo)||
+      typeof t.head!=='string'||!/^[a-f0-9]{40}$/.test(t.head)||typeof t.event!=='string'||
+      !/^[a-z][a-z0-9_]*$/.test(t.event)||!positive(t.workflow)||!positive(t.run)||ids.has(t.run))return stop;
+   ids.add(t.run);
+   const key=JSON.stringify([t.repo,t.head,t.event]);
+   if(!groups.has(key))groups.set(key,[]);
+   groups.get(key).push(i);
+  }
+  const until=Date.now()+waitMs,results=Array(requests.length);
+  let remaining=Math.floor(waitMs/30000);
+  const get=async(fn,args,key,max)=>{
+   const response=await fn(args);
+   if(response.isError)throw Error();
+   const page=response.structuredContent??JSON.parse(response.content[0].text);
+   const rows=page[key];
+   if(!Array.isArray(rows)||rows.length>=max||page.has_more||page.next_cursor||page.next||
+      page.total_count!==undefined&&page.total_count!==rows.length||
+      rows.some(r=>!positive(r?.id))||new Set(rows.map(r=>r.id)).size!==rows.length)throw Error();
+   return rows;
+  };
+  const matches=(r,t)=>['head_sha','run_id','repository_full_name','workflow_id','event'].every((key,i)=>
+    r[key]===undefined||r[key]===[t.head,t.run,t.repo,t.workflow,t.event][i]);
+  const failure=['failure','timed_out','cancelled','action_required','startup_failure'];
+  do{
+   const live=load(slot);
+   if(!live||live.revision!==revision||live.closed||live.writing||live.blocked||
+      !same(current.options,live.options)||current.cursor!==live.cursor)return stop;
+   for(const indices of groups.values()){
+    const pending=indices.filter(i=>!results[i]||results[i].status==='waiting');
+    if(!pending.length)continue;
+    const {repo,head,event}=requests[pending[0]];
+    let rows;
+    try{
+     rows=await get(tools.mcp__codex_apps__github_fetch_commit_workflow_runs,
+      {repo_full_name:repo,commit_sha:head,event},'workflow_runs',100);
+    }catch{rows=[]}
+    for(const i of pending){
+     const t=requests[i],run=t.run,r=rows.find(x=>x.id===run);
+     results[i]={run,status:'unconfirmed'};
+     if(!r||r.workflow_id!==t.workflow||!matches(r,t)||r.run_attempt!==undefined&&!positive(r.run_attempt))continue;
+     if(['queued','in_progress','waiting','requested','pending'].includes(r.status)&&r.conclusion==null){
+      results[i]={run,status:'waiting'};continue;
+     }
+     if(r.status!=='completed'||!['success',...failure].includes(r.conclusion))continue;
+     try{
+      const list=await get(tools.mcp__codex_apps__github_fetch_workflow_run_jobs,
+       {repo_full_name:repo,run_id:run},'jobs',30);
+      if(!list.length||list.some(j=>!matches(j,t)||j.run_attempt!==undefined&&!positive(j.run_attempt)||j.status!=='completed'||
+          (r.run_attempt!==undefined&&j.run_attempt!==undefined&&j.run_attempt!==r.run_attempt)))continue;
+      if(r.conclusion==='success'&&list.every(j=>j.conclusion==='success'))
+       results[i]={run,status:'passed',jobs:list.length};
+      else results[i]={run,status:'review',conclusion:r.conclusion,
+       jobs:list.filter(j=>j.conclusion!=='success').map(j=>[j.id,failure.includes(j.conclusion)?j.conclusion:'other'])};
+     }catch{/* Preserve unconfirmed, never infer success from a missing page. */}
+    }
+   }
+   if(!results.some(r=>r.status==='waiting')||remaining--<=0||Date.now()+30000>until)break;
+   await new Promise(resolve=>setTimeout(resolve,30000));
+  }while(true);
+  return {status:results.every(r=>r.status==='passed')?'passed':
+   results.some(r=>r.status==='unconfirmed')?'unconfirmed':results.some(r=>r.status==='review')?'review':'waiting',results};
+ }
  async function use(name,args=[],data=null){
   if(!/^[a-f0-9]{40}$/.test(revision)||!/^[-a-zA-Z0-9_./]+$/.test(repo)||repo.startsWith('-')||
      !Array.isArray(args)||!args.every(x=>typeof x==='string'&&!/[\x00-\x1f]/.test(x)))throw Error('invalid program call');
@@ -611,7 +727,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   if(r.exit_code!==0)throw Error('program not confirmed');
   return ['policy','help'].includes(name)?r.output.trim():JSON.parse(r.output);
  }
- return {use,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ return {use,jobs,ci,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   priorityOpen:data=>run('priorityOpen',copy(data??{})),priorityReceive:data=>run('priorityReceive',copy(data??{})),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   completeHandover:review=>run('completeHandover',review),

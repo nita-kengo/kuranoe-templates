@@ -1952,3 +1952,58 @@ test('便87 短縮入口は再接続時も現任と原本を照合し、承認�
  const host=f.x.as(retired.origin);
  await assert.rejects(host.inspectTurn({...retired.binding,purpose:'evidence',stamp:retired.stamp,evidenceKeys:keys}));
 });
+
+test('省力入口は終端の再接続で最新の一回を使い、新着を隠さない',async t=>{
+ const f=await callFixture(t,'normal'),opts={...f.settings,binding:{...f.settings.binding,pending:false},compact:true};
+ const k=await f.make(),exec=f.tools.exec_command;
+ let checks=0;
+ f.tools.exec_command=async req=>{
+  if(req.cmd.includes('turn-view.mjs')&&/ (check|reuse|inline) /.test(req.cmd))checks++;
+  return exec(req);
+ };
+ assert.equal((await k.begin('状況',opts)).pending,0);
+ const start=checks;
+ const ended=await f.reopen().end();
+ assert.equal(ended.status,'checked');assert.equal(ended.pending,0);
+ assert.equal(checks-start,1);
+ assert.equal((await f.reopen().end()).status,'stopped');
+ const a=await f.make();
+ const first=await a.begin('次',opts);
+ assert.equal(first.waiting.length,4);
+ assert.equal(first.remaining,4);
+ assert.equal(first.jobs,undefined);
+ assert.equal(a.jobs(['DEV-900']).jobs[0].hold,'端末待ち');
+ assert.equal(a.jobs(['DEV-900','missing']).status,'unconfirmed');
+ const sent=await f.x.mail.send('DEV-701',app,'途中','照合対象');
+ const late=await f.reopen().end();
+ assert.equal(late.status,'review');assert.equal(late.check.letters[0].key,sent.key);
+});
+
+test('開発CIを同じコミットごとに集約し未確認・不合格を成功にせず本文を返さない',async t=>{
+ const {default:entry}=await import('./turn-call.cjs');
+ const repo='nita-kengo/test',head='1'.repeat(40),event='push';
+ const tasks=[1,2].map(run=>({repo,head,event,workflow:10+run,run}));
+ let runs=0,jobs=0,partial=false,changed=false;
+ const tools={
+  mcp__codex_apps__github_fetch_commit_workflow_runs:async()=>{
+   runs++;
+   return {structuredContent:{has_more:partial,workflow_runs:tasks.map(t=>({id:t.run,workflow_id:t.workflow,head_sha:head,status:'completed',conclusion:'success'}))}};
+  },
+  mcp__codex_apps__github_fetch_workflow_run_jobs:async({run_id})=>{
+   jobs++;
+   return {structuredContent:{jobs:[{id:40+run_id,run_id,head_sha:changed?'2'.repeat(40):head,name:'secret',
+     status:'completed',conclusion:run_id===1?'success':'failure'}]}};
+  }
+ };
+ const ctx={revision:head,view:{status:'checked'},options:{origin:{kind:'manual'}}};
+ const k=entry({tools,revision:head,load:()=>ctx});
+ const r=await k.ci(tasks);
+ assert.equal(r.status,'review');assert.equal(runs,1);assert.equal(jobs,2);
+ assert.equal(r.results[0].status,'passed');assert.deepEqual(r.results[1].jobs,[[42,'failure']]);
+ assert(!JSON.stringify(r).includes('secret'));
+ changed=true;assert.equal((await k.ci(tasks)).status,'unconfirmed');
+ partial=true;assert.equal((await k.ci(tasks)).status,'unconfirmed');assert.equal(jobs,4);
+ assert.equal((await k.ci([tasks[0],tasks[0]])).status,'unconfirmed');assert.equal(runs,3);
+ ctx.closed=true;
+ assert.equal((await k.ci(tasks)).status,'unconfirmed');assert.equal(runs,3);
+});

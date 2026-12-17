@@ -17,6 +17,8 @@ python3 -I -B tools/development/apk_compare.py --registry "$registry" --base "$b
 
 ## Actionsの結果を取得する
 
+通常の進捗確認は [共通入口の一括確認](../WORK-LEDGER.md#ビルド結果の一括確認) に対象実行をまとめて渡す。ジョブごとの定期確認や正常ログの展開は省く。障害の診断と成果物が必要な場合は以下を使う。
+
 認可されたGitHub接続で使う。git は操作名と引数から構造化応答を返す既存の読取関数。版固定した actions.cjs の inspect を呼ぶ。数値IDと40桁の head は対象の実行記録で確認する。
 
 ```js
