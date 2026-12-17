@@ -750,6 +750,39 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   if(r.exit_code!==0)throw Error('program not confirmed');
   return ['policy','help'].includes(name)?r.output.trim():JSON.parse(r.output);
  }
+ async function adapter(name){
+   const cmd='python3 -I - '+repo+' '+revision+" "+name+" <<'SOURCE'\n"+`import subprocess as sp,json,sys,hashlib
+def git(*a):return sp.check_output(['git','-C',sys.argv[1],*a])
+def blob(ext):
+ oid=git('rev-parse',sys.argv[2]+':tools/development/'+sys.argv[3]+'.'+ext).decode().strip()
+ data=git('cat-file','blob',oid)
+ if hashlib.sha1(b'blob '+str(len(data)).encode()+bytes([0])+data).hexdigest()!=oid:raise ValueError()
+ return data.decode()
+print(json.dumps([blob('cjs'),blob('py')]))
+SOURCE`;
+   const r=await tools.exec_command({cmd,max_output_tokens:9000});
+   if(r.exit_code!==0)throw Error();
+   const [code,worker]=JSON.parse(r.output);
+   const deliver=Function('module',code+'\nreturn module.exports')({});
+   return {deliver,worker};
+ }
+ async function commitBuild(request,permit){
+  const snapshot=load(slot),stop={status:'unconfirmed',stage:'session'};
+  const live=()=>{
+   const a=load(slot),o=a?.options,c=o?.context;
+   return snapshot&&a&&a.revision===revision&&!a.closed&&!a.writing&&!a.blocked&&!a.taskNotice&&!a.brief&&
+    a.view?.status==='checked'&&['other','next'].includes(a.command)&&o.origin.kind==='manual'&&
+    !o.origin.test&&!o.origin.acting&&!o.origin.revoked&&!o.origin.stopped&&!o.binding.pending&&
+    !c?.readOnly&&!c?.stop&&!c?.quoted&&!c?.inEnvelope&&!c?.awaitingNumber&&
+    snapshot.cursor===a.cursor&&same(snapshot.options,o)&&!busy;
+  };
+  if(!live()||typeof permit!=='function'||!/^[a-f0-9]{40}$/.test(revision)||!/^[-a-zA-Z0-9_./]+$/.test(repo)||repo.startsWith('-'))return stop;
+  try{
+   const {deliver,worker}=await adapter('commit-build');
+   const inspect=async()=> (await open({tools,repo,revision,...snapshot.options})).inspect('resume');
+   return await deliver({tools,build,live,worker,request,permit,inspect,owner:snapshot.options.binding.who});
+  }catch{return {status:'unconfirmed',stage:'adapter'}}
+ }
  // Fetch the delivery adapter only on explicit handoff, never during inbox checks.
  async function apk(request,permit){
   const original=load(slot),stop={status:'unconfirmed',stage:'session'};
@@ -766,26 +799,15 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   if(!/^[0-9a-f]{64}$/.test(request?.sha256)||load(key))return {status:'unconfirmed',stage:'request-or-prior-save'};
   const lock=()=>{if(load(key)||!live())throw Error();store(key,{attempted:true})};
   try{
-   const cmd='python3 -I - '+repo+' '+revision+" <<'SOURCE'\n"+`import subprocess as sp,json,sys,hashlib
-def git(*a):return sp.check_output(['git','-C',sys.argv[1],*a])
-def blob(ext):
- oid=git('rev-parse',sys.argv[2]+':tools/development/apk-delivery.'+ext).decode().strip()
- data=git('cat-file','blob',oid)
- if hashlib.sha1(b'blob '+str(len(data)).encode()+bytes([0])+data).hexdigest()!=oid:raise ValueError()
- return data.decode()
-print(json.dumps([blob('cjs'),blob('py')]))
-SOURCE`;
-   const r=await tools.exec_command({cmd,max_output_tokens:9000});
-   if(r.exit_code!==0||!live())return stop;
-   const [code,worker]=JSON.parse(r.output);
-   const deliver=Function('module',code+'\nreturn module.exports')({});
+   const {deliver,worker}=await adapter('apk-delivery');
+   if(!live())return stop;
    const result=await deliver({tools,build,live,lock,worker,root:original.options.privateDir,
     helper:original.options.transferHelper,request,permit});
    if(result.id)store(key,{attempted:true,id:result.id});
    return result;
   }catch{return {status:'unconfirmed',stage:'adapter'}}
  }
- return {use,jobs,ci,build,apk,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ return {use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   priorityOpen:data=>run('priorityOpen',copy(data??{})),priorityReceive:data=>run('priorityReceive',copy(data??{})),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   completeHandover:review=>run('completeHandover',review),

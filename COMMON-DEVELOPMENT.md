@@ -27,7 +27,7 @@
 
 ## ブランド表示と共通受信箱
 
-APKの記録照合、GitHub Actionsの結果取得、オフラインの模擬試験準備、検証結果の記録は、[開発用の共通手順](tools/development/README.md)で対象書式と実行条件を確認する。
+開発統括とアプリ担当は、許可されたテキスト変更を[指定ファイルのコミットとビルド](tools/development/README.md#指定ファイルのコミットとビルド)の k.commitBuild で保存し、結果まで一括確認できる。APKの記録照合、GitHub Actionsの結果取得、オフラインの模擬試験準備、検証結果の記録は、[開発用の共通手順](tools/development/README.md)で対象書式と実行条件を確認する。
 
 [変更のない作業の照合](tools/REUSE.md)に従い、同一の検証済み入力と成果物を使える範囲を確認する。
 
