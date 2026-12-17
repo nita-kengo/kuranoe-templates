@@ -4,6 +4,8 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  // Manual designation comes from the conversation, independently of the selected registration.
  const input=JSON.parse(JSON.stringify(binding));
  origin=origin&&JSON.parse(JSON.stringify(origin));
+ const tasks=typeof taskOrigin!=='undefined'?taskOrigin:typeof require==='function'?require('./task-origin.cjs'):null;
+ if(tasks?.isAuxiliary(input.who,input.url,origin)||tasks?.isAuxiliary(input.who,input.url,input))throw Error('発言元と担当の照合が必要');
  const transition=origin?.succession!==undefined,acting=origin?.acting===true;
  let preview,policyStamp=context?.stamp??initialStamp;
  if(origin?.kind!=='manual'||!origin.designatedOwner||origin.designatedOwner!==input.who||
@@ -200,7 +202,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
  function forMessage(input,{awaitingNumber=false,quoted=false,inEnvelope=false}={},cursor,previous=[],stamp,memo){
   const text=module.exports.commandInput(input,origin?.designatedOwner);
   return inspect('check',cursor,previous,{stamp,text,
-   options:{awaitingNumber:!!awaitingNumber,quoted:!!quoted,inEnvelope:!!inEnvelope}},memo);
+   options:{awaitingNumber:!!awaitingNumber,quoted:!!quoted||text==='【自動連絡】',inEnvelope:!!inEnvelope}},memo);
  }
  async function begin(message,{stamp,...context}={},cursor,previous=[],recheck=false){
   if(!pkg.guides||!/^[a-f0-9]{64}$/.test(stamp))throw Error('正本参照・設定印または手順を確認');
@@ -393,12 +395,13 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   async previewHandover(link,previous=[]){return (await prepareHandover(link,previous)).preview},
   snapshot:()=>host.laneSnapshot(input),
   sequence:caseId=>host.sequence({...input,caseId}),
-  async previewRetirement(key){
+  async previewRetirement(key,name='ThreadDeck'){
+   if(!['ThreadDeck','システム障害・利用制限監視室'].includes(name))throw Error('invalid retirement');
    if(input.who!=='取締役会'||acting||transition||!/^DEV-033\/[1-9]\d*$/.test(key))throw Error('board request required');
    const {base,tree,pending}=await host.laneSnapshot(input);
    if(pending?.length)throw Error('unresolved delivery');
    return JSON.parse(await shell('node --experimental-sqlite --disable-warning=ExperimentalWarning '+
-    quote(pkg.codeDir+'/ledger-overview.mjs')+' retirement '+quote(base.path)+' '+quote(tree.path)+' '+quote(key)));
+    quote(pkg.codeDir+'/ledger-overview.mjs')+' retirement '+quote(base.path)+' '+quote(tree.path)+' '+quote(key)+' '+quote(name)));
   },
   async publishRepositories(key){
    if(input.who!=='取締役会'||acting||transition||!/^DEV-033\/[1-9]\d*$/.test(key))throw Error('board notice required');
@@ -462,7 +465,7 @@ module.exports.signal=async function signal(notify,owner,d){
 };
 // Reject a whole mixed draft before allocating a number or touching a DB.
 module.exports.retiredRecipient=to=>[to].flat().some(n=>typeof n==='string'&&
- n.normalize('NFKC').replace(/\s+/gu,'').toLowerCase()==='threaddeck');
+ ['threaddeck','システム障害・利用制限監視室'].includes(n.normalize('NFKC').replace(/\s+/gu,'').toLowerCase()));
 module.exports.outbox=function outbox(host,input,notify,stamp=()=>undefined){
  const receipts=new Map();
  async function send(ref,to,subject,body,issueOptions){
@@ -493,6 +496,7 @@ module.exports.outbox=function outbox(host,input,notify,stamp=()=>undefined){
 module.exports.commandInput=function commandInput(value,who){
  const text=typeof value==='string'?value.trim():'';
  const short=s=>s.length<=12||s.length===13&&s.endsWith('。');
+ if(text.startsWith('【自動連絡'))return '【自動連絡】';
  if(short(text))return text;
  const slash=text.indexOf('//');
  if(slash>=0&&!/[\r\n\u2028\u2029]/u.test(text)){

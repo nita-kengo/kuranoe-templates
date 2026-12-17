@@ -9,7 +9,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {pathToFileURL} from 'node:url';
 import {basename,dirname,join} from 'node:path';
 import {copyFileSync,chmodSync,mkdtempSync,readFileSync,writeFileSync,rmSync,lstatSync,existsSync} from 'node:fs';
-import {hash,retiredOffice} from './work-ledger.mjs';
+import {hash,retiredOffice,auxiliaryOffice} from './work-ledger.mjs';
 import {registry,office,checkOffice,hydrate,observe,counter,seal,sealed,proposal,validate} from './ledger-lanes.mjs';
 import {senderCodes,parseKey} from './sender-id.mjs';
 import {senderSchema,verifySenderRow} from './sender-delivery.mjs';
@@ -98,16 +98,16 @@ function inspect(s,ix,f){
   legacyPending+=Object.keys(c.pending).length;
   Object.assign(expected,c.next);
  }
- const staged=!!m&&m.backups.some(x=>x.staged===true);
+ const staged=!!m&&m.backups.some((x,i)=>x.staged===true&&!auxiliaryOffice(ix.departments[i],ix.taskRegistry));
  let unchanged=!!m&&m.backups.length===rows.length&&fp(m.counters)===fp(counters.map(ref))&&fp(m.tree)===fp(ref(tree));
  const states=ix.departments.map((d,i)=>{
-  const r=rows[i],retired=retiredOffice(d.name);
+  const r=rows[i],auxiliary=auxiliaryOffice(d,ix.taskRegistry),retired=retiredOffice(d.name)||auxiliary;
   assert(!d.handoverPending&&retired===!!d.retirement&&(retired||!d.frozen),'unavailable owner');
   const {pairs}=hydrate(ix,d,r),a=office(r);
   assert(!a||a.who===d.name&&a.to===d.url,'unpublished office');
   if(s.who===d.name)checkOffice(s,r);
   const state=readState(r,ix.lanes.epoch,next);
-  assert(!(retired&&state.modern),'retired ledger changed');
+  assert(!(retiredOffice(d.name)&&state.modern),'retired ledger changed');
   const snapshot={...ref(r),digest:fp([state.digest,pairs])};
   if(m&&i>=m.backups.length){
    // Newly appointed after activation. It was not present in the original
@@ -117,7 +117,7 @@ function inspect(s,ix,f){
    const old=m.backups[i];
    assert(old.id===r.id&&old.file===d.file&&hex(old.digest)&&hex(old.sha256)&&
     Number.isSafeInteger(old.version)&&old.version>=0&&r.version>=old.version,'wrong backup');
-   const prepared=staged&&!retired;
+   const prepared=auxiliary?old.staged===true:staged&&!retired;
    assert(prepared?old.staged===true&&state.modern:old.staged===undefined,'inconsistent preparation');
    let exact=snapshot.digest===old.digest;
    if(r.version===old.version)exact&&=r.sha256===old.sha256&&state.modern===prepared;

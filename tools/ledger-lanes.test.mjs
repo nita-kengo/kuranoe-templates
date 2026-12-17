@@ -728,7 +728,7 @@ test('DEV-049 手動の本人指定と別部署の整合した一式を照合し
  const ok=await k.begin('２',settings);
  assert.equal(ok.pending,3);
 });
-test('DEV-049 定期の対象・所有者・実行会話・固定先を独立確認し、手動受信と分離',async t=>{
+test('定期実行では所有者・実行会話・固定先の一致にかかわらず台帳更新を禁止',async t=>{
  const {as,user,reads,writes}=await setup(t);
  const self=user(office),other=user(board),request=record('DEV-980');
  const source={kind:'manual',designatedOwner:office},manual=as(source);
@@ -751,8 +751,8 @@ test('DEV-049 定期の対象・所有者・実行会話・固定先を独立確
  for(const action of ['receive','receiveMany'])
   await assert.rejects(host.runWhenFree({...self,request:{action}}),/発言元/);
  assert.deepEqual([reads,writes],[[],[]]);
- assert.equal((await host.runWhenFree({...self,request})).status,'verified');
- assert.deepEqual(writes,[office]);
+ await assert.rejects(host.runWhenFree({...self,request}));
+ assert.deepEqual([reads,writes],[[],[]]);
 });
 test('DEV-049 フォルダは現行一意の矛盾だけを検出し、担当を付与しない',async t=>{
  const {map,user}=await setup(t),cwd='/workspace/scratch/example/child',other=user(board),self=user(office);

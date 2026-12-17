@@ -103,3 +103,52 @@ test('新規登録から交代、同時書き込みと古い記録への巻き�
  assert.equal(save().status,'saved');assert.equal(save(start,null).status,'check');
  assert.equal(read().title,'担当15');
 });
+
+import {folder,lookup,render,split,rejectConflict,waitingForBoard} from './workspace.mjs';
+test('自動生成スレは担当控えの作成・記録・復元に使わない。担当名の一部では判定しない',t=>{
+ const {save,read,check,s,now,cwd}=example(t);
+ const {tree,index}=now,row=index.departments[0],record=identity(tree,index,row.name,null,cwd);
+ assert.equal(save().status,'saved');
+ for(const marker of [{kind:'scheduled'},{automatic:true},{generated:true},{taskId:'t',runId:'r'}]){
+  assert.equal(save({source:{...s.source,...marker}}).status,'skipped');
+  assert.equal(read(marker).status,'check');
+  assert.equal(check(marker).status,'check');
+  const marked={...index,departments:[{...row,...marker}]};
+  assert.throws(()=>identity(tree,marked,row.name,null,cwd));
+  assert.equal(recover(tree,marked,[record],cwd).status,'check');
+ }
+ const taskRegistry={tasks:[{notificationId:row.url.split('/').at(-1)}]};
+ assert.equal(recover(tree,{...index,taskRegistry},[record],cwd).status,'check');
+ assert.equal(read({conversationUrl:null,taskRegistry}).status,'check');
+ assert.equal(save({source:{...s.source,acting:{generated:true}}}).status,'skipped');
+ assert.equal(read().status,'role-only');
+ assert.equal(identity(tree,index,row.name,'監視タスク確認担当',cwd).owner,row.name);
+ const name='利用制限監視室',departments=[{...row,name}],newTree=tree.replace(row.name,name);
+ const ordinary={departments,org_directory_sha256:directoryDigest(newTree,departments)};
+ assert.equal(identity(newTree,ordinary,name,null,cwd).owner,name);
+});
+test('監視室の旧照合行は保存し、同じ作業フォルダを使用する正規部署に影響させない',t=>{
+ const {cwd,url}=example(t),monitor='システム障害・利用制限監視室';
+ const departments=['担当','記録担当'].map((name,i)=>({name,url:url(10+i)}));
+ const lines=departments.map(d=>'- ['+d.name+']('+d.url+')\n');
+ const urlIdPairs=departments.map(d=>({owner:d.name,url:d.url,registered:d.url,workspace:folder(cwd),event:'e',source:'direct',at:'t'}));
+ const before=render(lines.join(''),{departments,urlIdPairs});
+ assert.equal(lookup(before,cwd).status,'ambiguous');
+ const prior=before.replaceAll('記録担当',monitor).replace(lines[1].replace('記録担当',monitor),'');
+ const index={departments:[departments[0],{...departments[1],name:monitor,retirement:{key:'DEV-033/2'}}]};
+ const after=render(prior,index);
+ const [active,old]=split(after).rows;
+ assert.equal(active[0],'現行');
+ assert.deepEqual(old,['旧',...split(prior).rows[1].slice(1)]);
+ assert.equal(lookup(after,cwd).status,'unique-direct');
+ assert.equal(waitingForBoard(after,monitor,index),true);
+ assert.throws(()=>rejectConflict(after,{who:'担当',url:url(10),generated:true},cwd));
+ assert.throws(()=>rejectConflict(after,{who:'担当',url:url(10),source:{kind:'scheduled'}},cwd));
+ const taskRegistry={tasks:[{notificationId:url(15).split('/').at(-1),previousNotificationIds:[url(11).split('/').at(-1)]}]};
+ const next={departments,taskRegistry,urlIdPairs};
+ assert.equal(lookup(render(before,next),cwd,next).status,'unique-direct');
+ assert.equal(split(render(lines.join(''),next)).rows.length,1);
+ assert.equal(waitingForBoard(before,'記録担当',next),true);
+ const repeated={departments,urlIdPairs:[...urlIdPairs,{...urlIdPairs[1],generated:true}]};
+ assert.equal(split(render(lines.join(''),repeated)).rows.length,1);
+});

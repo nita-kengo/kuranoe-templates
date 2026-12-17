@@ -1,14 +1,13 @@
 // The host loads a reviewed copy. No settings, ledgers or prompts go to CI.
 const need=(condition,message)=>{if(!condition)throw Error(message)};
 const tasks=[
- ['directory','HOURLY','save.syncDirectory'],['publisher','HOURLY','save.syncDirectory','publish:true'],
- ['risk','DAILY','save.runWhenFree'],['lab','X-UNSCHEDULED','save.runWhenFree'],
- ['service','HOURLY','save.runWhenFree'],['backup','DAILY','ledger-backup.py','ledger-runtime.mjs','--experimental-sqlite'],
- ['paused','HOURLY'],['signal','X-UNSCHEDULED','save.runWhenFree','ledger-alert.py','review'],
- ['poll','HOURLY','save.runWhenFree','ledger-alert.py','review']
+ ['directory','HOURLY'],['publisher','HOURLY'],['risk','DAILY'],['lab','X-UNSCHEDULED'],
+ ['service','HOURLY'],['backup','DAILY','ledger-backup.py','ledger-runtime.mjs','--experimental-sqlite'],
+ ['paused','HOURLY'],['signal','X-UNSCHEDULED','ledger-alert.py','review','ledger-watch-host.cjs'],
+ ['poll','HOURLY','ledger-alert.py','review','ledger-watch-host.cjs'],['workspace','HOURLY']
 ];
-const io=['ledger-host.cjs','ledger-writer.cjs','ledger-bridge.cjs'];
-const required=tasks.map(([role,freq,...api])=>({role,freq,api:['backup','paused'].includes(role)?api:[...api,...io]}));
+const io=['task-origin.cjs','task-relay.cjs','設置元','親固定ID','通知先会話ID','代表通知'];
+const required=tasks.map(([role,freq,...api])=>({role,freq,api:role==='paused'?api:[...api,...io]}));
 function settings(snapshot,live){
  need(Array.isArray(snapshot)&&snapshot.length===required.length&&Array.isArray(live),'missing settings');
  need(new Set(snapshot.map(s=>s.id)).size===snapshot.length,'duplicate settings');

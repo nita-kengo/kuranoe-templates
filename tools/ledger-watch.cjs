@@ -19,7 +19,7 @@ function confirmed(e,v){
  return typeof e.operation==='string'&&!!e.operation&&
   (e.operation===v.lastOperation||Array.isArray(v.completed)&&v.completed.includes(e.operation));
 }
-async function tick({save,input,load,commit,signal,report,now=Date.now}){
+async function tick({save,input,load,commit,signal,report,observeOnly=false,now=Date.now}){
  let {state,version}=await load();
  if(state?.schema!==1||!Array.isArray(state.incidents)||!Number.isSafeInteger(version))throw Error('invalid watch checkpoint');
  const persist=async()=>{
@@ -33,8 +33,12 @@ async function tick({save,input,load,commit,signal,report,now=Date.now}){
   try{return await save.observeReservation(input)}
   catch{return {status:'observation',key:'unavailable',progress:'unavailable',phase:'unavailable',owner:input.who}}
  };
+ // An observed recovery still needs review by the task's owning department.
+ // The incident owner describes the affected ledger, never a posting target.
+ const pending=()=>state.incidents.filter(e=>!e.closed||!e.reported)
+  .map(e=>({owner:e.owner,phase:e.phase,reason:e.review??e.reason,notice:e.notice,closed:e.closed??null}));
  const v=await inspect(),at=now();
- if(v.status!=='observation')return {status:'changing'};
+ if(v.status!=='observation')return observeOnly?{status:'changing',pending:pending()}:{status:'changing'};
  let current=state.observation,detected=false;
  if(!v.key||!same(current,v)){
   const next=v.key?{...v,since:at}:null;
@@ -48,7 +52,7 @@ async function tick({save,input,load,commit,signal,report,now=Date.now}){
    try{e.notice=await signal(e)}catch{e.notice='unconfirmed'}
    await persist();
   }
-  if(fixes.has(v.phase)){
+  if(!observeOnly&&fixes.has(v.phase)){
    // Only the expected key/progress can be acted on, even if another
    // reservation appears between observations and the guarded commit.
    let result;
@@ -72,7 +76,7 @@ async function tick({save,input,load,commit,signal,report,now=Date.now}){
   if(!e.closed&&v.phase==='clear'&&!confirmed(e,v)&&!e.review){
    e.review='予約は解消済み。元の完了証拠を所有部署の監査記録で照合する';await persist();
   }
-  if(e.closed&&!e.reported){
+  if(!observeOnly&&e.closed&&!e.reported){
    // report is idempotent: check the real outbox for the exact event marker
    // and destinations on each run, including after an unknown response.
    const status=await report(e);
@@ -80,6 +84,6 @@ async function tick({save,input,load,commit,signal,report,now=Date.now}){
   }
  }
  return {status:detected?'detected':state.observation?'observing':'checked',
-  pending:state.incidents.filter(e=>!e.closed||!e.reported).map(e=>({owner:e.owner,phase:e.phase,reason:e.review??e.reason,notice:e.notice,closed:e.closed??null}))};
+  pending:pending()};
 }
 module.exports={empty,tick,quietMs};

@@ -7,7 +7,7 @@ import {readFileSync,writeFileSync,copyFileSync,chmodSync,mkdirSync,existsSync} 
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
-import {hash,bind,filename,inspect,inspectArchive,retiredOffice} from './work-ledger.mjs';
+import {hash,bind,filename,inspect,inspectArchive,retiredOffice,auxiliaryOffice,requireOffice} from './work-ledger.mjs';
 import {parseKey,senderCodes} from './sender-id.mjs';
 import {senderSchema,deferredProgress,verifySenderRow} from './sender-delivery.mjs';
 import {readSenderOverview} from './sender-overview.mjs';
@@ -120,7 +120,7 @@ function senderArchive(idx){
 function checkSenderArchive(db,d,mode,archive){
  const tables=senderTables(db);
  if(!tables.length){
-  assert(mode?.phase!=='active'||(retiredOffice(d.name)&&d.retirement?.date==='2026-12-15'),'incomplete sender migration');
+  assert(mode?.phase!=='active'||(auxiliaryOffice(d)&&d.retirement)||(retiredOffice(d.name)&&d.retirement?.date==='2026-12-15'),'incomplete sender migration');
   assert(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='mail_job_sender_seq'").get(),'incomplete sender migration');
   return false;
  }
@@ -200,6 +200,7 @@ export function seedOverview(index,dir,live){
 }
 export function read(index,dir,owner,url){
  const d=registry(index)(owner);
+ requireOffice(owner,url,d,index.taskRegistry);
  assert.equal(d.url,url,'conversation mismatch');
  const p=join(dir,d.file);
  assert.equal(sha(p),d.sha256,'version mismatch');
@@ -210,7 +211,9 @@ function active(index,owner,url){
  assert.equal(index.mode,'direct');assert(index.cutover?.at);
  assert(!index.senderMode||index.lanes?.schema===2&&index.senderMode.phase==='active','offline sender snapshot');
  assert(owner!=='ThreadDeck','frozen');
- const find=registry(index);assert.equal(find(owner).url,url,'conversation mismatch');return find;
+ const lookup=registry(index);
+ const find=name=>{const d=lookup(name);requireOffice(name,d.url,d,index.taskRegistry);return d};
+ assert.equal(find(owner).url,url,'conversation mismatch');return find;
 }
 // DEV-049. Diagnostics only. Neither a URL source nor authorization.
 function canonical(s){
@@ -273,6 +276,7 @@ export function probeReport(idx){
 }
 export function stage(index,dir,owner,url,req,output,actual){
  const idx=structuredClone(index),find=active(idx,owner,url);
+ requireOffice(owner,actual?.conversationUrl??actual,actual,index.taskRegistry);
  assert(!idx.operation,'operation in progress');
  const {action,data}=req;
  assert(['record','receive','receiveMany','send'].includes(action));
@@ -284,6 +288,7 @@ export function stage(index,dir,owner,url,req,output,actual){
   assert.equal(data.number,idx.nextNumbers[data.caseId]??1,'number conflict');
   assert(data.to.length>0&&!data.to.includes(owner)&&new Set(data.to).size===data.to.length);
   assert(!data.to.some(retiredOffice),'ThreadDeck は廃止済み');
+  for(const dest of data.to)find(dest);
   names.push(...data.to);
  }
  assert(!existsSync(output),'use a new staging directory');
@@ -295,7 +300,7 @@ export function stage(index,dir,owner,url,req,output,actual){
   if(!idx.senderMode&&!idx.lanes)checkLegacyLedger(p(n),n);
   inspect(p(n),n);
  }
- const actor=bind(owner,p(owner),idx.departments.filter(d=>d.appointed).map(d=>d.name));let key;
+ const actor=bind(owner,p(owner),idx.departments.filter(d=>d.appointed).map(d=>d.name),{taskRegistry:idx.taskRegistry});let key;
  if(action==='send'){
   key=actor.send(data);
   for(const dest of data.to)actor.deliver(key,dest,p(dest));
@@ -408,6 +413,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
 export function directoryReservation(index,pins,version,owner,old,target,next,handover=null){
  const find=registry(index.lanes?{departments:index.departments.map(d=>({...d,version:d.anchor.version}))}:index);
  const url=find(owner).url;
+ requireOffice(owner,url,find(owner),index.taskRegistry);
  assert(!index.operation&&['取締役会','開発統括'].includes(owner));
  assert(Number.isSafeInteger(version)&&version>=0&&Number.isSafeInteger(target)&&target>Number(index.org_version));
  assert(hash(old)===index.org_sha256&&pins.idx&&pins.org&&pins.idx!==pins.org);

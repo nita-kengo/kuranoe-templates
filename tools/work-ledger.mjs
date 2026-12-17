@@ -9,6 +9,12 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 import {aliases,buildIndex,overview} from './thread-inbox.mjs';
 import {parseKey} from './sender-id.mjs';
+import origin from './task-origin.cjs';
+// Historical evidence remains readable. Only principal departments may act.
+export const auxiliaryOffice=(d,registry)=>origin.isAuxiliary(d.name,d.url,d,registry);
+export function requireOffice(name,url,metadata,registry){
+ assert(!origin.isAuxiliary(name,url,metadata,registry),'自動生成スレは設置元の正規部署で扱ってください');
+}
 export const hash=s=>createHash('sha256').update(s).digest('hex');
 const json=p=>JSON.parse(readFileSync(p,'utf8'));
 const stamp=()=>new Date(Date.now()+32400000).toISOString().slice(0,19)+'+09:00';
@@ -49,6 +55,7 @@ const rows=(db,q,...p)=>db.prepare(q).all(...p);
 const one=(db,q,...p)=>db.prepare(q).get(...p);
 const run=(db,q,...p)=>db.prepare(q).run(...p);
 const open=(p,owner,create=false,readOnly=false)=>{
+ if(!readOnly)requireOffice(owner);
  if(!create)assert(existsSync(p),'missing ledger');
  const db=new DatabaseSync(p,{readOnly});
  try{
@@ -64,7 +71,8 @@ function tx(db,f){
  catch(e){db.exec('ROLLBACK');throw e}
 }
 export const filename=owner=>'Kuranoe-Work-'+hash(owner).slice(0,16)+'.sqlite';
-export function init(path,owner){
+export function init(path,owner,source){
+ requireOffice(owner,source?.conversationUrl??source?.url,source);
  assert(owner?.trim() && !existsSync(path));open(path,owner,true).close();
 }
 function letter(db,l,dir,to){
@@ -103,6 +111,7 @@ function verify(db){
 // jobs are historical evidence, never acknowledgements by another owner.
 export const retiredOffice=name=>name==='ThreadDeck';
 export function inspect(path,owner,month){
+ requireOffice(owner);
  const result=inspectArchive(path,owner,month);
  if(!retiredOffice(owner))return result;
  return {...result,pending:[],jobs:[],retired:true,closed:result.pending.map(({key})=>({
@@ -133,6 +142,7 @@ export const jobVersion=row=>row?hash(JSON.stringify(row)):null;
 function recordJob(db,owner,{event,job:k,kind,text,state,decision,next,assignee,hold,resume,artifact},now){
  assert(event && k && kind && text && state && owner!=='ThreadDeck');
  assert(['進行中','完了','保留','本人判断待ち','未着手','凍結','確認待ち'].includes(state));
+ if(assignee)requireOffice(assignee);
  const fields=[state,decision,next,assignee||owner,hold,resume,artifact].map(x=>x??null);
  if(['保留','本人判断待ち','確認待ち'].includes(state))assert(hold && resume);
  const id='job:'+event,raw=JSON.stringify({text,fields});
@@ -144,6 +154,7 @@ function recordJob(db,owner,{event,job:k,kind,text,state,decision,next,assignee,
 // Issuance belongs to the newly appointed conversation, even before
 // publication. The first draft is regenerated from the confirmed facts.
 export function appointmentDraft({name,parent,url,id,sha256,appointment}){
+ requireOffice(name,url,appointment);requireOffice(parent);
  const {role,project}=appointment;
  const line=s=>typeof s==='string'&&s&&s===s.trim()&&!/[\x00-\x1f\x7f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(s);
  assert([name,parent,role].every(line)&&!/[、,，\[\]()（）]/u.test(name.replace(/（[^（）]*）/gu,''))&&!/[\[\]]/.test(name));
@@ -153,9 +164,22 @@ export function appointmentDraft({name,parent,url,id,sha256,appointment}){
   body:['正式名　'+name,'上位部署　'+parent,'担当範囲　'+role,'現行直通URL　'+url,
    '所属プロジェクト　'+project,'所有台帳　'+id,'初期版　0','初期ハッシュ　'+sha256].join('\n')};
 }
+// Only typed directory records can claim a new office. A discussion that
+// quotes an automatic thread's name remains ordinary department mail.
+function auxiliaryNotice(subject,lines,registry){
+ const match=/^(?:通常交代届|交代届|着任届|新設届|新設着任届|後継URL補足)(?:　(.+))?$/u.exec(subject);
+ if(!match)return false;
+ return origin.isAuxiliary(match[1])||lines.some(line=>{
+  const title=/^(?:正式名|上位部署|後継スレ)　(.+)$/u.exec(line)?.[1];
+  const url=/^(?:現行直通URL|後継直通URL)　(.+)$/u.exec(line)?.[1];
+  return (title||url)&&origin.isAuxiliary(title,url,undefined,registry);
+ });
+}
 export function directoryNotice({original,key,sender}){
+ if(origin.isAuxiliary(sender))return false;
  const [id,src,to,subject,...body]=original.split('\n');
  const [job,n]=key.split('/');
+ if(auxiliaryNotice(subject?.slice(3),body))return false;
  if(!/^[1-9]\d*$/.test(n)||sender==='取締役会'||sender==='ThreadDeck'||src!=='送信元　'+sender||to!=='宛先　取締役会'||
     id!=='案件 '+job+' ／ 便 '+n.padStart(2,'0')+' ／ 未処理')return false;
  if(/^件名　(?:通常交代届|交代届|着任届|新設届|新設着任届)(?:　\S.*)?$/u.test(subject))return true;
@@ -200,6 +224,7 @@ export function newDeclaration(body){
  return {title,url};
 }
 export function handoverRequest({owner,number,from,previous,successor,link,parent,legacy=false,appointed=false}){
+ requireOffice(owner,from);requireOffice(successor,link?.url,link);
  assert((Object.hasOwn(aliases,owner)||appointed===true)&&owner!=='ThreadDeck'&&Number.isSafeInteger(number)&&number>0);
  if(link?.status==='matched'&&!legacy&&parent===undefined){
   assert(directLink.test(link.url)&&link.url!==from&&typeof successor==='string'&&successor.trim()===successor&&
@@ -224,9 +249,10 @@ export function handoverRequest({owner,number,from,previous,successor,link,paren
  }
  return {action:'send',data:{caseId:'DEV-033',number,to,subject:'通常交代届　'+successor,body:parts.join('\n')}};
 }
-export function bind(owner,path,verifiedNames=[]) {
+export function bind(owner,path,verifiedNames=[],source) {
+ const authorized=()=>requireOffice(owner,source?.conversationUrl??source?.url,source);
  const known=n=>Object.hasOwn(aliases,n)||verifiedNames.includes(n);
- const me=(f,ro=false)=>{const db=open(path,owner,false,ro);try{return ro?f(db):tx(db,()=>f(db))}finally{db.close()}};
+ const me=(f,ro=false)=>{if(!ro)authorized();const db=open(path,owner,false,ro);try{return ro?f(db):tx(db,()=>f(db))}finally{db.close()}};
  return Object.freeze({
   read:key=>me(db=>one(db,'SELECT * FROM mail WHERE key=?',key),true),
   record(data){return me(db=>recordJob(db,owner,data,stamp()))},
@@ -254,6 +280,8 @@ export function bind(owner,path,verifiedNames=[]) {
    assert(Array.isArray(to)&&to.length>0&&to.every(n=>n&&n===n.trim()&&!/[\n\r、,，]/.test(n)));
    assert(subject?.trim()&&!/[\n\r]/.test(subject)&&body?.trim()&&!/^(案件\s|送信元\s|宛先\s|過去ログ参照 )/m.test(body));
    const dest=[...new Set(to)],key=caseId+'/'+number;
+   for(const name of dest)requireOffice(name);
+   assert(!auxiliaryNotice(subject,body.split('\n'),source?.taskRegistry),'自動生成スレは着任・交代対象外');
    assert(!dest.some(retiredOffice),'ThreadDeck は廃止済み');
    assert(dest.every(t=>known(t)),'unknown recipient');
    const lines=['案件 '+caseId+' ／ 便 '+String(number).padStart(2,'0')+' ／ 未処理','送信元　'+owner,'宛先　'+dest.join('、'),'件名　'+subject,...body.split('\n')];
@@ -267,6 +295,7 @@ export function bind(owner,path,verifiedNames=[]) {
      const prior=one(db,"select * from sent where job='DEV-033' and sender=? and recipient=? and subject like '件名　通常交代届　%' order by seq desc limit 1",owner,to[0]);
      assert(prior?.key===parent&&hash(prior.original)===prior.digest&&!handoverClaim(prior.original),'wrong or reported declaration');
      const title=prior.subject.slice('件名　通常交代届　'.length),url=handoverClaim(body);
+     requireOffice(title,url);
      assert(url&&!prior.original.includes(url)&&body===['元の交代届　'+parent,'後継スレ　'+title,linkField+url].join('\n'),'wrong supplement');
      const old=one(db,"select key from sent where job='DEV-033' and sender=? and subject=?",owner,'件名　'+subject);
      assert(!old||old.key===key,'supplement already sent');
@@ -277,6 +306,7 @@ export function bind(owner,path,verifiedNames=[]) {
      assert(caseId==='DEV-033'&&subject.slice('通常交代届　'.length).trim(),'successor title required');
      assert.deepEqual(to,[owner==='取締役会'?'開発統括':'取締役会'],'single handover destination');
      const successor=subject.slice('通常交代届　'.length);
+     requireOffice(successor,url);
      const previous=one(db,`select key from sent where sender=? and job='DEV-033' and
       (subject=? or (instr(subject,'交代届')>0 and (instr(original,?)>0 or instr(original,?)>0))) limit 1`,
       owner,'件名　'+subject,'「'+successor+'」へ交代','\n後継スレ　'+successor+'\n');
@@ -288,6 +318,7 @@ export function bind(owner,path,verifiedNames=[]) {
    })
   },
   deliver(key,to,destination){
+   authorized();requireOffice(to);
    assert(!retiredOffice(to),'ThreadDeck は廃止済み・再配信不可');
    const msg=me(db=>{
     const m=one(db,'SELECT * FROM sent WHERE key=? AND recipient=? AND sender=?',key,to,owner);
@@ -404,6 +435,7 @@ function checkOwner(db,d,plan){
 }
 export function migrate(snapshot,org,dir,{verifyOnly=false,stopAfter=Infinity,groups=aliases}={}){
  const p=prepare(snapshot,org,groups);
+ if(!verifyOnly)for(const d of p.owners.values())requireOffice(d.name,d.url,d);
  if(p.unresolved.length){
   if(!verifyOnly){mkdirSync(dir,{recursive:true});writeFileSync(join(dir,'review.json'),JSON.stringify({issues:p.unresolved,raw:p.extras,source:snapshot.revisionId}))}
   throw Error('未確定・原本保持 '+p.unresolved.length);

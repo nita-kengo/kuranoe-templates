@@ -8,6 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {basename} from 'node:path';
 import {chmodSync} from 'node:fs';
 import policy from './project-policy.cjs';
+import {requireOffice} from './work-ledger.mjs';
 import {registry,hydrate,seal,checkOffice,officeCandidate,validate} from './ledger-lanes.mjs';
 import {senderCodes} from './sender-id.mjs';
 import {sendBySender,recoverBySender,verifySenderRow} from './sender-delivery.mjs';
@@ -33,17 +34,7 @@ function scopeCheck({binding:b,origin:o,stamp,expiresAt},input){
  assert(stamp===policy.current().stamp&&b?.pins?.idx&&b.pins.org&&b.ownerId&&b.who&&!b.titleHint&&o&&direct(b.url)&&
   !o.stopped&&!o.revoked&&!o.appointment&&!o.test&&!o.quoted&&!o.inEnvelope&&!o.awaitingNumber);
  const h=o.succession,r=o.senderReceipt;
- if(o.kind==='scheduled'){
-  const {plan:p,run:t}=o,valid=x=>typeof x==='string'&&x.trim().length>0;
-  assert(input.mode==='send'&&permitted(input,['mode','draft'])&&input.draft&&
-   !h&&!r&&!o.acting&&!b.pending&&(b.confirmedUrl===undefined||b.confirmedUrl===b.url)&&
-   valid(p?.taskId)&&valid(t?.runId)&&t.taskId===p.taskId&&
-   valid(b.who)&&p.owner===b.who&&t.owner===b.who&&p.targetUrl===b.url&&t.conversationUrl===b.url&&
-   valid(b.ownerId)&&p.ownerId===b.ownerId&&
-   (o.conversationUrl===undefined||o.conversationUrl===b.url)&&
-   (o.designatedOwner===undefined||o.designatedOwner===b.who));
-  return;
- }
+ requireOffice(b.who,o.conversationUrl??b.url,o);
  assert(o.kind==='manual'&&o.designatedOwner===b.who&&direct(o.conversationUrl));
  if(input.mode==='send'){
   assert(permitted(input,['mode','draft','progress'])&&input.draft&&!h&&!r);
@@ -84,6 +75,7 @@ export async function dispatchSender(io,scope,input){
   const department=name=>{
    const d=ix.departments.find(x=>x.name===name);
    assert(d&&!d.retirement&&!d.frozen&&d.name!=='ThreadDeck'&&Object.hasOwn(codes,name));
+   requireOffice(name,d.url,d,ix.taskRegistry);
    return d;
   };
   const current=async required=>{

@@ -313,3 +313,30 @@ test('行末の // は使用可能な単独コマンドの直後だけ。本文�
   for(const s of ['//次','次 / /','次 ／／例','次を // 例','次の話//続き','説明 次//例','「次//例」','https://example.org/次','次 // 例\n本文','次//例\r次','次 // 例\r\n一覧','次\n//例','次//例\u2028次','次 // x\u2029本文','10//例','--help記録//例'])check(s,'other');
  }
 });
+test('自動生成スレの規則を全担当に適用し、旧設定印を維持する',()=>{
+ assert.equal(p.stamp,'6c8c60e096f518d1e2f60cac80c541a1c8cb2b0ce4c32d32b55fc1d9ff8b9da3');
+ for(const [scope,guard] of [
+  ['着任','タスクID、設置元の部署名・固定台帳ID、通知先会話ID'],
+  ['台帳','組織図・台帳索引に独立部署として登録しない'],
+  ['一覧','走査・未受領集計・優先順位・事前移行'],
+  ['次','自動生成スレと自動実行には「次」を適用しない'],
+  ['送信','設置元の正規部署の現行チャットだけ'],
+  ['順次進行','スキャン、未受領便数の集計、巡回、「次」の送信、再巡回']
+ ]){
+  assert(p.cards[scope].includes(guard));
+  assert.throws(()=>policy.compile(src.replace(guard,'')),/正本参照/);
+ }
+ assert.match(p.cards.送信,/代表への既存の自動通知は維持.*他部署への連絡・発便は設置元/);
+});
+test('自動連絡は命令・取締役会への組織図更新依頼として扱わない',()=>{
+ const who='取締役会',request='担当スレ、引継いたします。更新願います。';
+ for(const prefix of ['【自動連絡 0123456789abcdef】','　【自動連絡】','【自動連絡 不明】'])
+  for(const body of ['次','次 // 1','順次進行','2','一覧',request]){
+   const input=prefix+body;
+   assert(policy.isTaskNotice(input));
+   assert.equal(policy.directoryCaller(input),null);
+   assert.equal(policy.classify(p,input,{who}),'other');
+  }
+ assert.equal(policy.classify(p,request,{who}),'directory');
+ assert.equal(policy.classify(p,'次',{who}),'next');
+});

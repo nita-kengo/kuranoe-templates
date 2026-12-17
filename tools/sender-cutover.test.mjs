@@ -5,12 +5,14 @@ import {mkdtempSync,rmSync,readFileSync,writeFileSync,copyFileSync,chmodSync} fr
 import {tmpdir} from 'node:os';
 import {join,basename} from 'node:path';
 import {planCutover,verifyCutover,stagedLedger,readState} from './sender-cutover.mjs';
-import {counterName,registry,sequence,seal,observe} from './ledger-lanes.mjs';
-import {filename,hash,init,bind,inspect} from './work-ledger.mjs';
+import {counterName,registry,sequence,seal,observe,targets,routes,collect,migrate} from './ledger-lanes.mjs';
+import {auxiliaryPlan} from './ledger-overview.mjs';
+import {filename,hash,init,bind,inspect,inspectArchive} from './work-ledger.mjs';
 import {senderRequest,senderSchema} from './sender-delivery.mjs';
 import {migrateMail} from './sender-migration.mjs';
 import {render,directoryDigest} from './workspace.mjs';
 import policy from './project-policy.cjs';
+const M='システム障害・利用制限監視室',S='システム管理部門';
 const [A,B,T]=['開発統括','業務改善室','ThreadDeck'],epoch='a'.repeat(64),job='DEV-048';
 const parse=p=>JSON.parse(readFileSync(p));
 const proof=(id,path,version=1)=>({id,path,version,sha256:hash(readFileSync(path))});
@@ -102,6 +104,40 @@ function example(t){
   seal(path,{owner:A,id:r.id,epoch,operation,previous:r.sha256,version:r.version+1,pairs:[]});
   save(proof(r.id,path,r.version+1));
  }
+ // Build a pre-rule fixture, including one undischarged original. No live
+ // API is allowed to create the old monitor database or address it now.
+ function addMonitor(staged){
+  for(const name of [M,S]){
+   const n=names.length,file=filename(name),path=join(dir,file);
+   init(path,name===M?'旧資料':name);
+   if(name===M){
+    const db=new DatabaseSync(path);
+    try{
+     if(staged){migrateMail(db);db.exec(senderSchema)}
+     db.prepare('UPDATE identity SET id=?,owner=?').run(hash(M).slice(0,16),M);
+    }finally{db.close()}
+   }
+   const entry={name,file,library_file_id:'ledger-'+n,url:deps[0].url.slice(0,-1)+n};
+   deps.push(entry);names.push(name);assignments.push({id:entry.library_file_id,code:name===M?'監':'管'});
+  }
+  const original=['案件 '+job+' ／ 便 16 ／ 未処理','送信元　'+A,'宛先　'+M,'件名　旧未受領','架空'].join('\n');
+  for(const name of [A,M]){
+   const db=new DatabaseSync(join(dir,filename(name)));
+   try{
+    db.prepare("INSERT INTO mail VALUES(?,?,?,?,?,?,?,'direct')").run(job+'/16',job,16,A,'件名　旧未受領',original,hash(original));
+    db.prepare('INSERT INTO route VALUES(?,?,?)').run(job+'/16',M,name===A?'out':'in');
+   }finally{db.close()}
+  }
+  for(const [i,d] of deps.entries()){
+   const r=save(proof(d.library_file_id,join(dir,d.file)));
+   backups[i]=r;d.anchor={version:r.version,sha256:r.sha256};
+  }
+  const row=n=>'- ['+n+']('+deps[names.indexOf(n)].url+')';
+  const old=render([row(A),row(B),row(S),'  '+row(M),'','## 更新履歴','','ThreadDeck（廃止・2026年12月15日）',''].join('\n'),ix);
+  const plan=auxiliaryPlan({...ix,org_sha256:hash(old),org_directory_sha256:directoryDigest(old,deps)},old,'DEV-033/11');
+  put('tree',basename(tree.path),plan.tree,2);
+  put('index','Kuranoe-Work-Index.json',JSON.stringify(plan.index),2);
+ }
  function addOwner(modern){
   const name='追加部門',id='ledger-3',file=filename(name),path=join(dir,file);
   init(path,name);
@@ -144,7 +180,7 @@ function example(t){
   const {body}=parse(files.get('c'+slot).path);body.revision++;body.next[job]=19;
   writeCounter(slot,body);
  }
- return {apply,scope,plan,io,fence,backups,pending,start,pendingSender,addOwner,stage,legacyMail,revise};
+ return {apply,scope,plan,io,fence,backups,pending,start,pendingSender,addOwner,stage,legacyMail,revise,addMonitor};
 
 }
 test('所有部署単位の封印と直後の読戻し。旧便、月別受領、廃止台帳を維持しDEV-033のみ旧採番',async t=>{
@@ -290,4 +326,52 @@ test('事前移行の途中・新便・進捗の断片・不正な構造を旧�
  const f=example(t);f.stage(A);f.stage(B);f.pendingSender();
  assert.throws(()=>stagedLedger(f.scope('inspect').rows[0].path),/sender records/);
  await assert.rejects(f.plan('inspect'));await assert.rejects(f.plan('prepare'));
+});
+
+test('監視室は未受領の旧便を保全し、一覧ではDB未取得、採番切替と復元では原本不変',async t=>{
+ for(const staged of [false,true]){
+  const f=example(t);
+  f.addMonitor(staged);
+  const archive=f.backups[3],key=job+'/16';
+  const verify=()=>{
+   assert.equal(hash(readFileSync(archive.path)),archive.sha256);
+   assert.deepEqual(inspectArchive(archive.path,M).pending.map(r=>r.key),[key]);
+  };
+  verify();
+  const snapshot=()=>{
+   const s=f.scope('inspect'),ids=routes(s).ids;
+   assert.deepEqual(ids,['ledger-0','ledger-1','ledger-2','ledger-4']);
+   const rows=s.rows.filter(r=>ids.includes(r.id));
+   const result=parse(collect({...s,rows}).path);
+   assert(result.departments[3].auxiliarySkipped);
+   assert.equal(result.departments[4].name,S);
+   assert.equal(result.pending,0);
+   return result;
+  };
+  assert.deepEqual(snapshot().senderPreparation.remaining,[A,B,S]);
+  assert.deepEqual((await f.plan('inspect')).remaining,[A,B,S]);
+  const s=f.scope('inspect'),draft={caseId:job,to:[B,M],subject:'連絡',body:'架空'};
+  assert.throws(()=>targets({...s,draft}),/自動生成/);
+  assert.throws(()=>routes({...s,request:{action:'send',data:{...draft,number:18}}}),/自動生成/);
+  assert.throws(()=>registry(f.scope('inspect',M)),/自動生成/);
+  assert.throws(()=>registry({...s,source:{kind:'scheduled',conversationUrl:s.url}}),/自動生成/);
+  assert.throws(()=>bind(A,s.rows[0].path).deliver(key,M,archive.path),/自動生成/);
+  await f.apply('prepare');
+  await assert.rejects(f.plan('migrate',M));
+  for(const name of [A,B,S])await f.apply('migrate',name);
+  await f.apply('activate');
+  assert.equal(snapshot().senderOverview.status,'checked');
+  const active=f.scope('inspect');
+  const {dir}=migrate({...active,mode:'export',expected:active.base.version});
+  const backup=parse(join(dir,'Kuranoe-Work-Index.json'));
+  assert.deepEqual(backup.departments[3].pendingKeys,[key]);
+  assert.equal(backup.pending,1);
+  assert.equal(backup.received,1);
+  assert.equal(backup.nextNumbers[job],18);
+  assert.equal(hash(readFileSync(join(dir,filename(M)))),archive.sha256);
+  await f.apply('pause');
+  for(const name of [A,B,S])await f.apply('restore',name);
+  await f.apply('rollback');
+  verify();
+ }
 });

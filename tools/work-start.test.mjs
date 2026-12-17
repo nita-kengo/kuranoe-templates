@@ -11,7 +11,7 @@ test('確定版の一括取得と再開。部分取得、改変、別版混在�
  t.after(()=>rmSync(base,{recursive:true,force:true}));
  const git=(...a)=>execFileSync('git',['-C',dir,...a],{encoding:'utf8'}).trim();
  mkdirSync(join(dir,'tools'),{recursive:true});
- for(const n of ['turn-bundle.py','turn.cjs','turn-call.cjs','handover-flow.cjs','chat-post.cjs','chat-step.cjs','program-pack.py','programs.py','turn-view.mjs','thread-inbox.mjs','ledger-host.cjs','project-policy.cjs','PROJECT-RULES.md','WORK-LEDGER.md']){
+ for(const n of ['turn-bundle.py','turn.cjs','turn-call.cjs','handover-flow.cjs','chat-post.cjs','task-origin.cjs','chat-step.cjs','program-pack.py','programs.py','turn-view.mjs','thread-inbox.mjs','ledger-host.cjs','project-policy.cjs','PROJECT-RULES.md','WORK-LEDGER.md']){
   copyFileSync(join(import.meta.dirname,n),join(dir,'tools',n));
  }
  copyFileSync(join(import.meta.dirname,'../COMMON-DEVELOPMENT.md'),join(dir,'COMMON-DEVELOPMENT.md'));

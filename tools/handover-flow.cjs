@@ -1,15 +1,26 @@
-// handover-reviewed baac1ad5ec7251607b576ce87f0671355f276b56cdc5c3764fd0cff4025e9bab
+// handover-reviewed 9f4bcd1f336a91f7706048a1510363bdeea8a90028a1e8b7180e07b2704ef0ab
 // Loaded from the same verified commit as turn-call. Every observation comes
 // from the host. Nothing here accepts a task, a receipt or a chat as a permit.
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const copy=x=>JSON.parse(JSON.stringify(x));
+// The private bundle injects the same committed classifier as Node uses.
+const {isAuxiliary}=typeof taskOrigin==='undefined'?require('./task-origin.cjs'):taskOrigin;
+function taskContext(info){
+ const {binding:b,origin,taskRegistry}=info,h=origin?.succession??info,o=h.observation;
+ const task=(url,metadata)=>isAuxiliary(b?.who,url,metadata,taskRegistry);
+ return task(b?.url,b)||task(origin?.conversationUrl,origin)||task(origin?.conversationUrl,info)||
+  h!==info&&task(h.from,h)||o&&(task(o.conversationUrl,o)||o.opened&&task(o.opened.href,o.opened)||
+   Array.isArray(o.rows)&&o.rows.some(r=>r?.name===h.successor&&task(r.href,r)));
+}
 const stop=(reason,extra={})=>({status:'review',reason,retry:false,...extra});
 const validOperation=id=>/^[0-9a-f]{64}$/.test(id);
 const direct=/^https:\/\/chatgpt\.com\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 
 // Reduce the project list only after checking for duplicates and redirects.
 // verifySuccession in the ledger still checks the actual directory and history.
-function successorEvidence({binding,origin,project,successor,confirmedTitle,observation:o}){
+function successorEvidence(info){
+ const {binding,origin,project,successor,confirmedTitle,observation:o}=info;
+ if(taskContext(info))return stop('auxiliary');
  if(!binding?.who||!binding.ownerId||origin?.kind!=='manual'||origin.designatedOwner!==binding.who||
     origin.appointment||origin.succession||origin.acting||!successor||confirmedTitle!==successor||
     !/^g-p-[0-9a-f]{32}$/.test(project)||o?.project!==project||o.complete!==true||o.available===false||
@@ -20,6 +31,7 @@ function successorEvidence({binding,origin,project,successor,confirmedTitle,obse
  const id=direct.exec(origin.conversationUrl)?.[1],opened=o.opened;
  const scoped=new RegExp('^https://chatgpt[.]com/g/'+project+'(?:-[a-z0-9-]+)?/c/'+id+'$');
  const hits=o.rows.filter(r=>r.name===successor||r.href.includes('/c/'+id));
+ if(hits.some(r=>isAuxiliary(binding.who,r.href,r)))return stop('auxiliary');
  if(!id||hits.length!==1||hits[0].name!==successor||!scoped.test(hits[0].href)||origin.conversationUrl===binding.url||
     opened?.userMatched!==true||opened.name!==successor||opened.quoted||opened.forwarded||
     (opened.href!==origin.conversationUrl&&!scoped.test(opened.href))||o.prior.includes(origin.conversationUrl))
@@ -93,6 +105,7 @@ function notification(origin,reviewerUrl,key){
 }
 async function run({state,turn,step,data,reopen,guard}){
  const {binding,origin,context}=state.options,h=origin?.succession;
+ if(taskContext(state.options))return stop('auxiliary');
  if(step==='completeHandover')return complete({state,turn,data,guard});
  if(step==='resume'){
   const view=await readReview(turn,state),out=display(state,view);
@@ -125,7 +138,7 @@ async function run({state,turn,step,data,reopen,guard}){
  const {snapshot,preview:p}=await t.prepareHandover({...fields,number:seq.number},state.seen);
  const summary=display(state,snapshot),r=snapshot.resume;
  const target=binding.who==='取締役会'?'開発統括':'取締役会';
- if(r.frozen||r.linkCheck?.reviewer!==target||!direct.test(r.reviewerUrl)||summary.alerts||
+ if(r.frozen||r.linkCheck?.reviewer!==target||!direct.test(r.reviewerUrl)||isAuxiliary(target,r.reviewerUrl,r,state.options.taskRegistry)||summary.alerts||
     !(r.expectedOffice===null||validOperation(r.expectedOffice))||
     (h.expectedOffice!==undefined&&h.expectedOffice!==r.expectedOffice))
   return stop('registration',{summary});
@@ -181,7 +194,7 @@ const readReview=(turn,state)=>turn.inspect('resume',undefined,state.seen,undefi
 const present=x=>typeof x==='string'&&x.trim().length>0;
 function currentOwner(state){
  const {origin:o,binding:b,context:c}=state.options;
- return o?.kind==='manual'&&o.designatedOwner===b.who&&o.conversationUrl===b.url&&direct.test(b.url)&&
+ return o?.kind==='manual'&&!taskContext(state.options)&&o.designatedOwner===b.who&&o.conversationUrl===b.url&&direct.test(b.url)&&
   !b.pending&&!o.acting&&!o.succession&&!o.appointment&&!o.stopped&&!o.revoked&&!o.test&&
   !c.quoted&&!c.inEnvelope&&!c.awaitingNumber&&!state.handover?.uncertain;
 }
@@ -191,7 +204,7 @@ function followUp(state,v,key,ending=false){
  const no={canAskCommand:false};
  if(!/^DEV-033\/[1-9]\d*$/.test(key)||r.current!==true||r.url!=='registered'||r.noticeForCurrent!==key||
     r.frozen||!validOperation(r.expectedOffice)||!validOperation(r.noticeDigest)||
-    !direct.test(r.predecessor)||r.predecessor===state.options.origin.conversationUrl||
+    !direct.test(r.predecessor)||isAuxiliary(r.who,r.predecessor,r,state.options.taskRegistry)||r.predecessor===state.options.origin.conversationUrl||
     ![r.receiptReview,r.finished,r.reservations].every(Array.isArray)||typeof r.reviewed!=='boolean'||
     prior&&prior.operation!==r.expectedOffice)return {...no,followUp:{status:'recheck'}};
  const active=[],waiting=[],protectedJobs=[],other=[],unknown=[...r.unconfirmed];
@@ -289,11 +302,14 @@ module.exports.finish=async function finish(state,turn){
 // in the result. Re-read from page one after reconnect or title correction.
 module.exports.discover=async function discover(adapter,info){
  const {project,confirmedTitle:target,origin,prior}=info;
+ if(taskContext(info))return stop('auxiliary');
  if(!/^g-p-[a-f0-9]{32}$/.test(project)||!target||target!==info.successor||!Array.isArray(prior)||
     origin.kind!=='manual'||origin.designatedOwner!==info.binding?.who)return stop('identity');
  let rows=[];
  for(let page=0;page<100;page++){
   const r=await adapter.list(project);
+  if(isAuxiliary(info.binding.who,r?.conversationUrl,r)||Array.isArray(r?.rows)&&
+     r.rows.some(x=>x?.name===target&&isAuxiliary(info.binding.who,x.href,x)))return stop('auxiliary');
   if(r?.project!==project||!Array.isArray(r.rows)||r.rows.length<=rows.length||r.rows.length>10000||
      rows.some((x,i)=>r.rows[i].name!==x.name||r.rows[i].href!==x.href))return stop('changed');
   rows=r.rows.map(({name,href})=>({name,href}));
@@ -317,6 +333,7 @@ module.exports.discover=async function discover(adapter,info){
 // conversation, and require its specific verified notice at the new office.
 module.exports.publication=async function publication({turn,state,reopen,key,limit=3,delay=3000,sleep}){
  const {binding,origin}=state.options;
+ if(taskContext(state.options))return stop('auxiliary');
  if(!/^DEV-033\/[1-9]\d*$/.test(key)||!Number.isSafeInteger(limit)||limit<1||limit>6||
     !Number.isSafeInteger(delay)||delay<1000||delay>30000||origin.kind!=='manual'||
     origin.designatedOwner!==binding.who||!direct.test(origin.conversationUrl)||origin.appointment||

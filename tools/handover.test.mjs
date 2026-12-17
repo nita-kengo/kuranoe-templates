@@ -361,7 +361,7 @@ test('通常交代は一宛先で確認中に移り、再採番しても同じ�
  assert.deepEqual(handoverRequest({owner:board,number:9,from:url(2),previous:'旧',successor:'新'}).data.to,[lead]);
 });
 test('独立台帳の新設を両当事者の原文と空の第0版から再現し、公開後の索引だけを確定',t=>{
- const {ix,original,spec,path}=setup(t),name='システム障害・利用制限監視室',id='libfile_testnew';
+ const {ix,original,spec,path}=setup(t),name='セキュリティ部門',id='libfile_testnew';
  const file=path(filename(name));init(file,name);
  const change={name,parent:app,url:url(8),id,version:0,sha256:hash(readFileSync(file)),key:'DEV-033/8',date:'2026-12-12'};
  const proposal=registrationPlan(ix,original,change),handover={kind:'registration',change,notice:'DEV-033/9'};
@@ -893,7 +893,40 @@ test('表示名例外は候補の一意性・本人の明示・両原文・所�
  assert.equal(review({...input,declaration:m}).reason,'conflict');
 });
 
-import {retirementPlan} from './ledger-overview.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {retirementPlan,auxiliaryPlan} from './ledger-overview.mjs';
+test('監視室の付属機能移行は正規部署間の確認のみ。旧DB、凍結、フォルダ履歴を変更しない',t=>{
+ const src=setup(t),{path}=src,name='システム障害・利用制限監視室',parent='システム管理部門';
+ const archived=path(filename(name)),file=path(filename(parent));
+ init(file,parent);
+ // Offline evidence from the old schema. A new monitor DB cannot be opened.
+ assert.throws(()=>init(archived,name));
+ copyFileSync(file,archived);
+ const db=new DatabaseSync(archived);
+ try{
+  db.prepare('UPDATE identity SET id=?,owner=?').run(hash(name).slice(0,16),name);
+  db.prepare('INSERT INTO jobs(job,state,assignee) VALUES(?,?,?)').run('DEV-001','凍結',name);
+ }finally{db.close()}
+ const departments=src.ix.departments.concat([parent,name].map((n,i)=>({name:n,url:url(i+7),file:filename(n),library_file_id:n,version:2})));
+ const row=['保留',name,url(8).split('/').at(-1),'c'.repeat(64),'direct','t',name];
+ const before=src.original.replace('## 作業フォルダ','- ['+parent+']('+url(7)+')\n  - ['+name+']('+url(8)+')\n\n## 更新履歴\n\n旧記録\n\n## 作業フォルダ')
+  .replace('\n~~~\n','\n'+JSON.stringify(row)+'\n~~~\n');
+ const ix=rebase({...src.ix,departments},before);
+ const key=fixtureMail(path,lead,board,8,'付属機能移行　'+name+'　'+parent+'　2026-12-17').key;
+ const plan=auxiliaryPlan(ix,before,key);
+ const h={kind:'retirement',change:{name,key},notice:fixtureMail(path,board,lead,9,plan.notice).key};
+ const raw=readFileSync(archived);
+ const r=publishTest(src,ix,before,h,[board,lead,name],s=>{
+  assert.throws(()=>directoryStep({...s,handover:{...h,change:{name:parent,key}}}));
+  assert.throws(()=>directoryStep({...s,handover:{...h,notice:'DEV-033/10'}}));
+ });
+ assert.equal(r.tree,plan.tree);
+ assert.deepEqual(split(r.tree).rows.at(-1),['旧',...row.slice(1)]);
+ assert.deepEqual(r.index.departments.at(-1),{...r.audited.departments.at(-1),retirement:{key,date:'2026-12-17'}});
+ assert.equal(r.index.departments.at(-1).progress[0].state,'凍結');
+ assert.deepEqual(r.index.departments.slice(0,-1),r.audited.departments.slice(0,-1));
+ assert.deepEqual(readFileSync(archived),raw);
+});
 test('廃止は指定部門だけ。取締役会の受領・版指定の事前通知・旧台帳の保存を確認',t=>{
  const src=setup(t),{path}=src,name='ThreadDeck',file=filename(name);
  init(path(file),name);

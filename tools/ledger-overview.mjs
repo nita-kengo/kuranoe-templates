@@ -9,6 +9,12 @@ import repos from './repository-directory.cjs';
 import {aliases} from './thread-inbox.mjs';
 import {summary,deadline,attentionDigest,directoryReservation} from './direct-ledger.mjs';
 import {parseKey,validKey,senderCodes} from './sender-id.mjs';
+import tasks from './task-origin.cjs';
+const {isAuxiliary}=tasks;
+const auxiliary=(d,ix)=>isAuxiliary(d.name,d.url,d,ix.taskRegistry);
+const monitor='システム障害・利用制限監視室',monitorOwner='システム管理部門';
+const monitorMarker=monitor+'（付属機能移行・2026年12月17日）';
+const monitorHistory=(d,key)=>monitorMarker+'　代表決定・'+key+'。管理部署　'+monitorOwner+'。旧URL　'+d.url+'。旧台帳は履歴照合専用。記録・未処理案件は管理部署で保全。';
 const job=k=>k.split('/')[0],unique=a=>[...new Set(a)];
 const num=n=>Number.isSafeInteger(n)&&n>=0;
 const ok=r=>Array.isArray(r.pendingKeys)&&unique(r.pendingKeys).length===r.pending&&
@@ -31,10 +37,13 @@ function linkMap(index,tree,rows){
 // Pending offices retain the verified internal routing key only. Their
 // public roster entry is plain text, never a link to a previous conversation.
 const pendingLine=name=>name+'（後継URL確認中）';
-function matchesRoster(ds,tree,links){
+function matchesRoster(ix,tree,links){
+ const ds=ix.departments;
  const past=ds.filter(d=>d.retirement);
- if(!past.every(d=>retiredOffice(d.name)&&!d.handoverPending&&d.retirement.date==='2026-12-15'&&
-   /^DEV-033\/[1-9]\d*$/.test(d.retirement.key)&&tree.includes('ThreadDeck（廃止・2026年12月15日）')&&!links.has(d.url)))return false;
+ if(!past.every(d=>!d.handoverPending&&!links.has(d.url)&&/^DEV-033\/[1-9]\d*$/.test(d.retirement.key)&&
+   (retiredOffice(d.name)&&d.retirement.date==='2026-12-15'&&tree.includes('ThreadDeck（廃止・2026年12月15日）')||
+    d.name===monitor&&d.retirement.date==='2026-12-17'&&tree.split('\n').includes(monitorHistory(d,d.retirement.key))&&
+    ds.some(p=>p.name===monitorOwner&&!p.retirement&&!auxiliary(p,ix)))))return false;
  const active=ds.filter(d=>!d.handoverPending&&!d.retirement);
  if(links.size!==active.length||active.some(d=>links.get(d.url)!==d.name))return false;
  const {base}=split(tree);
@@ -69,7 +78,7 @@ export function verifyRoster(ix,tree){
  const ds=ix.departments;
  directorySenders(ix);
  for(const k of ['name','url','file','library_file_id'])assert(ds.every(d=>d[k])&&new Set(ds.map(d=>d[k])).size===ds.length,'duplicate or missing '+k);
- assert(ds.every(d=>d.file===filename(d.name))&&sameDirectory(ix,tree)&&matchesRoster(ds,tree,linkMap(ix,tree)),'inconsistent active roster');
+ assert(ds.every(d=>d.file===filename(d.name))&&sameDirectory(ix,tree)&&matchesRoster(ix,tree,linkMap(ix,tree)),'inconsistent active roster');
  return true;
 }
 // Only for the coordinator's explicit, version-checked sync of a directory
@@ -85,10 +94,10 @@ export function syncAppendix(index,oldTree,tree,version,expectedHash,owner){
  const result={...index,org_version:String(version),org_sha256:expectedHash,
   org_directory_sha256:directoryDigest(tree,ds)};
  const links=linkMap(result,tree);
- if(!matchesRoster(ds,tree,links)||new Set(ds.map(d=>d.name)).size!==ds.length||
+ if(!matchesRoster(index,tree,links)||new Set(ds.map(d=>d.name)).size!==ds.length||
    ds.some(d=>!d.name)||
-   next.rows.some(r=>r[0]==='現行'&&(!ds.some(d=>!d.handoverPending&&d.name===r[6]&&d.url==='https://chatgpt.com/c/'+r[2])||
-     next.rows.some(n=>n!==r&&n[3]===r[3]&&n[2]!==r[2]))))
+   next.rows.some(r=>r[0]==='現行'&&(!ds.some(d=>!d.handoverPending&&!d.retirement&&!auxiliary(d,index)&&d.name===r[6]&&d.url==='https://chatgpt.com/c/'+r[2])||
+     next.rows.some(n=>n!==r&&n[3]===r[3]&&n[2]!==r[2]&&!isAuxiliary(n[1],n[2],null,index.taskRegistry)))))
   throw Error('ambiguous directory');
  return result;
 }
@@ -100,7 +109,7 @@ export function verifyPublishedLinks(ix,tree,shown=overview(ix,tree).links){
  verifyRoster(ix,tree);
  assert.equal(shown.size,ix.departments.length,'link count mismatch');
  for(const d of ix.departments){
-  const expected=retiredOffice(d.name)||d.handoverPending||retiredUrl(d.url)?null:d.url;
+  const expected=retiredOffice(d.name)||auxiliary(d,ix)||d.handoverPending||retiredUrl(d.url)?null:d.url;
   assert.equal(shown.get(d.name),expected,'confirmed link mismatch: '+d.name);
  }
  return true;
@@ -148,7 +157,8 @@ function checkIdentity(index,oldTree,d,identity,to){
  assert([displayHash,declarationHash].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x))&&displayHash!==hash(formalName));
  return '　本人指定照合　'+hash(JSON.stringify([project,ownerId,formalName,displayHash,declarationHash,to]));
 }
-function applyHandover(index,oldTree,{name,from,to,key,date,identity},steps){
+function applyHandover(index,oldTree,change,steps){
+ const {name,from,to,key,date,identity}=change;
  if(directorySenders(index,true))seq(key);
  const id=url=>url?.match(/^https:\/\/chatgpt\.com\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/)?.[1];
  const pause=to===null,a=id(from),b=id(to),ds=index.departments,d=ds.find(x=>x.name===name);
@@ -156,10 +166,10 @@ function applyHandover(index,oldTree,{name,from,to,key,date,identity},steps){
  if(index.operation||index.mode!=='direct'||!index.cutover?.at||!Number.isSafeInteger(version)||version<1||
     hash(oldTree)!==index.org_sha256||!sameDirectory(index,oldTree)||!a||(!pause&&(!b||retiredUrl(to)))||a===b||d?.url!==from||
     (d?.handoverPending&&((pause&&!(steps?.length>1))||d.handoverPending.key!==(steps?.[0].key??key)))||
-    !d?.library_file_id||name==='ThreadDeck'||(!Object.hasOwn(aliases,name)&&!d.appointed)||
+    !d?.library_file_id||name==='ThreadDeck'||d.retirement||auxiliary(d,index)||isAuxiliary(name,to,change,index.taskRegistry)||(!Object.hasOwn(aliases,name)&&!d.appointed)||
     !/^DEV-033\/[1-9]\d*$/.test(key)||!/^\d{4}-\d{2}-\d{2}$/.test(date)||
     new Date(date+'T00:00:00Z').toISOString().slice(0,10)!==date||
-    !matchesRoster(ds,oldTree,links)||
+    !matchesRoster(index,oldTree,links)||
     (!pause&&(oldTree.includes(b)||(index.urlIdPairs||[]).some(r=>[r.url,r.registered].includes(to)))))
   throw Error('unconfirmed handover');
  const evidence=checkIdentity(index,oldTree,d,identity,to);
@@ -222,7 +232,7 @@ function applyHandover(index,oldTree,{name,from,to,key,date,identity},steps){
  const next={...index,departments,org_sha256:hash(tree),org_version:String(version),
   org_directory_sha256:directoryDigest(tree,departments)};
  const current=linkMap(next,tree);
- if(!matchesRoster(departments,tree,current)||
+ if(!matchesRoster(next,tree,current)||
     split(tree).rows.some(r=>r[2]===a&&r[0]!=='旧'))throw Error('ambiguous successor');
  verifyPublishedLinks(next,tree);
  const notice='交代照合　'+[name,key,from,to??'確認中',version,index.org_sha256,next.org_sha256].join('　')+evidence;
@@ -246,14 +256,16 @@ export function registrationPlan(ix,old,c){
   ...(explicit?{senderCode:c.senderCode}:{})});
  const ds=ix.departments,parentRow=ds.find(d=>d.name===parent);
  assert(ix.mode==='direct'&&ix.cutover?.at&&!ix.operation&&sameDirectory(ix,old)&&hash(old)===ix.org_sha256);
- assert((first||Object.hasOwn(aliases,name))&&name!=='ThreadDeck'&&parentRow&&!parentRow.handoverPending&&parent!=='ThreadDeck');
+ assert(!isAuxiliary(name,url,c,ix.taskRegistry),'automatic thread is not a department');
+ assert((first||Object.hasOwn(aliases,name))&&name!=='ThreadDeck'&&parentRow&&!parentRow.handoverPending&&parent!=='ThreadDeck'&&
+  !parentRow.retirement&&!auxiliary(parentRow,ix));
  assert(typeof id==='string'&&/^libfile_[a-zA-Z0-9_-]+$/.test(id)&&version===0&&/^[a-f0-9]{64}$/.test(sha256));
  assert(/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(url));
  assert(/^DEV-033\/[1-9]\d*$/.test(key)&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&new Date(date+'T00:00:00Z').toISOString().slice(0,10)===date);
  assert(!old.includes(url.split('/').pop())&&!(ix.urlIdPairs||[]).some(r=>r.url===url||r.registered===url));
  const file=filename(name);
  assert(!ds.some(d=>d.name===name||d.url===url||d.library_file_id===id||d.file===file));
- assert(matchesRoster(ds,old,linkMap(ix,old)));
+ assert(matchesRoster(ix,old,linkMap(ix,old)));
  const parentId=parentRow.url.split('/').pop(),lines=old.split('\n');
  const at=lines.findIndex(line=>/^ *- \[[^\]\n]+\]\(https:\/\/chatgpt\.com\//.test(line)&&line.split(')')[0].endsWith('/c/'+parentId));
  assert(at>=0,'registered parent missing');
@@ -267,7 +279,7 @@ export function registrationPlan(ix,old,c){
  const departments=[...ds,row],target=Number(ix.org_version)+1;
  assert(Number.isSafeInteger(target)&&target>0);
  const index={...ix,departments,org_version:String(target),org_sha256:hash(tree),org_directory_sha256:directoryDigest(tree,departments)};
- assert(matchesRoster(departments,tree,linkMap(index,tree)));
+ assert(matchesRoster(index,tree,linkMap(index,tree)));
  let allocation='';
  if(mode){
   seq(key);
@@ -289,12 +301,13 @@ function seq(key){
  assert(typeof key==='string'&&/^DEV-033\/[1-9]\d*$/.test(key)&&Number.isSafeInteger(+key.slice(8)),'declaration key');
  return +key.slice(8);
 }
-function normalizeGroups(groups){
+function normalizeGroups(groups,registry){
  assert(Array.isArray(groups)&&groups.length,'missing changes');
  const seen=new Set(),offices=new Set();
  return groups.map(g=>{
   const {name,from,to,date,steps}=g;
-  assert(!offices.has(name)&&name!=='ThreadDeck'&&Array.isArray(steps)&&steps.length,'one chain per office');
+  assert(!offices.has(name)&&name!=='ThreadDeck'&&!isAuxiliary(name,from,g,registry)&&!isAuxiliary(name,to,g,registry)&&
+   Array.isArray(steps)&&steps.length,'one chain per office');
   offices.add(name);
   let last=0,title;
   const titles=new Set();
@@ -324,7 +337,7 @@ function normalizeGroups(groups){
 export function batchPlan(ix,old,groups){
  assert(!ix.operation&&hash(old)===ix.org_sha256,'directory changed');
  verifyRoster(ix,old);
- const sorted=normalizeGroups(groups);
+ const sorted=normalizeGroups(groups,ix.taskRegistry);
  let index=ix,tree=old;
  const target=Number(ix.org_version)+1;
  assert(Number.isSafeInteger(target)&&target>0,'bad target');
@@ -364,7 +377,7 @@ export function repositoryPlan(ix,old,catalog){
  const version=Number(ix.org_version)+1;
  assert(!ix.operation&&ix.mode==='direct'&&ix.cutover?.at&&Number.isSafeInteger(version)&&version>0&&hash(old)===ix.org_sha256);
  verifyRoster(ix,old);
- repos.pinned(catalog,ix.departments.map(d=>d.name),hash,ix.departments.some(d=>d.retirement));
+ repos.pinned(catalog,ix.departments.map(d=>d.name),hash,ix.departments.some(d=>retiredOffice(d.name)&&d.retirement));
  const tree=repos.render(old,catalog);
  assert(tree!==old,'directory already current');
  const index={...ix,org_version:String(version),org_sha256:hash(tree),org_directory_sha256:directoryDigest(tree,ix.departments)};
@@ -406,14 +419,53 @@ export function retirementPlan(ix,old,key){
  const notice=['廃止照合',name,key,version,ix.org_sha256,index.org_sha256].join('　');
  return {tree,index,notice};
 }
+// The monitor's former ID is a historical join key. No other recipient,
+// receipt, prior sender code or ledger file is replaced or acknowledged.
+export function auxiliaryPlan(ix,old,key){
+ const date='2026-12-17',version=Number(ix.org_version)+1;
+ seq(key);
+ assert(Number.isSafeInteger(version)&&version>0&&!ix.operation&&ix.mode==='direct'&&ix.cutover?.at&&hash(old)===ix.org_sha256,'directory changed');
+ directorySenders(ix,true);
+ verifyRoster(ix,old);
+ const d=ix.departments.find(row=>row.name===monitor);
+ const owner=ix.departments.find(row=>row.name===monitorOwner);
+ assert(d&&auxiliary(d,ix)&&!d.retirement&&!d.handoverPending,'monitor unavailable');
+ assert(owner&&!auxiliary(owner,ix)&&!owner.retirement&&!owner.handoverPending&&!owner.frozen,'parent unavailable');
+ const anchor='\n## 更新履歴\n';
+ assert(!old.includes(monitorMarker)&&old.split(anchor).length===2,'monitor history');
+ const lines=liveSection(old).split('\n');
+ const i=lines.findIndex(line=>line.trim()==='- ['+monitor+']('+d.url+')');
+ assert(i>0&&lines.filter(line=>line.includes(']('+d.url+')')).length===1,'monitor link');
+ const indent=line=>line.length-line.trimStart().length;
+ const parentLine=lines.slice(0,i).reverse().find(line=>line.trim()&&indent(line)<indent(lines[i]));
+ assert(parentLine?.endsWith(']('+owner.url+')')&&indent(lines[i])===indent(parentLine)+2,'monitor parent');
+ const nextLine=lines.slice(i+1).find(line=>line.trim());
+ assert(!nextLine||indent(nextLine)<=indent(lines[i]),'unexpected monitor child');
+ const departments=ix.departments.map(row=>row===d?{...d,retirement:{key,date}}:row);
+ let tree=old.replace(lines[i]+'\n','').replace(anchor,()=>anchor+'\n'+monitorHistory(d,key)+'\n');
+ tree=liveSection(tree).replace(/(更新責任　取締役会 ｜ )\d{4}年\d+月\d+日更新/u,'$1'+'2026年12月17日更新')+tree.slice(liveSection(tree).length);
+ // The published, pinned catalog has no separate entry for this monitor.
+ const section=repos.section(tree);
+ if(section){
+  const c=repos.pinned(repos.decode(section),departments.map(r=>r.name),hash,departments.some(r=>retiredOffice(r.name)&&r.retirement));
+  assert(!c.rows.some(r=>r.who===monitor)&&!c.unresolved.includes(monitor),'unverified repository migration');
+ }
+ tree=render(tree,{...ix,departments});
+ const index={...ix,departments,org_version:String(version),org_sha256:hash(tree),
+  org_directory_sha256:directoryDigest(tree,departments)};
+ verifyPublishedLinks(index,tree);
+ const notice=['付属機能移行照合',monitor,monitorOwner,key,version,ix.org_sha256,index.org_sha256].join('　');
+ return {tree,index,notice};
+}
 export function directoryProposal(ix,old,h){
  if(directorySenders(ix,true)&&!['batch','repositories'].includes(h.kind))
   assert(seq(h.notice)>seq(h.change.key),'notice must follow declaration');
  if(h.kind==='retirement'){
-  const {key}=h.change;
-  assert.deepEqual(h,{kind:'retirement',change:{name:'ThreadDeck',key},notice:h.notice});
+  const {name,key}=h.change;
+  assert(name==='ThreadDeck'||name===monitor,'unknown retirement');
+  assert.deepEqual(h,{kind:'retirement',change:{name,key},notice:h.notice});
   assert(seq(h.notice)>seq(key),'notice must follow request');
-  return retirementPlan(ix,old,key);
+  return (name===monitor?auxiliaryPlan:retirementPlan)(ix,old,key);
  }
  if(h.kind==='direct-links'){
   const {project,key}=h.change;
@@ -479,14 +531,14 @@ export function senderSnapshotDigest(index,body){
 }
 // Only the all-ledger projection can attest which DBs have the new shape.
 // A missing result cannot turn a zero-letter department into a prepared one.
-const activeOffice=d=>!d.retirement&&!retiredOffice(d.name)&&!d.frozen;
+const activeOffice=(d,ix)=>!auxiliary(d,ix)&&!d.retirement&&!retiredOffice(d.name)&&!d.frozen;
 const prepDigest=(ix,body)=>senderSnapshotDigest(ix,['preparation',ix.lanes.epoch,ix.org_sha256,body]);
 export function preparationSnapshot(ix,staged){
  assert(ix.lanes?.schema===1&&!ix.senderMode&&staged.length===ix.departments.length);
  const remaining=[];
  let activeCount=0;
  for(const [i,d] of ix.departments.entries()){
-  if(!activeOffice(d))continue;
+  if(!activeOffice(d,ix))continue;
   assert.equal(typeof staged[i],'boolean','unverified preparation status');
   activeCount++;
   if(!staged[i])remaining.push(d.name);
@@ -497,7 +549,7 @@ export function preparationSnapshot(ix,staged){
 function attachPreparation(ix,report){
  if(ix.lanes?.schema!==1)return;
  const {activeCount,readyCount,remaining,digest}=ix.senderPreparation??{};
- const active=ix.departments.filter(activeOffice).map(d=>d.name);
+ const active=ix.departments.filter(d=>activeOffice(d,ix)).map(d=>d.name);
  const body={activeCount,readyCount,remaining};
  if(!ix.senderMode&&report.total&&active.length===activeCount&&num(readyCount)&&
    Array.isArray(remaining)&&unique(remaining).length===remaining.length&&
@@ -511,7 +563,7 @@ function attachPreparation(ix,report){
 }
 function attachSenderOverview(index,report){
  const checked=index.senderOverview;
- if(checked===undefined&&!index.departments.some(d=>Array.isArray(d.pendingKeys)&&
+ if(checked===undefined&&!index.departments.some(d=>!auxiliary(d,index)&&Array.isArray(d.pendingKeys)&&
   d.pendingKeys.some(k=>validKey(k)&&parseKey(k).code!==null)))return;
  const {digest,...body}=checked??{};
  const {total,unreceived,undelivered,counts}=body;
@@ -544,9 +596,19 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
  const updating=new Set(index.operation&&(!Array.isArray(inFlight)||!inFlight.length||inFlight.some(x=>!ds.some(d=>d.name===x?.name)))
   ?ds.map(x=>x.name):(inFlight||[]).map(x=>x.name));
  const data=[],fingerprints=new Map(),owners=new Map(),byCase=new Map(),keys=[],archiveKeys=[],closed=[],counts=[],linksByName=new Map();
+ const omitted=new Set();
  const issue=(name,why)=>{warnings.push([name,why])};
  for(const d of ds){
-  const n=d.name,meta=live[n],busy=updating.has(n);
+  const n=d.name;
+  if(auxiliary(d,index)){
+   // Full audit snapshots retain physical totals. A series projection
+   // never fetches a task's DB. Neither projection creates an active row.
+   omitted.add(n);
+   linksByName.set(n,null);
+   if(Array.isArray(d.pendingKeys))archiveKeys.push(...d.pendingKeys);
+   continue;
+  }
+  const meta=live[n],busy=updating.has(n);
   const ambiguous=names(n,ds)!==1||ds.filter(x=>x.library_file_id===d.library_file_id).length!==1;
   const link=!(Array.isArray(held)?held.includes(n):n===held)&&!waitingForBoard(tree,n,index,roster)&&!ambiguous&&links.get(d.url)===n?d.url:null;
   if(!link&&!d.retirement)issue(n,'リンク未確認');
@@ -600,7 +662,7 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
   keys.push(...r.pendingKeys);
   data.push(trusted?r:{...r,attention:undefined});
  }
- for(const [n,js] of previous?.owners||[])if(!owners.has(n)){affected.add(n);for(const j of js.keys())changes.add(j)}
+ for(const [n,js] of previous?.owners||[])if(!owners.has(n)){if(!omitted.has(n))affected.add(n);for(const j of js.keys())changes.add(j)}
  for(const old of previous?.evaluated.values()||[])
   for(const h of old.holds)if(changes.has(h[1])&&owners.has(h[4]))affected.add(h[4]);
  for(const j of changes)for(const n of byCase.get(j)||[])affected.add(n);
@@ -643,7 +705,7 @@ export function overview(index,tree,{stamp,now=Date.now(),previous,dir,live={},r
   blocked.push(...entry.holds);
  }
  ranked.sort((a,b)=>b.score-a.score||(a.due??Infinity)-(b.due??Infinity)||a.name.localeCompare(b.name,'ja'));
- const complete=data.length===ds.length;
+ const complete=data.length+omitted.size===ds.length;
  const total={deliveries:keys.length,letters:unique(keys).length,cases:unique(keys.map(job)).length};
  const physical=keys.concat(archiveKeys);
  const inconsistent=complete&&(physical.length!==index.pending||unique(physical).length!==index.uniquePending||unique(physical.map(job)).length!==index.cases);
@@ -726,7 +788,8 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
  if(markdown)args.pop();
  const [idx,org,old,at,dir,meta,flag]=args,get=p=>JSON.parse(readFileSync(p,'utf8'));
  if(idx==='retirement'){
-  const p=retirementPlan(get(org),readFileSync(old,'utf8'),at);
+  assert(dir===undefined||dir==='ThreadDeck'||dir===monitor,'unknown retirement');
+  const p=(dir===monitor?auxiliaryPlan:retirementPlan)(get(org),readFileSync(old,'utf8'),at);
   console.log(JSON.stringify({notice:p.notice,target:p.index.org_version}));
   process.exit(0);
  }

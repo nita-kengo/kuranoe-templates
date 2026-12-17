@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {mkdtempSync,rmSync,readFileSync,copyFileSync} from 'node:fs';
-import {bind,filename,hash,init,inspect} from './work-ledger.mjs';
+import {mkdtempSync,rmSync,readFileSync,copyFileSync,existsSync} from 'node:fs';
+import {bind,filename,hash,init,inspect,appointmentDraft,handoverRequest} from './work-ledger.mjs';
 import {migrateMail} from './sender-migration.mjs';
-import {sendBySender,recoverBySender,verifySenderRow} from './sender-delivery.mjs';
+import {initOffice} from './sender-directory.mjs';
+import {senderRequest,sendBySender,recoverBySender,verifySenderRow} from './sender-delivery.mjs';
 const [A,B,X,Y,Z]=['開発統括','業務改善室','取締役会','WalkHeading','システム管理部門'];
 const job='DEV-048',identity=n=>'id-'+n;
 const send=(owner=A,to=[X],body='同じ原文',parents=[])=>({
@@ -242,4 +243,45 @@ test('same local payload: one recipient, multicast, and two senders competing fo
   table.push({scenario,legacy:{...old.stats,ms:Math.round(b-a)},candidate:{saves,readbacks:reads,ms:Math.round(c-b)}});
  }
  t.diagnostic('isolated planning and verified disk copies only '+JSON.stringify(table));
+});
+
+test('自動生成スレ本人・宛先・一斉便・返信と定期実行を採番・台帳取得前に拒否',async t=>{
+ const M='システム障害・利用制限監視室',x=setup(t);
+ for(const input of [send(M),send(A,[M]),send(A,[X,M]),send(A,[M],'返信',[job+'/1']),{...send(),source:{kind:'scheduled'}}]){
+  assert.throws(()=>senderRequest({...input,recipientIds:input.draft.to.map(identity)}),/自動生成/);
+  assert.equal((await sendBySender(x.host,input)).status,'reconcile');
+ }
+ assert.deepEqual([x.ownersRead,x.log],[[],[]]);
+ const owner=bind(A,x.at(A)),before=hash(readFileSync(x.at(A)));
+ const data={...send().draft,number:1};
+ const actor=bind(A,x.at(A),[],{kind:'scheduled'});
+ const record={job,event:'試験',kind:'記録',text:'記録',state:'進行中'};
+ for(const act of [
+  ()=>owner.send({...data,to:[M,X]}),()=>owner.record({...record,assignee:M}),
+  ()=>owner.send({...data,caseId:'DEV-033',subject:'新設届　'+M,body:'正式名　'+M}),
+  ()=>actor.record(record),()=>actor.send(data),()=>actor.receive(job+'/1','要点','例'),
+  ()=>actor.receiveMany([]),()=>actor.batch([],[record]),()=>actor.deliver(job+'/1',X,x.at(X))
+ ])assert.throws(act,/自動生成/);
+ assert.equal(hash(readFileSync(x.at(A))),before);
+ // A normal department can discuss the monitor and still write its own work.
+ const key=owner.send({...data,body:'旧担当名　'+M});
+ owner.deliver(key,X,x.at(X));
+ assert.deepEqual(inspect(x.at(X),X).pending.map(r=>r.key),[key]);
+});
+test('監視室の新設・交代と登録済みの通知先ID・旧通知先IDでの独立DB作成を拒否',t=>{
+ const M='システム障害・利用制限監視室';
+ const root=mkdtempSync(join(tmpdir(),'old-monitor-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const path=join(root,filename(M)),first='00000000-0000-0000-0000-000000000087',last='00000000-0000-0000-0000-000000000088';
+ const taskRegistry={schema:1,tasks:[{notificationId:last,previousNotificationIds:[first]}]};
+ assert.throws(()=>init(path,M),/自動生成/);
+ assert.throws(()=>appointmentDraft({name:M,parent:Z}),/自動生成/);
+ assert.throws(()=>handoverRequest({owner:A,successor:M}),/自動生成/);
+ assert.throws(()=>handoverRequest({owner:M,successor:'後継'}),/自動生成/);
+ for(const id of [first,last]){
+  const conversationUrl='https://chatgpt.com/c/'+id;
+  assert.throws(()=>init(path,'新規',{conversationUrl,taskRegistry}),/自動生成/);
+  assert.throws(()=>initOffice(path,'新規',{taskRegistry},'',{conversationUrl}),/自動生成/);
+ }
+ assert(!existsSync(path));
 });

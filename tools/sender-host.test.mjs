@@ -87,15 +87,14 @@ test('common send, receive and reply use three saves per delivery, including pro
  assert.equal(f.reads.some(id=>id.startsWith('counter')||id==='ledger-1'),false);
  assert.equal(bind(lead,f.path(0)).read(reply.key).sender,office);
 });
-test('scheduled send uses same protocol with an independently pinned origin',async t=>{
+test('scheduled send is denied even with a matching, independently pinned origin',async t=>{
  const f=fixture(t),origin={kind:'scheduled',plan:{owner:lead,targetUrl:url(0),taskId:'job-1',ownerId:'ledger-0'},
   run:{owner:lead,conversationUrl:url(0),taskId:'job-1',runId:'run-1'}};
  const a=f.actor(0,origin),request={action:'send',data:draft};
  const bad=f.actor(0,{...origin,run:{...origin.run,conversationUrl:url(2)}});
  await assert.rejects(bad.host.runWhenFree({...a.binding,request}));
- const r=await a.host.runWhenFree({...a.binding,request});
- assert.equal(r.status,'verified');assert.equal(r.delivery.key,'DEV-701/統1');
- assert.equal(f.writes.length,3);
+ await assert.rejects(a.host.runWhenFree({...a.binding,request}));
+ assert.equal(f.writes.length,0);
 });
 test('lost receipt requires explicit recovery matching the persisted issue, never sends a duplicate',async t=>{
  const f=fixture(t),a=f.actor(),call=(recover,body=draft.body)=>a.host.dispatch({...a.binding,draft:{...draft,body},issue:true,progress,recover});

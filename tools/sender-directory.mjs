@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {basename,dirname,join} from 'node:path';
 import {chmodSync,existsSync,linkSync,mkdtempSync,readFileSync,rmSync} from 'node:fs';
-import {bareTitle,filename,hash,init,inspect,retiredOffice} from './work-ledger.mjs';
+import {bareTitle,filename,hash,init,inspect,retiredOffice,requireOffice} from './work-ledger.mjs';
 import {verifyRoster} from './ledger-overview.mjs';
 import {senderSchema} from './sender-delivery.mjs';
 import {migrateMail} from './sender-migration.mjs';
@@ -32,7 +32,8 @@ export function checkInitialSchema(db,ix){
 
 // Pass the verified, complete index and directory text. Only link the finished
 // private file into place after checking the schema, identity and integrity.
-export function initOffice(path,owner,ix,tree){
+export function initOffice(path,owner,ix,tree,source){
+ requireOffice(owner,source?.conversationUrl??source?.url,source,ix.taskRegistry);
  assert(ix.mode==='direct'&&ix.cutover?.at&&!ix.operation&&hash(tree)===ix.org_sha256,'unconfirmed directory');
  verifyRoster(ix,tree);
  const modern=ix.lanes?.schema===2;

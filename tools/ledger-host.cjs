@@ -8,6 +8,7 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms
  const transition=source?.succession!==undefined,acting=source?.acting===true;
  const checkSource=({who,url,ownerId,pending,confirmedUrl},action,allowTransition=false)=>{
   const stop=()=>{throw Error('発言元と担当の照合が必要')};
+  if(who==='システム障害・利用制限監視室'||(source?.generated||source?.automatic||source?.kind==='scheduled')&&action!=='watch')stop();
   if(source?.appointment){
    if(acting||transition||!['send','directoryPermit'].includes(action)||source.kind!=='manual'||!who||who!==source.designatedOwner||
       !ownerId||ownerId!==source.appointment.ownerId||!url||source.conversationUrl!==url||pending||confirmedUrl)stop();
@@ -40,11 +41,13 @@ module.exports=function connect(tools,readFile,writer,codeDir,auditPath,sleep=ms
   }
   const {plan,run}=source||{};
   const present=x=>typeof x==='string'&&x.trim().length>0;
-  const monitor=who==='開発統括'&&plan?.purpose==='ledger-watch'&&run?.purpose==='ledger-watch'&&['watch','reportIncident'].includes(action);
-  if(source?.kind!=='scheduled'||!(monitor||['record','send','sequence','checkAccess'].includes(action))||
+  const monitor=who==='開発統括'&&plan?.purpose==='ledger-watch'&&run?.purpose==='ledger-watch'&&action==='watch';
+  if(source?.kind!=='scheduled'||!monitor||
      !present(plan?.taskId)||!present(run?.runId)||plan.taskId!==run.taskId||
      !present(who)||plan.owner!==who||run.owner!==who||!present(url)||plan.targetUrl!==url||
-     run.conversationUrl!==url||!present(ownerId)||plan.ownerId!==ownerId)stop();
+     (run.conversationUrl!==url&&(!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(plan.notificationId)||
+       run.conversationUrl!=='https://chatgpt.com/c/'+plan.notificationId))||
+     !present(ownerId)||plan.ownerId!==ownerId||source.revoked||run.stopped||plan.disabled)stop();
  };
 
  const shell=async (cmd,max_output_tokens=2048)=>{
@@ -499,7 +502,7 @@ else:
   checkSource(input,'send');
   const {who,url,ownerId,pins,draft:provided,pending,confirmedUrl,announce}=JSON.parse(JSON.stringify(input));
   let draft=provided;
-  if(Array.isArray(draft?.to)&&draft.to.includes('ThreadDeck'))return {status:'stopped',diagnostic:'retired_recipient',retry:false};
+  if(Array.isArray(draft?.to)&&draft.to.some(n=>['ThreadDeck','システム障害・利用制限監視室'].includes(n)))return {status:'stopped',diagnostic:'retired_recipient',retry:false};
   if(announce&&(!source?.appointment||draft))throw Error('verified appointment required');
   if(!who||!url||!ownerId||!pins?.idx||!pins.org||(!draft&&!announce)||pending&&confirmedUrl)throw Error('invalid send');
   const started=Date.now();
@@ -898,8 +901,7 @@ else:
   const {who,url,ownerId,pins,request,pending,confirmedUrl}=JSON.parse(JSON.stringify(input));
   if(!ownerId||!who||!url||!pins?.idx||!pins.org||!request||pending&&confirmedUrl)throw Error('invalid request');
   if(request.action==='send'&&request.data&&!Object.hasOwn(request.data,'number')&&!transition){
-   if(!source||source.kind!=='scheduled'||!input.stamp)throw Error('verified scheduled dispatch only');
-   return save.dispatch({who,url,ownerId,pins,pending,confirmedUrl,stamp:input.stamp,draft:request.data,scheduledOnly:true});
+   throw Error('numbered delivery or regular department dispatch required');
   }
   tools.trace?.next('runtime','runtime_error');
   await shell(node+quote(codeDir+'/ledger-runtime.mjs'));

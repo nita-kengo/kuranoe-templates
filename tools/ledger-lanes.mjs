@@ -7,7 +7,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,existsSync} from 'node:fs';
 import {join,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {hash,bind,jobVersion,filename,appointmentDraft,handoverRequest,handoverClaim,bareTitle,directoryNotice,newDeclaration} from './work-ledger.mjs';
+import {hash,bind,jobVersion,filename,appointmentDraft,handoverRequest,handoverClaim,bareTitle,directoryNotice,newDeclaration,auxiliaryOffice,requireOffice} from './work-ledger.mjs';
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
 import {rememberRole} from './role.mjs';
 import {rejectConflict} from './workspace.mjs';
@@ -30,6 +30,14 @@ const name='Kuranoe-Work-Index.json',org='Kuranoe-Organization-Tree.md';
 const sha=p=>hash(readFileSync(p)),hex=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const pos=n=>Number.isSafeInteger(n)&&n>=0;
 const find=(ix,n)=>{const d=ix.departments.find(d=>d.name===n);assert(d&&d.file===filename(n),'registration');return d};
+const liveOffice=(ix,n)=>{
+ const d=find(ix,n);requireOffice(n,d.url,d,ix.taskRegistry);
+ assert(!d.retirement&&!d.frozen,'inactive registration');return d;
+};
+// Routine views never request auxiliary databases. Only explicit archival
+// operations materialize the historical data and compare its full totals.
+const archiveView=s=>s.who==='開発統括'&&(s.mode==='export'||s.mode==='rollback');
+const viewDepartments=(ix,s)=>archiveView(s)?ix.departments:ix.departments.filter(d=>!auxiliaryOffice(d,ix.taskRegistry));
 const work=p=>mkdtempSync(join(dirname(p),'lane-'));
 const put=(p,data)=>writeFileSync(p,data,{mode:0o600,flag:'wx'});
 const copy=(r,dir)=>{const p=join(dir,basename(r.path));copyFileSync(r.path,p,1);chmodSync(p,0o600);assert.equal(sha(p),r.sha256);return p};
@@ -48,6 +56,7 @@ function mask(raw,token){
  return off;
 }
 function seal(path,info,measurement){
+ requireOffice(info.owner);
  // A separate one-row table keeps this 32-byte blob on a single page.
  const token=randomBytes(32),cx=new DatabaseSync(path);
  try{
@@ -86,7 +95,7 @@ export function hydrate(ix,d,r){
  assert.equal(row.sha256,r.sha256);
  if(ix.lanes?.schema===1&&!ix.senderMode){
   const staged=stagedLedger(r.path);
-  assert(!staged||!(d.retirement||d.name==='ThreadDeck'),'retired department changed');
+  assert(!staged||auxiliaryOffice(d,ix.taskRegistry)||!(d.retirement||d.name==='ThreadDeck'),'retired department changed');
   return {row,pairs,staged};
  }
  return {row,pairs};
@@ -139,10 +148,11 @@ function founder(ix,tree,s){
  const c=foundingFacts(s),{name,url,id,parent,sha256,appointment:{project}}=c;
  appointmentDraft(c);
  const a=s.source.appointment;
+ requireOffice(name,url,a,ix.taskRegistry);
  assert(ix.lanes&&!ix.operation&&ix.mode==='direct'&&ix.cutover?.at&&
   ix.org_sha256===s.tree.sha256&&Number(ix.org_version)===s.tree.version,'directory changed');
  verifyRoster(ix,tree);
- assert(!find(ix,parent).handoverPending&&parent!=='ThreadDeck'&&!find(ix,'取締役会').handoverPending);
+ assert(!liveOffice(ix,parent).handoverPending&&parent!=='ThreadDeck'&&!find(ix,'取締役会').handoverPending);
  assert(!ix.departments.some(d=>bareTitle(d.name)===bareTitle(name)||d.file===filename(name)),'duplicate office');
  const head=tree.split(/^## +(?:更新履歴|変更履歴|履歴)\s*$/m,1)[0];
  assert([...head.matchAll(/\]\(https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})/g)].every(m=>m[1]===project));
@@ -185,13 +195,14 @@ function registry(s){
  const {base,tree,pins,who,url,ownerId}=s;
  live(base,pins.idx,name);live(tree,pins.org,org);
  const ix=parse(base.path),roster=readFileSync(tree.path,'utf8');
+ requireOffice(who,s.source?.conversationUrl??url,s.source,ix.taskRegistry);
  const initial=!!s.source?.appointment;
  if(initial)founder(ix,roster,s);
- const d=find(ix,who);
+ const d=liveOffice(ix,who);
  assert(ix.mode==='direct'&&ix.cutover?.at&&!ix.operation&&who!=='ThreadDeck'&&d.url===url&&d.library_file_id===ownerId,'owner or operation');
  assert(ix.org_sha256===tree.sha256&&Number(ix.org_version)===tree.version,'directory changed');
  if(!initial)verifyRoster(ix,roster);
- rejectConflict(roster,s);
+ rejectConflict(roster,s,process.cwd(),ix);
  const ids=[pins.idx,pins.org,...ix.departments.map(d=>d.library_file_id)];
  if(ix.lanes){
   if(ix.senderMode){
@@ -273,8 +284,13 @@ export function migrate(s){
  return proposal(base,dst,mode);
 }
 export function collect(s){
- const ix=registry(s),{rows,counters}=s;
- assert(ix.lanes&&rows.length===ix.departments.length&&counters.length===ix.lanes.counters.length);
+ const ix=registry(s),{counters}=s;
+ const selected=viewDepartments(ix,s);
+ assert(ix.lanes&&s.rows.length===selected.length&&counters.length===ix.lanes.counters.length);
+ // Preserve directory order, including the retired ID needed to validate
+ // old sender codes. A null is an explicit omission, never a failed read.
+ let cursor=0;
+ const rows=ix.departments.map(d=>selected[cursor]===d?s.rows[cursor++]:null);
  ix.nextNumbers={};const pending=[];
  for(const [i,r] of counters.entries()){
   const c=counter(ix,i,r);Object.assign(ix.nextNumbers,c.next);
@@ -283,7 +299,7 @@ export function collect(s){
  // Reuse only immutable per-department projections. Always recompute
  // counters, combined totals, deadlines, unresolved work and live links.
  const scope=hash(json([s.who,s.url,s.ownerId,s.pins,s.base.sha256,s.tree.sha256,
-  process.version,process.versions.sqlite,process.platform,process.arch]));
+  archiveView(s),process.version,process.versions.sqlite,process.platform,process.arch]));
  let old=[],reused=0;
  if(!pending.length&&hex(s.prior?.digest)){
   try{
@@ -295,6 +311,11 @@ export function collect(s){
  ix.urlIdPairs??=[];
  const seen=new Set(ix.urlIdPairs.map(x=>x.event));
  ix.departments=ix.departments.map((d,i)=>{
+  if(!archiveView(s)&&auxiliaryOffice(d,ix.taskRegistry)){
+   staged.push(null);parts.push(null);
+   return {...d,version:d.anchor?.version,sha256:d.anchor?.sha256,auxiliarySkipped:true,incoming:0,received:0,sent:0,pending:0,
+    pendingKeys:[],cases:0,unchecked:0,progress:[],attention:undefined};
+  }
   const r=rows[i],k=json([d.name,r.id,r.version,r.backing,r.sha256]);
   let item;
   if(r.backing&&old[i]?.k===k&&(ix.lanes.schema!==1||typeof old[i].staged==='boolean')){
@@ -341,14 +362,14 @@ export function office(r){
  });
 }
 export function checkOffice(s,r){
+ requireOffice(s.who,s.source?.conversationUrl??s.url,s.source);
  const a=office(r),o=s.source;
  if(!a){assert(!o?.acting,'unconfirmed office');return}
  assert(a.who===s.who&&a.ownerId===s.ownerId,'different office');
  if(a.to===s.url){
   // Directory caught up. Require actual current origin, never an anonymous
   // invocation of a retired binding. Allow the next verified handover.
-  assert(!o?.acting&&(o?.succession||o?.conversationUrl===a.to||
-    o?.kind==='scheduled'&&o.run?.conversationUrl===a.to),'current origin required');
+  assert(!o?.acting&&(o?.succession||o?.conversationUrl===a.to),'current origin required');
   return;
  }
  assert((a.from===s.url||a.retired?.includes(s.url))&&o?.kind==='manual'&&o.designatedOwner===a.who&&
@@ -366,6 +387,7 @@ function officeCandidate(s,ix,inspection=false){
  assert(s.stamp===policy.current().stamp,'stale policy');
  const link=verifySuccession(ix,readFileSync(s.tree.path,'utf8'),{who,url,ownerId,source});
  const {project,successor,expectedOffice}=source.succession;
+ requireOffice(successor,link.url,source,ix.taskRegistry);
  const {pairs}=hydrate(ix,d,r),prior=office(r);
  const reviewer=who==='取締役会'?'開発統括':'取締役会';
  if(prior){
@@ -494,7 +516,7 @@ export function observe(ix,proofs){
   rows.forEach((d,i)=>readDb(proofs[i].path,db=>{
    const exists=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sender_delivery'").get();
    if(!exists){
-    assert(m.phase!=='active'||(d.name==='ThreadDeck'&&d.retirement?.date==='2026-12-15'),'incomplete cutover');
+    assert(m.phase!=='active'||(auxiliaryOffice(d,ix.taskRegistry)&&d.retirement)||(d.name==='ThreadDeck'&&d.retirement?.date==='2026-12-15'),'incomplete cutover');
     return;
    }
    for(const {key} of db.prepare('SELECT key FROM sender_delivery').all()){
@@ -516,13 +538,13 @@ export function observe(ix,proofs){
 function route(ix,s){
  const {who,url,request:q}=s;
  assert(ix.lanes);
- if(!q)return {ids:ix.departments.map(d=>d.library_file_id),counters:ix.lanes.counters.map(c=>c.id)};
+ if(!q)return {ids:viewDepartments(ix,s).map(d=>d.library_file_id),counters:ix.lanes.counters.map(c=>c.id)};
  assert(!ix.senderMode||ix.senderMode.phase==='active','migration in progress');
  const {action,data}=q,send=action==='send';
  assert(['send','receive','receiveMany','record'].includes(action));
  const names=send?[who,...data.to]:[who];
  assert(!names.includes('ThreadDeck')&&names.length===new Set(names).size);
- const ids=names.map(n=>find(ix,n).library_file_id);
+ const ids=names.map(n=>liveOffice(ix,n).library_file_id);
  let numberId;
  if(send){
   requireLegacy(ix,data.caseId);
@@ -549,7 +571,7 @@ export function targets(s){
  else requireLegacy(ix,draft.caseId);
  const names=[who,...draft.to];
  assert(!names.includes('ThreadDeck')&&names.length===new Set(names).size);
- const ids=names.map(n=>find(ix,n).library_file_id);
+ const ids=names.map(n=>liveOffice(ix,n).library_file_id);
  if(scoped)return {sender:true,ids};
  return {ids,numberId:ix.lanes.counters[slot(ix.lanes,draft.caseId)].id};
 }
@@ -716,7 +738,7 @@ function protectedCase(r,keys){
 // Check the full archive, not just the unread view. An orphaned acknowledgement
 // or conflicting number is evidence of a problem, never evidence of absence.
 function recipientState(ix,r,n,who,key,req){
- const local=hydrate(ix,find(ix,n),r);
+ const local=hydrate(ix,liveOffice(ix,n),r);
  const [job,number]=key.split('/');
  const delivered=proof(r,n,who,key,req.original,req.to);
  readDb(r.path,db=>{
@@ -790,7 +812,7 @@ export function successorRecovery(s){
     const {row,request}=verifySenderRow(db,key);
     assert(request.owner===who&&request.ownerId===owner.library_file_id&&request.epoch===ix.lanes.epoch&&
       request.code===senderCodes(ix.departments,ix.senderMode.assignments,ix.senderMode.prior)[who]);
-    assert.deepEqual(request.recipientIds,request.draft.to.map(n=>find(ix,n).library_file_id));
+    assert.deepEqual(request.recipientIds,request.draft.to.map(n=>liveOffice(ix,n).library_file_id));
     return {operation:row.operation,key,request};
    }));
    return {...start,expectedOffice,previous,predecessor,scoped:items};
@@ -812,7 +834,7 @@ export function successorRecovery(s){
    try{
     const req=originalSend(ix,s,caseId,lock);
     if(protectedCase(ledger,req.parents)){entry.protected=true;entry.reason='protected';continue}
-    for(const n of req.to)assert(!find(ix,n).retirement&&!find(ix,n).frozen);
+    for(const n of req.to)liveOffice(ix,n);
     req.ids.forEach(id=>ids.add(id));
     if(!rows)continue;
     const missing=[];
@@ -858,7 +880,8 @@ export function directoryPermit(s){
  assert(typeof key==='string'&&/^DEV-033\/[1-9]\d*$/.test(key)&&!['ThreadDeck',b].includes(owner)&&
   (reply?!o.acting&&!o.appointment&&o.conversationUrl===s.url:s.who===owner&&!!(o.acting||o.appointment)));
  assert.deepEqual(Object.keys(f).sort(),['allowed','historyClear','identityChecked','key','owner','project','requester','source','title','url']);
- const d=find(ix,owner),board=find(ix,b),ids=[d.library_file_id,board.library_file_id];
+ requireOffice(owner,f.url,f,ix.taskRegistry);requireOffice(owner,f.source,f,ix.taskRegistry);
+ const d=liveOffice(ix,owner),board=liveOffice(ix,b),ids=[d.library_file_id,board.library_file_id];
  assert(!board.handoverPending&&!d.handoverPending);
  const slotId=slot(ix.lanes,'DEV-033');
  if(!s.rows)return {ids:[...ids,ix.lanes.counters[slotId].id]};
@@ -916,10 +939,11 @@ export function efficiency(s){
  assert(ix.lanes&&!find(ix,s.who).handoverPending);
  hydrate(ix,find(ix,s.who),s.owner);
  checkOffice(s,s.owner);
- const ids=ix.departments.map(d=>d.library_file_id);
+ const active=ix.departments.filter(d=>!auxiliaryOffice(d,ix.taskRegistry));
+ const ids=active.map(d=>d.library_file_id);
  if(!s.rows)return {ids};
  assert(s.rows.length===ids.length);
- const rows=ix.departments.map((d,i)=>{
+ const rows=active.map((d,i)=>{
   const r=s.rows[i];
   hydrate(ix,d,r);
   if(d.name===s.who)assert(r.sha256===s.owner.sha256&&r.version===s.owner.version);

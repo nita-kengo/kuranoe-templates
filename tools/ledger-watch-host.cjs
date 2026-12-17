@@ -71,6 +71,7 @@ module.exports=async function runWatch({tools,save,input,checkpoint,routeId,fold
   const config=await local(download,'Kuranoe-Ledger-Notify.json',route.text);
   await alerts({tools,codeDir,owner,file,route:config,created:true});return 'posted';
  };
- const report=async event=>(await save.reportIncident({...input,event})).status;
- return watch.tick({save,input,load,commit,signal,report});
+ // The scheduler gets only a reader. Alerts and the checkpoint stay independent.
+ const reader={observeReservation:request=>save.observeReservation(request)};
+ return watch.tick({save:reader,input,load,commit,signal,observeOnly:true});
 };

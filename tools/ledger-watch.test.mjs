@@ -8,7 +8,7 @@ function fixture(){
   assert.equal(expected.phase,'all_saved');fixes++;
   v={phase:'clear',status:'observation',lastOperation:'id'};return {status:'verified'};
  }};
- const tick=()=>watch.tick({save,input:{who:'開発統括'},now:()=>clock,load:async()=>({state:structuredClone(state),version}),
+ const tick=(observeOnly=false)=>watch.tick({save,observeOnly,input:{who:'開発統括'},now:()=>clock,load:async()=>({state:structuredClone(state),version}),
   commit:async(s,old)=>{assert.equal(old,version);state=structuredClone(s);return ++version},
   signal:async()=>{alerts++;throw Error('wake failed')},report:async()=>{mails++;return 'verified'}});
  return {tick,set:x=>Object.assign(v,x),delay:n=>clock+=n,counts:()=>[alerts,fixes,mails],state:()=>state};
@@ -20,6 +20,29 @@ test('進行中の監視、経過時間だけの解除を禁止、独立警報�
  a.set({progress:'three',phase:'all_saved'});await a.tick();assert.deepEqual(a.counts(),[1,0,0]);
  a.delay(watch.quietMs);await a.tick();await a.tick();assert.deepEqual(a.counts(),[1,1,1]);
  assert.equal(a.state().incidents[0].closed,'verified');
+});
+test('定期監視は確定可能でも操作しない。復旧確認後も未報告分を設置元の確認用に残す',async()=>{
+ for(const phase of ['all_saved','directory_saved']){
+  const a=fixture();
+  const observe=()=>a.tick(true);
+  a.set({phase,...(phase==='directory_saved'?{action:'syncDirectory',treeHash:'digest',treeTarget:42}:{})});
+  await observe();a.delay(watch.quietMs);
+  const first=await observe();assert.equal(first.status,'detected');
+  assert.equal(first.pending[0].closed,null);assert.equal(first.pending[0].phase,phase);
+  await observe();assert.deepEqual(a.counts(),[1,0,0]);
+  a.set({phase:'clear',key:null,lastOperation:'id'});
+  const recovered=await observe();
+  assert.equal(recovered.pending[0].closed,'verified');
+  assert.equal(recovered.pending[0].owner,'担当');
+  assert.equal(a.state().incidents[0].reported,undefined);
+  assert.deepEqual((await observe()).pending,recovered.pending);
+  a.set({status:'changing'});
+  assert.deepEqual((await observe()).pending,recovered.pending);
+  assert.deepEqual(a.counts(),[1,0,0]);
+  a.set({status:'observation'});
+  assert.deepEqual((await a.tick()).pending,[]);
+  assert.deepEqual(a.counts(),[1,0,1]);
+ }
 });
 test('中断後に別の予約が進んでも元の完了とはみなさない',async()=>{
  const a=fixture();await a.tick();a.delay(watch.quietMs);await a.tick();
@@ -60,10 +83,22 @@ test('共有索引の取得停止中も独立ファイルへ一度だけ通知�
  };
  const alerts=Object.assign(async({file,route})=>{assert.equal(readFileSync(file,'utf8'),'alert\n');assert.equal(readFileSync(route,'utf8'),'route\n');wakes++;throw Error('offline')},
   {prepare:async({directory})=>{const local='Kuranoe-Ledger-Alert-'+'a'.repeat(24)+'.json';writeFileSync(join(directory,local),'alert\n');return {local}}});
- const call=()=>runWatch({save:{observeReservation:async()=>{throw Error('index offline')}},tools,watch,alerts,checkpoint:'checkpoint',routeId:'route',folderId:'folder',
+ let offline=true;
+ const save={observeReservation:async()=>{
+  if(offline)throw Error('index offline');
+  return {status:'observation',key:null,phase:'clear'};
+ },completeReservation:()=>assert.fail('unexpected recovery'),reportIncident:()=>assert.fail('unexpected mail')};
+ const call=()=>runWatch({save,tools,watch:{tick:args=>{
+  assert.equal(args.observeOnly,true);assert.equal(args.report,undefined);
+  assert.deepEqual(Object.keys(args.save),['observeReservation']);return watch.tick(args);
+ }},alerts,checkpoint:'checkpoint',routeId:'route',folderId:'folder',
   codeDir:root,privateDir:root,transferHelper:helper,input:{who:'開発統括',ownerId:'owner',pins:{idx:'idx',org:'org'}}});
  const detected=await call();assert.equal(detected.status,'detected');assert.equal(detected.pending[0].notice,'unconfirmed');
- await call();assert.deepEqual([alertsSaved,wakes],[1,1]);
+ await call();offline=false;
+ const restored=await call();assert.equal(restored.pending[0].closed,'access_restored');
+ assert.equal(JSON.parse(items.get('checkpoint').bytes).incidents[0].reported,undefined);
+ assert.deepEqual((await call()).pending,restored.pending);
+ assert.deepEqual([alertsSaved,wakes],[1,1]);
 });
 test('同じ連番の別送信元や部分一致を監視完了の根拠にしない',async()=>{
  const a=fixture();a.set({operation:'DEV-048/改17'});

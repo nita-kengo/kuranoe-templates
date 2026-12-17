@@ -20,7 +20,18 @@ function chatPost(browser,existingTab) {
  const reserved=p=>p?.policy==='R17'||p?.purpose==='predecessor'||
   typeof p?.key==='string'&&p.key.startsWith('predecessor:')||
   typeof p?.body==='string'&&p.body.includes('の未確定送信について、前任スレで原要求と予約・全宛先の記録を照合してください。');
+ // The bundled host injects the same deny list as the installed Node host.
+ // Standalone browser transfers still reject explicit automatic task markers.
+ const originCheck=typeof taskOrigin!=='undefined'?taskOrigin:
+  typeof module!=='undefined'&&typeof module.require==='function'?module.require('./task-origin.cjs'):null;
+ const reservedRelay=p=>p?.purpose==='task-relay'||p?.kind==='scheduled'||p?.origin?.kind==='scheduled'||
+  p?.automatic===true||p?.automation===true||p?.auxiliary===true||p?.generated===true||p?.generatedByTask===true||
+  p?.name==='システム障害・利用制限監視室'||originCheck?.isAuxiliary(p?.name,p?.url,p)||
+  originCheck?.isAuxiliary(p?.owner,p?.source,p?.origin,p?.taskRegistry)||
+  typeof p?.key==='string'&&p.key.startsWith('relay:')||
+  typeof p?.body==='string'&&p.body.startsWith('【自動連絡');
  function submit(permit) {
+  if(reservedRelay(permit))throw Error('invalid permit: use verified task relay');
   if(reserved(permit))throw Error('use verified predecessor steps');
   const {key,url,title,body,authorized,source,waitMs=180000}=permit;
   const {m,fingerprint}=validate({key,url,title,body,authorized,source,waitMs});
@@ -93,7 +104,7 @@ function chatPost(browser,existingTab) {
  // Require a separate, live host permit for the exact proposed destination
  // and line. An envelope, a title, or a successful delivery alone never posts.
  function handoverPermit({status,key,post},permit){
-  if(status!=='delivered'||!/^DEV-033\/[1-9]\d*$/.test(key)||!post||
+  if(reservedRelay(permit)||reservedRelay(post)||status!=='delivered'||!/^DEV-033\/[1-9]\d*$/.test(key)||!post||
      post.key!==key+':handover-to-board'||!post.body?.endsWith('スレ、引継いたします。更新願います。')||
      !['source','url','body'].every(field=>post[field]===permit?.[field])||permit?.authorized!==true)
    throw Error('invalid handover permit');
@@ -103,6 +114,7 @@ function chatPost(browser,existingTab) {
  submit.reservedRecovery=reserved;
  // Pure checks shared with the split host. No browser access or submission.
  submit.validate=(permit,receipt)=>{
+  if(reservedRelay(permit))throw Error('invalid permit: use verified task relay');
   const input=receipt?handoverPermit(receipt,permit):permit;
   const {m,a,fingerprint}=validate(input);
   return {key:input.key,fingerprint,project:a[1],from:a[2],to:m[2]};
@@ -128,11 +140,67 @@ function chatPost(browser,existingTab) {
  }
  const exact=(row,body)=>['generic','paragraph','text'].some(k=>
   row==='- '+k+': '+body||row==='- '+k+': '+JSON.stringify(body));
+ // Called only from the Node host. In a separated host the same authorization
+ // and durable state machine run via task-relay.cjs, never from a UI permit.
+ submit.relayTarget=(url,actual)=>{
+  const id=/^https:\/\/chatgpt\.com\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(url)?.[1];
+  return !!id&&(actual===url||pattern.exec(actual)?.[2]===id);
+ };
+ submit.relay=async host=>{
+  const fail=reason=>({status:'stopped',reason,retry:false});
+  if(typeof require!=='function'||!host||Object.hasOwn(host,'event'))return fail('split_host_required');
+  let issued=false;
+  try{
+   const relay=require('./task-relay.cjs');
+   const next=(type,token,screen)=>relay({...host,event:{type,token,screen}});
+   const a=await relay(host);
+   if(a.status!=='browser'||a.action!=='inspect')return a;
+   const {url,body}=a;
+   const tab=existingTab??await browser.tabs.new();
+   if(!existingTab)await tab.goto(url);
+   const p=tab.playwright,box=p.getByRole('textbox',{name:'Work with ChatGPT',exact:true});
+   const stop=p.getByRole('button',{name:'Stop',exact:true}),send=p.getByRole('button',{name:'Send',exact:true});
+   const title=await tab.title();
+   const same=async()=>submit.relayTarget(url,await tab.url())&&await tab.title()===title;
+   if(!await same())return fail('wrong_target');
+   await box.waitFor({state:'visible',timeoutMs:25000});
+   const observe=async proof=>{
+    if(!await same())return {complete:false};
+    const rows=history(await p.domSnapshot());
+    const screen={tab:tab.id,title,url:await tab.url(),users:rows.length,matches:rows.filter(r=>exact(r,body)).length,
+     complete:rows.length>0&&rows.every(Boolean)&&await same(),lastUser:exact(rows.at(-1),body)?body:null};
+    if(!proof&&screen.complete){
+     const draft=await box.innerText({timeoutMs:4000});
+     Object.assign(screen,{draft:draft===''||draft===body?draft:null,busy:await stop.isVisible(),
+      enabled:await box.isEnabled(),sendEnabled:draft===body&&await send.isEnabled()});
+    }
+    return screen;
+   };
+   const first=await observe(false);
+   const b=await next('observed',a.token,first);
+   if(b.status!=='browser'||b.action!=='fill')return b;
+   const ready=async draft=>{
+    const v=await observe(false);
+    return v.complete&&v.users===first.users&&v.matches===0&&!v.busy&&v.enabled&&v.draft===draft&&
+      (!draft||v.sendEnabled)&&await same();
+   };
+   if(!await ready(''))return fail('changed');
+   await box.fill(body,{timeoutMs:5000});
+   await send.waitFor({state:'visible',timeoutMs:6000});
+   const c=await next('filled',b.token,await observe(false));
+   if(c.status!=='browser'||c.action!=='click_once')return c;
+   if(!await ready(body))return fail('changed');
+   issued=true;
+   await send.click({timeoutMs:5000});
+   try{await p.getByText(body,{exact:true}).waitFor({state:'visible',timeoutMs:15000})}catch{}
+   return await next('verify',c.token,await observe(true));
+  }catch{return issued?{status:'uncertain',retry:false,readOnly:true}:fail('unavailable')}
+ };
  submit.series=async task=>{
   const {kind,token,source,url,body,run,number,baseline}=task;
   const id=/^https:\/\/chatgpt\.com\/c\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(url)?.[1];
   const fail=reason=>({type:'error',reason,token});
-  if(!id||source!=='業務改善室'||!task.name||task.name==='ThreadDeck'||typeof body!=='string'||!/^次 \/\/ [0-9]{8}-[0-9]{6}-[0-9A-F]{8}$/u.test(body)||
+  if(!id||reservedRelay(task)||source!=='業務改善室'||!task.name||task.name==='ThreadDeck'||typeof body!=='string'||!/^次 \/\/ [0-9]{8}-[0-9]{6}-[0-9A-F]{8}$/u.test(body)||
      !run||!token||!Number.isSafeInteger(number)||number<1||
      !['open','send','history'].includes(kind)||used.has(token))return fail('invalid');
   used.add(token);

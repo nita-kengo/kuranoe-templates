@@ -2,6 +2,7 @@
 // version-fence any later replacement. Do not attach live or other ledgers.
 import assert from 'node:assert/strict';
 import {parseKey} from './sender-id.mjs';
+import {requireOffice} from './work-ledger.mjs';
 import {createHash} from 'node:crypto';
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const digest=(db,q)=>sha(JSON.stringify(db.prepare(q).all()));
@@ -16,6 +17,8 @@ function check(db) {
  }
 }
 export function migrateMail(db){
+ if(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='identity'").get())
+  for(const {owner} of db.prepare('SELECT owner FROM identity').all())requireOffice(owner);
  const cols=db.prepare('PRAGMA table_info(mail)').all();
  assert.deepEqual(cols.map(c=>c.name),['key','job','seq','sender','subject','original','digest','source']);
  assert(cols[0].pk===1&&cols.slice(1).every(c=>c.notnull===1));

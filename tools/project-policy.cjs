@@ -112,17 +112,18 @@ function compile(source){
  return {version:sha(JSON.stringify(hashes)),hashes,stamp,prompt,cards,program,trace};
 }
 const GRAMMAR={
- 'R21':'179f3447d0f08fef0dd668f61e0c6d89cd9671e7e2d918c48cfd860163a0fabc',
+ "R02": "8c52ffcf014058f679ff6f3c8f22dd85632048d8fc39f1ea1bdb5938bdedb521",
+ 'R21':'e3cadc1aa339475a61b3ee763a1bdca53632931204e98d260b9145ce10efa3f0',
  'R22':'1034f409b5f3022903b5ce2bdc608aaa5ea9a1b38752e9b51a2a8005ec48cb2e',
 
- "R08": "7f6f0bcfee5a79a4ca76fd5f24604ad55a3e98e9a4c47ce609d585f93a79691a",
+ "R08": "8243a24d07b119cbf308b8cf043648bc6c09a0ea848b2b43efd34fed1d80ac8c",
  "R09": "f14e405595277074269551582254fc592e9e762ec86b6f0cc8c8070ce2351bcb",
- "R10": "9e00a24ec588b6f95cb417da2a96cdc8355449b26c824e80ee1de1e5ee172f95",
+ "R10": "776357abad1f5b63f3daa22aa91f4dcc408104ed0e3be34999cdce6cd57e85f3",
  "R12": "b556e43e531782d0b44814b8f70f9dc61f9380d54245b4d9a69459ed81e87622",
  "R13": "bfa813d897d98dda7944de52b8a82422577b863eb9e40f19b3baed4e47b14a55",
- "R14": "5eb214cb52092552f7923cf6053cab95e9cd0e5eb84d970c488b2543548aa529",
+ "R14": "523f0296e63efb976a99e1143ceef5bf57343cf91cfdbf5c126fe94124fe8762",
  "R15": "e12dc460730adbcd64af614f51f8bb5f6da4cf9a71a092bd6885207ce8b2ab2c",
- "R16": "7b40ef0afae5b2791caa49a40289dff8e762f4395ac030c553a8c7ff680eb502",
+ "R16": "cdc5e7a42e8175a5b29855de59f2d50d717970b91d91e571a85e162013ccb1cb",
  "R19": "d6785e7effb0036b8447ef2fc860d216d4bd5f336a4509dd94ef19541db88edc"
 };
 function verify(bundle,source){
@@ -130,13 +131,15 @@ function verify(bundle,source){
  for(const k of Object.keys(correct))check(JSON.stringify(correct[k])===JSON.stringify(bundle?.[k]),'一式不一致 '+k);
  return correct;
 }
+// Reserve the whole prefix, even on malformed input. The hash is not a credential.
+function isTaskNotice(text){return typeof text==='string'&&text.trimStart().startsWith('【自動連絡')}
 function directoryCaller(text){
- if(typeof text!=='string')return null;
+ if(typeof text!=='string'||isTaskNotice(text))return null;
  const name=/^([^。！？!?「」『』\x00-\x1f\x7f]{1,160})スレ、(?:引継|新規着任)いたします。更新願います。$/u.exec(text.trim())?.[1];
  return name&&name===name.trim()?name:null;
 }
 function classify(policy,input,{awaitingNumber=false,quoted=false,inEnvelope=false,who}={}){
- if(quoted||inEnvelope||typeof input!=='string')return 'other';
+ if(quoted||inEnvelope||typeof input!=='string'||isTaskNotice(input))return 'other';
  const text=input.trim(),{routes,comment}=policy.program;
  // A single command may have a trailing line comment. Never rewrite prose,
  // merge separate lines, or treat a numeric choice as a command.
@@ -162,7 +165,7 @@ function greeting(name){
 }
 function help(p,who){
  const groups={overview:'一覧と台帳の移行状況を表示',next:'旧索引では自部署の台帳を事前移行し、未受領をすべて処理して残件へ進む',
-  series:'自室を除き未受領が多い順に「次」を1回ずつ送信（旧索引では未移行の0件部署も対象、間隔は10分以上）。処理中の未送信先は一巡後に1回再確認',help:'省略コマンドを表示'};
+  series:'自室を除き、正規部署に未受領が多い順に「次」を1回ずつ送信（旧索引では未移行の0件部署も対象、間隔は10分以上）。自動生成スレは対象外。処理中の未送信先は一巡後に1回再確認',help:'省略コマンドを表示'};
  const intro=who?greeting(who)+'\n':'';
  return intro+Object.entries(groups).map(([command,label])=>{
   const words=Object.keys(p.program.routes).filter(s=>classify(p,s,{who})===command);
@@ -181,7 +184,7 @@ function plan(p,stamp,command,who){
 }
 let cached;
 function current(){return cached??=compile(read())}
-module.exports={greeting,help,directoryCaller,compile,verify,current,render,plan,classify,read};
+module.exports={greeting,help,isTaskNotice,directoryCaller,compile,verify,current,render,plan,classify,read};
 if(require.main===module){
  try{
   const p=current(),[mode,...args]=process.argv.slice(2);

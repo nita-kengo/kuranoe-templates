@@ -15,7 +15,7 @@ import {overview,formatOverview,verifyRoster} from './ledger-overview.mjs';
 import {rejectConflict} from './workspace.mjs';
 import {checkOriginals} from './inbox-check.mjs';
 import repos from './repository-directory.cjs';
-import {saveOne,identify as seriesOwner} from './series.mjs';
+import {saveOne,identify as seriesOwner,excludeTasks} from './series.mjs';
 import {collectSample} from './efficiency.mjs';
 import {checkOffice,office,officeReservations,checkedReview} from './ledger-lanes.mjs';
 import {deferredProgress,verifySenderRow} from './sender-delivery.mjs';
@@ -193,6 +193,7 @@ export async function view(s){
   assert(!ix.operation&&Number(ix.org_version)===tree.version&&ix.org_sha256===tree.sha256&&
    dept?.url===s.url&&dept.library_file_id===s.ownerId&&!dept.handoverPending,'実行元を再照合');
   verifyRoster(ix,readFileSync(tree.path,'utf8'));
+  excludeTasks(s,ix.departments,ix.taskRegistry);
  }
  // The owner, monthly receipts and current contents are always checked.
  // Only the pure, already delivered empty-inbox projection can be reused.
@@ -353,7 +354,7 @@ export async function view(s){
    const current=overview(snapshot,readFileSync(tree.path,'utf8'),{stamp:{idx:base,org:tree}});
    if(s.local?.rememberOne&&s.who==='業務改善室'){
     checkOffice(s,ledger);
-    result.savedOne=saveOne(s,current,snapshot.departments);
+    result.savedOne=saveOne(s,current,snapshot.departments,get(base.path).taskRegistry);
    }
    result.overview=formatOverview(current,{owner:s.who,pending:letters.length,letters});
    // Compare only after rebuilding the live view. Both the projection time

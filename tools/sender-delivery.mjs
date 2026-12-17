@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {basename,dirname,join} from 'node:path';
 import {existsSync,lstatSync,mkdtempSync,copyFileSync,chmodSync,readFileSync,rmSync} from 'node:fs';
-import {bind,hash,jobVersion,retiredOffice} from './work-ledger.mjs';
+import {bind,hash,jobVersion,retiredOffice,requireOffice} from './work-ledger.mjs';
 import {makeKey,parseKey} from './sender-id.mjs';
 
 export const senderSchema=`
@@ -34,6 +34,7 @@ const fingerprint=path=>hash(readFileSync(path));
 const locked=(db,keys)=>keys.some(k=>['凍結','本人判断待ち'].includes(one(db,'SELECT state FROM jobs WHERE job=?',k)?.state));
 const hasTable=db=>!!one(db,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='sender_delivery'");
 function withDB(path,owner,fn,write=false){
+ if(write)requireOffice(owner);
  assert(lstatSync(path).isFile()&&['-wal','-journal','-shm'].every(x=>!existsSync(path+x)));
  const db=new DatabaseSync(path,{readOnly:!write});
  try{
@@ -60,12 +61,16 @@ function validateProgress(p,owner,job){
  if(['保留','確認待ち','本人判断待ち'].includes(p.state))assert(p.hold?.trim()&&p.resume?.trim());
  for(const k of fields.slice(6))assert(p[k]==null||typeof p[k]==='string');
 }
-export function senderRequest({owner,ownerId,epoch,code,draft,progress=null,recipientIds}){
+// Preserve operation hashes and validate old sender rows without reopening
+// a historical route for delivery or replay.
+export function senderRequest(input){return normalizeRequest(input)}
+function normalizeRequest({owner,ownerId,epoch,code,draft,progress=null,recipientIds,source},archive=false){
  const {caseId,to,subject,body,parents=[]}=draft;
  assert(Object.keys(draft).every(k=>['caseId','to','subject','body','parents'].includes(k)));
  assert(department(owner)&&line(ownerId)&&line(epoch)&&line(code));
  makeKey(caseId,code,1);
  assert(Array.isArray(to)&&to.length&&to.every(department)&&unique([owner,...to]));
+ if(!archive){requireOffice(owner,source?.conversationUrl,source);for(const n of to)requireOffice(n)}
  assert(Array.isArray(recipientIds)&&recipientIds.length===to.length&&recipientIds.every(line)&&unique([ownerId,...recipientIds]));
  assert(line(subject)&&typeof body==='string'&&body.trim()&&!/[\r\0]/.test(body)&&!/^(案件\s|送信元\s|宛先\s|過去ログ参照 )/m.test(body));
  assert(Array.isArray(parents)&&unique(parents)&&parents.every(k=>parseKey(k)?.job===caseId));
@@ -111,7 +116,7 @@ export function verifySenderRow(db,key){
  const row=one(db,'SELECT * FROM sender_delivery WHERE key=?',key);
  assert(row&&row.key===makeKey(row.job,row.code,row.seq)&&validStamp(row.created));
  assert(row.phase==='pending'&&row.confirmed===null||row.phase==='confirmed'&&validStamp(row.confirmed));
- const {request,operation}=senderRequest(JSON.parse(row.request));
+ const {request,operation}=normalizeRequest(JSON.parse(row.request),true);
  assert(row.operation===operation&&row.request===JSON.stringify(request)&&request.draft.caseId===row.job&&request.code===row.code);
  assert.equal(one(db,'SELECT owner FROM identity').owner,request.owner);
  assert(matchMail(db,request,key,request.owner));
@@ -209,10 +214,12 @@ async function dispatch(host,input,mode){
  try{
   assert(['resolve','authorize','read','seal','commit'].every(k=>typeof host[k]==='function'));
   assert(department(owner)&&line(ownerId)&&line(epoch)&&line(code));
+  requireOffice(owner,input.source?.conversationUrl,input.source);
   if(recovery)assert(['inspect','resume','finish'].includes(mode)&&/^[a-f0-9]{64}$/.test(operation));
   else{
    const names=input.draft.to;
    assert(Array.isArray(names)&&names.length&&names.every(department)&&unique([owner,...names]));
+   for(const name of names)requireOffice(name);
    ({request,operation}=senderRequest({...input,recipientIds:await Promise.all(names.map(n=>host.resolve(n)))}));
   }
   await grant();
@@ -231,6 +238,7 @@ async function dispatch(host,input,mode){
   if(existing){
    key=existing.row.key;
    request=existing.request;
+   for(const name of request.draft.to)requireOffice(name);
    assert(request.owner===owner&&request.ownerId===ownerId&&request.epoch===epoch&&request.code===code);
    await grant();
    if(!recovery)return respond('already_sent',{confirmed:existing.row.phase==='confirmed',retry:false});

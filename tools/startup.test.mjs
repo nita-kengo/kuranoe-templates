@@ -39,7 +39,7 @@ function fixture(t){
  t.after(()=>rmSync(cache,{recursive:true,force:true}));
  const git=(...args)=>execFileSync('git',['-C',cache,...args],{encoding:'utf8'}).trim();
  const dir=join(cache,'tools');mkdirSync(dir);
- for(const name of ['turn-bundle.py','turn-call.cjs','handover-flow.cjs','chat-post.cjs','ledger-runtime.mjs','WORK-LEDGER.md'])
+ for(const name of ['turn-bundle.py','turn-call.cjs','handover-flow.cjs','chat-post.cjs','task-origin.cjs','ledger-runtime.mjs','WORK-LEDGER.md'])
   copyFileSync(join(import.meta.dirname,name),join(dir,name));
  copyFileSync(join(import.meta.dirname,'../COMMON-DEVELOPMENT.md'),join(cache,'COMMON-DEVELOPMENT.md'));
  writeFileSync(join(dir,'turn.cjs'),`

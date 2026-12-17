@@ -1,4 +1,4 @@
-// handover-reviewed baac1ad5ec7251607b576ce87f0671355f276b56cdc5c3764fd0cff4025e9bab
+// handover-reviewed 9f4bcd1f336a91f7706048a1510363bdeea8a90028a1e8b7180e07b2704ef0ab
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -311,4 +311,28 @@ test('点検保存後に増えた受領や未確認分は再点検し、完了�
  assert.equal((await complete({...report(p),findings:[]})).reason,'evidence');
  assert.equal((await complete(report(p))).followUp.status,'verified');
  assert.equal(written.length,1);assert.equal((await flow.finish(state,turn)).canAskCommand,true);
+});
+
+test('自動実行の証跡があれば後継候補にせず、探索・復元・引継ぎ・公開照合を開始しない',async()=>{
+ for(const choose of [e=>e,e=>e.binding,e=>e.origin,e=>e.observation,e=>e.observation.rows[0],e=>e.observation.opened]){
+  const e=evidence();
+  choose(e).generated=true;
+  assert.equal(flow.successor(e).reason,'auxiliary');
+ }
+ const e=evidence(),info={...e,observation:undefined,prior:[]};
+ const adapter={list:async()=>e.observation,open:async()=>assert.fail('自動生成スレを開いた')};
+ e.observation.rows[0].automatic=true;
+ assert.equal((await flow.discover(adapter,info)).reason,'auxiliary');
+ const taskRegistry={tasks:[{notificationId:path(2).split('/').at(-1)}]};
+ assert.equal(flow.successor({...evidence(),taskRegistry}).reason,'auxiliary');
+ const clean=evidence();
+ clean.observation.rows.push({name:'別スレ',href:path(3),kind:'scheduled'});
+ assert.equal(flow.successor(clean).status,'candidate');
+ const {state,turn,run,written}=setup();
+ state.options.origin.succession.observation.opened.generated=true;
+ turn.inspect=turn.sequence=async()=>assert.fail('業務照会を行った');
+ assert.equal((await run({},'resume')).reason,'auxiliary');
+ assert.equal((await run()).reason,'auxiliary');
+ assert.equal((await flow.publication({state,turn,key:'DEV-033/1'})).reason,'auxiliary');
+ assert.deepEqual(written,[]);
 });

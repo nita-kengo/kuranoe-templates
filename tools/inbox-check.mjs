@@ -5,6 +5,7 @@ import {readFileSync,writeFileSync,existsSync,lstatSync,realpathSync} from 'node
 import {join,resolve,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import files from './ledger-files.cjs';
+import origin from './task-origin.cjs';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {sameDirectory} from './workspace.mjs';
@@ -100,6 +101,7 @@ export async function check(dir,owner,url,receipts,{latest,next=false,originals}
  }
  need(index.mode==='direct'&&index.cutover?.at,'cutover');
  const ds=index.departments,d=ds.find(x=>x.name===owner);
+ need(!origin.isAuxiliary(owner,url,d,index.taskRegistry),'自動生成スレは受信対象外');
  need(d&&d.url===url&&/^https:\/\/chatgpt\.com\/c\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(url),'conversation');
  need(sameDirectory(index,tree)&&stamp.org.version>=Number(index.org_version)&&
    (stamp.org.version!==Number(index.org_version)||stamp.org.sha256===index.org_sha256),'directory');

@@ -78,7 +78,7 @@ function select(tree,names,who,hash,read,board=false){
   }
   need(names.includes(who));
   if(board){need(who==='取締役会');return {source,catalog:c,digest:retired?afterRetirement:digest}}
-  if(who==='ThreadDeck')return {source,rows:[],status:'retired'};
+  if(who==='ThreadDeck'||who==='システム障害・利用制限監視室')return {source,rows:[],status:'retired'};
   const rows=c.rows.filter(r=>r.who===who);
   return {source,rows,status:rows.length?'pending':c.unresolved.includes(who)?'unconfirmed':'unregistered'};
  }catch{return {status:'directory_unverified',rows:[]}}

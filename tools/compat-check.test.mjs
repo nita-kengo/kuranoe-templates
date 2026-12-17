@@ -46,7 +46,7 @@ function setup(){
 }
 test('設定の差分、無効化、復元控えの欠落、両側の同一の不備を拒否',()=>{
  const {snapshot,live}=setup();
- assert.equal(settings(snapshot,live).length,9);
+ assert.equal(settings(snapshot,live).length,10);
  for(const key of ['prompt','schedule','thread_mode','title','is_enabled']){
   const changed=structuredClone(live);changed[0][key]=null;
   assert.throws(()=>settings(snapshot,changed));

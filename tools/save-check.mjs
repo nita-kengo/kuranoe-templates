@@ -1,12 +1,13 @@
 // DEV-049. Verify the actual destination and make the exact private upload copy.
 // No remote I/O. Only the host writer may use the result, once, immediately.
+import taskOrigin from './task-origin.cjs';
 import assert from 'node:assert/strict';
 import {basename,join,resolve,dirname} from 'node:path';
 import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,mkdirSync,rmSync,existsSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {hydrate,observe,office} from './ledger-lanes.mjs';
-import {hash,filename,inspect,bind,appointmentDraft,handoverClaim,newDeclaration,inlineHandover,bareTitle} from './work-ledger.mjs';
+import {hash,filename,inspect,inspectArchive,bind,appointmentDraft,handoverClaim,newDeclaration,inlineHandover,bareTitle} from './work-ledger.mjs';
 import {reconcile,summary,stage,directoryReservation} from './direct-ledger.mjs';
 import {sameDirectory,render,split,rejectConflict} from './workspace.mjs';
 import {syncAppendix,handoverPlan,directoryProposal} from './ledger-overview.mjs';
@@ -15,10 +16,10 @@ const names={idx:'Kuranoe-Work-Index.json',org:'Kuranoe-Organization-Tree.md'};
 const sha=p=>hash(readFileSync(p)),json=p=>JSON.parse(readFileSync(p,'utf8'));
 const need=(x,msg)=>{if(!x)throw Error(msg)};
 const hex=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
-function db(path,owner,digest){
+function db(path,owner,digest,reader=inspect){
  need(basename(path)===filename(owner)&&sha(path)===digest,'ledger name or hash');
  need(!['-wal','-shm','-journal'].some(s=>existsSync(path+s)),'open database');
- inspect(path,owner);
+ reader(path,owner);
  const cx=new DatabaseSync(path,{readOnly:true});
  try{
   const rows=cx.prepare('select id,owner from identity').all();
@@ -30,7 +31,7 @@ function live(r,id,version,file,digest){
  need(basename(r.path)===file&&hex(digest)&&sha(r.path)===digest,'target name or hash');
 }
 function registry(ix,who,url,pins,tree){
- need(ix.mode==='direct'&&ix.cutover?.at&&who!=='ThreadDeck','mode or owner');
+ need(ix.mode==='direct'&&ix.cutover?.at&&who!=='ThreadDeck'&&!taskOrigin.isAuxiliary(who,url,undefined,ix.taskRegistry),'mode or owner');
  const ds=ix.departments;
  need(pins.idx&&pins.org&&pins.idx!==pins.org,'fixed targets');
  for(const field of ['name','url','library_file_id','file'])need(ds.length===new Set(ds.map(d=>d[field])).size,'duplicate registration');
@@ -63,7 +64,7 @@ function delivery(src,actor,key,dest,before,after){
 // Coordinator-only index reconciliation. Never receive or change another DB.
 // A single missing version may contain ONLY pre-existing, ordered receipts.
 export function receiptProjection(ix,who,oldDir,actual,owner){
- need(who==='開発統括'&&!ix.operation&&owner!==who&&owner!=='ThreadDeck','recovery role');
+ need(who==='開発統括'&&!ix.operation&&owner!==who&&owner!=='ThreadDeck'&&!taskOrigin.isAuxiliary(owner),'recovery role');
  const next=structuredClone(ix),d=next.departments.find(r=>r.name===owner);
  const old=join(oldDir,d.file),fresh=actual.path;
  live(actual,d.library_file_id,d.version+1,d.file,sha(fresh));
@@ -250,8 +251,10 @@ function verifyDirectoryProofs(h,proposal,proofs){
  if(h.kind==='retirement'){
   const key=h.change.key;
   const request=paired(key,lead,board),approval=paired(h.notice,board,lead);
-  assert.deepEqual(request.split('\n').filter(l=>l.startsWith('部門廃止　')),['部門廃止　ThreadDeck　2026-12-15']);
-  assert.deepEqual(approval.split('\n').filter(l=>l.startsWith('廃止照合　')),[proposal.notice]);
+  const auxiliary=h.change.name==='システム障害・利用制限監視室';
+  const expected=auxiliary?'付属機能移行　システム障害・利用制限監視室　システム管理部門　2026-12-17':'部門廃止　ThreadDeck　2026-12-15';
+  assert.deepEqual(request.split('\n').filter(l=>/^(?:部門廃止|付属機能移行)　/u.test(l)),[expected]);
+  assert.deepEqual(approval.split('\n').filter(l=>/^(?:廃止照合|付属機能移行照合)　/u.test(l)),[proposal.notice]);
   const cx=new DatabaseSync(proofs.get(board).path,{readOnly:true});
   try{need(cx.prepare('select 1 from history where key=? and recipient=?').get(key,board),'receive retirement first')}
   finally{cx.close()}
@@ -389,7 +392,11 @@ export function directoryStep(s,write=false){
   let d=proofRow(name);const r=s.proofs[i];
   if(ix.lanes&&d.anchor)d=folded.get(name)??hydrate(ix,d,r).row;
   live(r,d.library_file_id,d.version,d.file,d.sha256);
-  db(r.path,name,d.sha256);
+  // An archived task ledger can prove a historical directory entry. It
+  // never authenticates a participant in a handover, dispatch or receipt.
+  const archived=taskOrigin.isAuxiliary(name,d.url,d,ix.taskRegistry);
+  need(!archived||fold||h?.kind==='retirement'&&h.change.name===name,'invalid task evidence');
+  db(r.path,name,d.sha256,archived?inspectArchive:inspect);
   if(ix.lanes?.schema===2&&['registration','appointment'].includes(h?.kind)&&name===h.change.name){
    const initial=new DatabaseSync(r.path,{readOnly:true});
    try{
@@ -455,7 +462,7 @@ export function resumeStep(s){
  }
  registry(ix,who,url,pins,readFileSync(tree.path,'utf8'));
  need(tree.version===Number(ix.org_version)&&tree.sha256===ix.org_sha256,'directory drift');
- need(op.changes[0].id===ownerId&&!op.changes.some(c=>c.name==='ThreadDeck'),'frozen');
+ need(op.changes[0].id===ownerId&&!op.changes.some(c=>c.name==='ThreadDeck'||taskOrigin.isAuxiliary(c)),'frozen');
  if(!proofs)return {required:op.changes.slice(1).map(c=>c.id)};
  need(proofs.length===op.changes.length,'missing slots');
  let first=-1,msg;
@@ -534,7 +541,7 @@ export function preflight(s){
  need(['send','receive','receiveMany','record'].includes(action),'unsupported operation');
  if(action==='send')need(data.number===(ix.nextNumbers[data.caseId]??1),'recheck number and outbox');
  const participants=action==='send'?[who,...data.to]:[who];
- need(participants.length===new Set(participants).size&&!participants.includes('ThreadDeck'),'invalid participants');
+ need(participants.length===new Set(participants).size&&!participants.includes('ThreadDeck')&&!participants.some(n=>taskOrigin.isAuxiliary(n)),'invalid participants');
  const targets=participants.map(name=>{
   const d=ix.departments.find(x=>x.name===name);
   need(d&&Number.isSafeInteger(d.version)&&hex(d.sha256),'unknown target');
@@ -581,7 +588,7 @@ export function watchStep(s,write=false){
  }
  registry(ix,who,url,pins,text);
  if(op){
-  need(ix.departments.some(d=>d.name===op.owner&&d.url===op.url)&&!op.changes.some(c=>c.name==='ThreadDeck'),'unconfirmed owner or frozen target');
+  need(ix.departments.some(d=>d.name===op.owner&&d.url===op.url)&&!op.changes.some(c=>c.name==='ThreadDeck'||taskOrigin.isAuxiliary(c)),'unconfirmed owner or frozen target');
   operation(ix,op,op.owner,op.url,{action:op.action,id:op.id});
  }
  if(ix.lanes){
@@ -648,7 +655,7 @@ export function watchReport(s){
  need(Number.isSafeInteger(event.detectedAt)&&['verified','access_restored'].includes(event.closed),'invalid resolution');
  const token=hash(JSON.stringify([event.key,event.detectedAt])).slice(0,24);
  const text=event.closed==='verified'?'実ファイルと確定索引の版・内容、予約の解消を照合しました。':'原本の再取得と索引の整合を確認しました。停止中の業務の完了判定は担当部署で行ってください。';
- const to=[...new Set(['取締役会',...(event.owners??[event.owner])])].filter(n=>n!==who&&n!=='ThreadDeck'&&ix.departments.some(r=>r.name===n));
+ const to=[...new Set(['取締役会',...(event.owners??[event.owner])])].filter(n=>n!==who&&n!=='ThreadDeck'&&ix.departments.some(r=>r.name===n&&!taskOrigin.isAuxiliary(r)));
  const subject='共通台帳の点検結果 '+token;
  const body='開発統括です。'+text+' 照合番号 '+token+'。';
  const cx=new DatabaseSync(ledger.path,{readOnly:true});

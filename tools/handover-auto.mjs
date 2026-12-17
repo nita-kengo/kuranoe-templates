@@ -9,6 +9,8 @@ import {sequence,hydrate} from './ledger-lanes.mjs';
 import {batchPlan,verifyPublishedLinks,verifyRoster} from './ledger-overview.mjs';
 import {prepareLink} from './handover-link.mjs';
 import {directoryStep} from './save-check.mjs';
+import taskOrigin from './task-origin.cjs';
+const {isAuxiliary}=taskOrigin;
 
 const board='取締役会',lead='開発統括',caseId='DEV-033';
 const wire=JSON.stringify,raw=r=>readFileSync(r.path,'utf8');
@@ -25,9 +27,12 @@ function fresh(at,now){
 
 // Call only on the trusted UI side, from its own completed observation.
 // The issuer key is never supplied to a department or serialized in mail.
-export function attest({privateKey,project,scope,who,ownerId},index,tree,observed,delivery,now=Date.now()){
+export function attest(issuer,index,tree,observed,delivery,now=Date.now()){
+ const {privateKey,project,scope,who,ownerId}=issuer;
  const {key,original}=delivery,number=seq(key);
  const {previous,successor,from,observation,at,confirmedTitle,declaration,sameResponsibility}=observed;
+ assert(!isAuxiliary(who,from,issuer,index.taskRegistry)&&!isAuxiliary(who,observed.conversationUrl,observed,index.taskRegistry)&&
+  !isAuxiliary(who,observed.origin?.conversationUrl,observed.origin,index.taskRegistry),'auxiliary conversation');
  assert(privateKey.type==='private'&&privateKey.asymmetricKeyType==='ed25519');
  assert(who!==board&&scope&&sameResponsibility===true&&confirmedTitle===successor);
  assert(delivery.rechecked&&delivery.state==='delivered'&&delivery.digest===hash(original));
@@ -44,6 +49,7 @@ export function attest({privateKey,project,scope,who,ownerId},index,tree,observe
 // The protected observation store binds the original digest and a delivery
 // receipt. Only the key crosses the event channel; durable proof goes first.
 export function acquisitionSink({issuer,source,putOnce,signal,now=Date.now}){
+ assert(!isAuxiliary(issuer.who,issuer.url,issuer),'auxiliary conversation');
  return async key=>{
   seq(key);
   const {index,tree,observed,delivery}=await source(key);
@@ -98,6 +104,7 @@ function planMove(p,grant,s){
   const old=legacy?body.split('\n')[4].slice('旧スレ　'.length):
    declarations[i+1]?.original.split('\n').find(l=>l.startsWith('後継スレ　'))?.slice('後継スレ　'.length)??grant.previous;
   const reported=handoverClaim(body);
+  assert(!isAuxiliary(who,reported,null,index.taskRegistry),'auxiliary conversation');
   assert(!steps.length||reported!==to);
   const opts=reported?[{status:'matched',url:reported}]:[undefined,{status:'pending',url:null}];
   assert(opts.some(link=>body===expected(who,handoverRequest({owner:who,number:seq(m.key),
@@ -119,10 +126,12 @@ async function evidence(read,binding,p){
  const [base,tree]=await Promise.all([read(pins.idx),read(pins.org)]);
  const baseText=raw(base),index=JSON.parse(baseText),text=raw(tree);
  assert(index.lanes&&!index.operation&&hash(baseText)===base.sha256);
+ assert(!isAuxiliary(p.who,p.from,p,index.taskRegistry)&&!isAuxiliary(p.who,p.to,p,index.taskRegistry),'auxiliary conversation');
  const input={...binding,base,tree,caseId};
  const {id}=sequence(input);
  const actors=[board,lead,...(p.who===lead?[]:[p.who])];
  const deps=actors.map(n=>index.departments.find(d=>d.name===n));
+ assert(deps.every(d=>d&&!d.retirement&&!isAuxiliary(d.name,d.url,d,index.taskRegistry)),'inactive office');
  const [counter,...proofs]=await Promise.all([id,...deps.map(d=>d.library_file_id)].map(k=>read(k)));
  const {number}=sequence({...input,counter});
  assert(number,'pending dispatch');
@@ -146,6 +155,8 @@ function checkNotice(s,plan,key){
 // outside the sender and payload. Keep the journal private across restarts.
 export function boardWorker({db,binding,project,grantFor,packetFor,read,turn,now=Date.now}){
  assert(binding.who===board&&binding.ownerId&&binding.pins.idx&&binding.pins.org);
+ assert(!isAuxiliary(board,binding.url,binding)&&
+  !isAuxiliary(board,binding.origin?.conversationUrl,binding.origin),'auxiliary conversation');
  db.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS moves(k TEXT PRIMARY KEY,nonce TEXT UNIQUE NOT NULL,phase TEXT NOT NULL,body TEXT NOT NULL)");
  const get=k=>db.prepare('select * from moves where k=?').get(k);
  const advance=(k,from,to,value)=>{
@@ -154,7 +165,9 @@ export function boardWorker({db,binding,project,grantFor,packetFor,read,turn,now
  };
  function validate(key,packet){
   const {claim:p,signature}=packet;
+  assert(!isAuxiliary(p.who,p.from,p,binding.taskRegistry)&&!isAuxiliary(p.who,p.to,p,binding.taskRegistry),'auxiliary conversation');
   const g=grantFor(p.who);
+  assert(!isAuxiliary(p.who,p.from,g),'auxiliary conversation');
   assert(g?.enabled===true&&p.who!==board&&p.who!=='ThreadDeck'&&p.key===key&&p.project===project);
   assert(g.scope&&p.scope===g.scope&&p.ownerId===g.ownerId&&g.publicKey.type==='public'&&g.publicKey.asymmetricKeyType==='ed25519');
   assert(/^[a-f0-9]{128}$/.test(signature)&&/^[a-f0-9]{48}$/.test(p.nonce));
@@ -198,6 +211,7 @@ export function boardWorker({db,binding,project,grantFor,packetFor,read,turn,now
    const [a,b]=await Promise.all([read(pins.idx),read(pins.org)]);
    assert(a.id===pins.idx&&b.id===pins.org&&hash(raw(a))===a.sha256&&hash(raw(b))===b.sha256);
    const i=JSON.parse(raw(a));
+   assert(!isAuxiliary(p.who,p.from,p,i.taskRegistry)&&!isAuxiliary(p.who,p.to,p,i.taskRegistry),'auxiliary conversation');
    if(i.operation){
     assert(i.operation.id===entry.directoryId,'another transaction');
     return 'resume';

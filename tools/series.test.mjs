@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
-import {saveOne,step,identify} from './series.mjs';
+import {saveOne,step,identify,excludeTasks} from './series.mjs';
 import entry from './turn-call.cjs';
 import chatPost from './chat-post.cjs';
 const who='業務改善室';
@@ -31,6 +31,21 @@ function fixture(t){
   seriesStart:()=>call({type:'start'}),seriesStep:call};
  const make=()=>entry({open:async()=>turn,store,load,revision});
  return {s,call,advance,time:()=>now,make,settings:{binding,origin,privateDir}};
+}
+// Re-create an older, correctly checksummed executor checkpoint in the
+// isolated fixture. Never read a real roster or progress database.
+function checkpoint(x,key,edit){
+ const scope=identify(x.s),db=new DatabaseSync(join(x.s.privateDir,'series',scope,'progress.sqlite'));
+ try{
+  const row=JSON.parse(db.prepare('SELECT data FROM saved WHERE k=?').get(key).data);
+  if(edit){
+   edit(row);
+   const data=JSON.stringify(row);
+   db.prepare('UPDATE saved SET data=?,digest=? WHERE k=?')
+    .run(data,createHash('sha256').update(scope+key+data).digest('hex'),key);
+  }
+  return row;
+ }finally{db.close()}
 }
 function browserMock(x){
  const clicks=[],visits=[],threads=new Map(),busy=new Set(),disabled=new Set(),fills=[];
@@ -306,16 +321,12 @@ test('未受領便と未移行を合わせて一度ずつ、同数は一覧順�
  assert.equal(x.call({type:'start',refresh:true}).status,'need_list');
 });
 test('旧一覧は一度だけ取り直す。移行状況未確認・矛盾・自スレのURLは投稿しない',t=>{
- const x=fixture(t),v=list(1),scope=identify(x.s);
+ const x=fixture(t),v=list(1);
  saveOne(x.s,v);
- const db=new DatabaseSync(join(x.s.privateDir,'series',scope,'progress.sqlite'));
- try{
-  const one=JSON.parse(db.prepare("SELECT data FROM saved WHERE k='one'").get().data);
+ checkpoint(x,'one',one=>{
   delete one.schema;
   one.rows=one.rows.map(({name,count,url,index})=>({name,count,url,index}));
-  const data=JSON.stringify(one);
-  db.prepare("UPDATE saved SET data=?,digest=? WHERE k='one'").run(data,createHash('sha256').update(scope+'one'+data).digest('hex'));
- }finally{db.close()}
+ });
  assert.equal(x.call({type:'start'}).status,'need_list');
  assert.equal(x.call({type:'start',fetched:true}).status,'unavailable');
  for(const bad of [null,{activeCount:1,readyCount:0,remaining:['不明']},{activeCount:2,readyCount:0,remaining:[name(1),name(1)]}]){
@@ -328,4 +339,127 @@ test('旧一覧は一度だけ取り直す。移行状況未確認・矛盾・�
  saveOne(x.s,v);
  assert.equal(x.call({type:'start',refresh:true}).status,'need_list');
  assert.equal(x.call({type:'start',fetched:true}).reason,'直通先の重複');
+});
+
+const formerMonitor='システム障害・利用制限監視室';
+const registry=(n,...previous)=>({schema:1,tasks:[{taskId:'fixture-task',owner:'試験担当',ownerId:'test-office',
+ notificationId:link(n).split('/').pop(),previousNotificationIds:previous.map(i=>link(i).split('/').pop())}]});
+test('通知先の登録変更で新旧IDを保存一覧・開始直前・復旧後の投稿から除く',t=>{
+ const x=fixture(t),r=registry(1,2);
+ assert.throws(()=>excludeTasks(x.s,[],registry(99)),/業務改善室専用/);
+ assert.throws(()=>saveOne(x.s,list(1),[],registry(99)),/業務改善室専用/);
+ assert.equal(saveOne(x.s,list(4),[],r).count,2);
+ saveOne(x.s,list(4));
+ excludeTasks(x.s,[],r);
+ const data=checkpoint(x,'excluded');
+ assert.equal(data.length,2);assert(data.every(h=>/^[0-9a-f]{64}$/.test(h)));
+ const {run,total}=x.call({type:'start'});assert.equal(total,2);
+ const open=x.call({run,type:'next'}).task;
+ assert.equal(open.url,link(3));
+ excludeTasks(x.s,[],registry(3,1,2));
+ const next=x.call({run,type:'ready',token:open.token,baseline:{count:1,digest:'c'.repeat(16)}}).task;
+ assert.equal(next.kind,'open');assert.equal(next.url,link(4));assert.equal(next.number,2);
+});
+test('付属スレは開始元にもならず、優先順・正数・未移行・別表示名を含め保存一覧から外す',async t=>{
+ const x=fixture(t),v=list(6),k=x.make(),browser=browserMock(x),client=browser.connect();
+ assert.throws(()=>identify({...x.s,source:{...x.s.source,generated:true}}),/業務改善室専用/);
+ assert.throws(()=>identify({...x.s,automatic:true}),/業務改善室専用/);
+ v.report.counts=[[formerMonitor,8],[name(2),5],[name(3),0],[name(4),4],[name(5),1],[name(6),1]];
+ v.report.total.deliveries=19;
+ v.report.priority=[{name:formerMonitor},{name:name(6)},{name:name(4),kind:'scheduled'}];
+ v.links.set(formerMonitor,link(1));
+ v.report.senderPreparation={activeCount:6,readyCount:3,remaining:[formerMonitor,name(2),name(3)]};
+ const departments=[{name:name(2),automatic:true},{name:name(3),generated:true},
+  {name:'別名の付属スレ',url:link(5),kind:'scheduled'}];
+ assert.deepEqual(saveOne(x.s,v,departments),{at:v.report.checked,complete:true,count:1});
+ assert.deepEqual(checkpoint(x,'one').rows.map(r=>[r.name,r.needsStage]),[[name(6),false]]);
+ const start=await k.begin('順次進行',x.settings);assert.equal(start.series.total,1);
+ const result=await k.driveSeries({perform:q=>client.series(q),sleep:async()=>assert.fail(),reconnect:async()=>assert.fail()});
+ assert.equal(result.status,'completed');assert.deepEqual(browser.visits,[link(6)]);assert.deepEqual(browser.fills,[link(6)]);
+});
+test('旧キャッシュに残った監視室と自動生成行を移行判定・初回巡回で除外する',t=>{
+ const x=fixture(t);saveOne(x.s,list(4));
+ checkpoint(x,'one',v=>{
+  v.rows[0].name=formerMonitor;
+  Object.assign(v.rows[1],{kind:'scheduled',count:0,needsStage:true});
+  v.rows[2].generated=true;
+ });
+ const begin=x.call({type:'start'});
+ assert.equal(begin.total,1);assert.equal(begin.resume.name,name(4));
+ const first=x.call({type:'next',run:begin.run});
+ assert.equal(first.task.url,link(4));
+});
+test('付属スレとその別名だけの旧一覧はブラウザを使わず完了する',t=>{
+ const x=fixture(t);saveOne(x.s,list(3));
+ checkpoint(x,'one',v=>{
+  v.rows[0].generated=true;
+  v.rows[1].url=v.rows[0].url;
+  Object.assign(v.rows[2],{name:formerMonitor,needsStage:true,url:null});
+ });
+ const begin=x.call({type:'start'});
+ assert.equal(begin.status,'completed');assert.equal(begin.total,0);assert.equal(begin.resume,null);
+ assert.deepEqual(x.call({type:'next',run:begin.run}),begin);
+});
+test('旧巡回の再接続、投稿直前、後回しの再確認で付属スレを飛ばし、元の順位と時刻を保つ',t=>{
+ const x=fixture(t);saveOne(x.s,list(4));
+ const {run}=x.call({type:'start'}),first=x.call({run,type:'next'}).task;
+ const second=x.call({run,type:'error',reason:'busy',token:first.token}).task;
+ checkpoint(x,'current',r=>{
+  r.queue[0].name=formerMonitor;
+  r.queue[1].automatic=true;
+  r.queue[2].generated=true;
+ });
+ const info=x.call({run,type:'report'});
+ assert.equal(info.total,1);assert.deepEqual(info.deferred,[]);assert.equal(info.resume.number,4);
+ const baseline={count:1,digest:'e'.repeat(16)};
+ const fourth=x.call({run,type:'ready',baseline,token:second.token}).task;
+ assert.equal(fourth.kind,'open');assert.equal(fourth.number,4);assert.equal(fourth.url,link(4));
+ assert.notEqual(fourth.body,second.body);
+ assert.equal(x.call({run,type:'ready',baseline,token:second.token}).status,'stale');
+ const send=x.call({run,type:'ready',baseline,token:fourth.token}).task;
+ const out=x.call({run,type:'posted',before:baseline.digest,matches:1,body:send.body,token:send.token});
+ assert.equal(out.status,'completed');assert.equal(out.remaining,0);assert.deepEqual(out.deferred,[]);
+ assert.deepEqual(out.sent.map(a=>a.name),[name(4)]);
+});
+test('旧巡回で既に投稿可能だった付属スレは未確認のまま再送せず、履歴も再訪せず10分空ける',t=>{
+ for(const phase of ['send','history']){
+  const x=fixture(t);saveOne(x.s,list(2));
+  const {run}=x.call({type:'start'}),open=x.call({run,type:'next'}).task;
+  const baseline={count:1,digest:'e'.repeat(16)};
+  const send=x.call({run,type:'ready',token:open.token,baseline}).task;
+  const pending=phase==='history'?x.call({run,type:'lost',token:send.token}).task:send;
+  checkpoint(x,'current',r=>{r.queue[0].generated=true});
+  const wait=x.call({run,type:'reset',token:pending.token});
+  assert.equal(wait.status,'wait');assert.equal(wait.ms,600000);assert.equal(wait.next.number,2);
+  const report=x.call({run,type:'report'});
+  assert.equal(report.unconfirmed.length,1);assert.equal(report.unconfirmed[0].body,open.body);
+  assert.equal(report.remaining,1);assert.equal(report.uncertain,true);
+  assert.equal(x.call({run,type:'reset',token:pending.token}).status,'stale');
+  x.advance(600000);
+  const second=x.call({run,type:'next'}).task;
+  assert.equal(second.kind,'open');assert.equal(second.url,link(2));
+  const result=x.call({run,type:'error',reason:'busy',token:second.token});
+  assert.equal(result.task.number,2);
+  assert.equal(x.call({run,type:'error',reason:'busy',token:result.task.token}).status,'completed');
+  assert.equal(x.call({type:'start'}).status,'blocked');
+ }
+});
+test('除外前の投稿証跡は保持し、証跡不一致で次の担当に進まない',t=>{
+ for(const matches of [1,2]){
+  const x=fixture(t);saveOne(x.s,list(2));
+  const {run}=x.call({type:'start'}),open=x.call({run,type:'next'}).task;
+  const baseline={count:2,digest:'a'.repeat(16)};
+  const send=x.call({run,type:'ready',token:open.token,baseline}).task;
+  checkpoint(x,'current',r=>{r.queue[0].automatic=true});
+  const posted={run,type:'posted',token:send.token,body:send.body,before:baseline.digest,matches};
+  const out=x.call(posted);
+  if(matches===1){
+   assert.equal(out.ms,600000);
+   assert.deepEqual(x.call({run,type:'report'}).sent.map(r=>r.body),[send.body]);
+   assert.equal(x.call(posted).status,'stale');
+  }else{
+   assert.equal(out.status,'stopped');assert.equal(out.uncertain,true);assert.equal(out.sent.length,0);
+   assert.equal(x.call({type:'start'}).status,'blocked');
+  }
+ }
 });

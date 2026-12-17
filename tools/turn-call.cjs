@@ -218,10 +218,11 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   try{
    if(step==='begin'){
     turn=session=state=null;active=true;
-    const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted,inEnvelope,compact=false,handover=false,stop=false,readOnly=false}]=data;
+    const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted:wasQuoted,inEnvelope,compact=false,handover=false,stop=false,readOnly=false}]=data;
     const msg=typeof input==='string'?input.trim():'';
+    const quoted=!!wasQuoted||msg.startsWith('【自動連絡');
     const brief=!!(handover===true||origin?.succession||binding?.titleHint||msg==='完了せり')&&!quoted&&!inEnvelope;
-    state=copy({revision,brief,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:open.commandInput?open.commandInput(msg,binding?.who):(binding?.who==='取締役会'&&msg.length<=360&&(msg.endsWith('スレ、引継いたします。更新願います。')||msg.endsWith('スレ、新規着任いたします。更新願います。'))||msg.length<=12||(msg.length===13&&msg.endsWith('。')))?msg:'',
+    state=copy({revision,taskNotice:msg.startsWith('【自動連絡'),brief,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message:open.commandInput?open.commandInput(msg,binding?.who):(binding?.who==='取締役会'&&msg.length<=360&&(msg.endsWith('スレ、引継いたします。更新願います。')||msg.endsWith('スレ、新規着任いたします。更新願います。'))||msg.length<=12||(msg.length===13&&msg.endsWith('。')))?msg:'',
      context:{stamp,awaitingNumber,quoted,inEnvelope,...(stop?{stop:true}:{}),...(readOnly?{readOnly:true}:{}),
       ...(!msg||/^(?:[0-9０-９]+|[一二]|順次進行)[。．、.,，｡､]?(?:[ \t　]*\/\/[^\n]*)?$/u.test(msg)?{priorityBlocked:true}:{})}},seen:previous,receipts:[]});
     await connect();
@@ -247,6 +248,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    const saved=load(slot);
    if(!saved||saved.revision!==revision||saved.closed||saved.blocked||saved.writing||state&&!same(saved,state))
     return {status:'stopped',step,retry:false,detail:'最新の担当・版・未確定操作を照合して開始'};
+   if(saved.taskNotice&&!['end','after'].includes(step))return {status:'stopped',step,retry:false};
    if((step==='send'||step==='issue')&&open.retiredRecipient?.(step==='issue'?data.to:data[1]))
     return {status:'stopped',step,retry:false,diagnostic:'retired_recipient',detail:'ThreadDeck は廃止済み。全宛先に未送信'};
    active=true;

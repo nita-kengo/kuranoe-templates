@@ -168,7 +168,7 @@ test('後継の復旧は原操作に限定し、進捗保留を明示する',asy
  assert.equal(done.deferred.status,'waiting');
  assert.deepEqual(f.saved,['ledger-0','ledger-1','ledger-0']);
 });
-test('定期実行では権限、ジョブ、実行履歴と送信元を独立に照合し、進捗・復旧を許さない',async t=>{
+test('定期実行は一致した実行情報でも送信・進捗・復旧を許さない',async t=>{
  const f=setup(t),scope={...f.scope,origin:{kind:'scheduled',
   plan:{taskId:'task',owner,targetUrl:url(1),ownerId:'ledger-0'},
   run:{taskId:'task',runId:'run',owner,conversationUrl:url(1)}}};
@@ -181,8 +181,8 @@ test('定期実行では権限、ジョブ、実行履歴と送信元を独立�
  assert.equal((await f.call({...main,progress:{}},scope)).status,'stopped');
  assert.equal((await f.call({mode:'inspect',operation:'a'.repeat(64)},scope)).status,'stopped');
  assert.equal(f.reads.length,0);
- assert.equal((await f.call(main,scope)).status,'verified');
- assert.equal(f.saved.length,3);
+ assert.equal((await f.call(main,scope)).status,'stopped');
+ assert.equal(f.reads.length,0);assert.equal(f.saved.length,0);
 });
 test('通信途絶と重複フレームでは保存を再実行しない',async t=>{
  for(const mode of ['lost','repeat']){

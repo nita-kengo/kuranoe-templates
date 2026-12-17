@@ -8,6 +8,7 @@ import {filename,hash,retiredOffice} from './work-ledger.mjs';
 import {senderSnapshotDigest} from './ledger-overview.mjs';
 import {makeKey,parseKey} from './sender-id.mjs';
 import {verifySenderRow} from './sender-delivery.mjs';
+import tasks from './task-origin.cjs';
 
 const json=JSON.stringify;
 const distinct=xs=>new Set(xs).size;
@@ -108,7 +109,7 @@ export function readSenderOverview(index,rows,codes){
   const ds=index.departments;
   assert(Array.isArray(ds)&&ds.length&&Array.isArray(rows)&&rows.length===ds.length);
   const owners=new Map(ds.map(d=>[d.name,d])),senders=new Map(),received=new Map();
-  const history=new Set(),copies=new Set();
+  const history=new Set(),copies=new Set(),excluded=new Set(),skipped=new Set();
   assert(owners.size===ds.length&&distinct(ds.map(d=>d.library_file_id))===ds.length);
   const registered=Object.values(codes);
   assert(distinct(registered)===registered.length&&registered.length===ds.length);
@@ -116,10 +117,20 @@ export function readSenderOverview(index,rows,codes){
    context=d.name;
    assert(Object.hasOwn(codes,d.name)&&typeof codes[d.name]==='string');
    makeKey('ID-1',codes[d.name],1);
+   if(tasks.isAuxiliary(d.name,d.url,d,index.taskRegistry)){
+    excluded.add(d.name);
+    if(d.auxiliarySkipped===true){
+     assert(rows[i]===null&&d.pending===0&&d.pendingKeys.length===0&&d.incoming===0&&d.received===0&&d.sent===0);
+     skipped.add(d.name);
+     continue;
+    }
+   }
    scan(d,rows[i],codes,owners,senders,received,history,copies);
   }
   context='全体';
-  assert([...copies].every(row=>history.has(row)));
+  // A series projection has no task database. An independent full audit still
+  // reconciles every old route, including copies of pre-migration receipts.
+  assert([...copies].every(row=>skipped.has(JSON.parse(row)[1])||history.has(row)));
   const sources=new Map();
   for(const {route,fingerprint} of senders.values()){
    if(sources.has(route.key))assert.equal(sources.get(route.key),fingerprint);
@@ -131,16 +142,17 @@ export function readSenderOverview(index,rows,codes){
   // on other routes, on a namesake old number or on completion of a job.
   for(const [k,{route,fingerprint,accepted}] of received){
    context=route.recipient;
-   assert(senders.get(k)?.fingerprint===fingerprint);
-   if(!accepted&&!retiredOffice(route.recipient))unreceived.push(route);
+   if(!skipped.has(route.sender))assert(senders.get(k)?.fingerprint===fingerprint);
+   if(!accepted&&!retiredOffice(route.recipient)&&!excluded.has(route.recipient))unreceived.push(route);
   }
   for(const [k,{route,phase}] of senders)if(!received.has(k)){
    context=route.recipient;
+   if(skipped.has(route.recipient))continue;
    assert.equal(phase,'pending');
    assert(!retiredOffice(route.recipient));
-   undelivered.push(route);
+   if(!excluded.has(route.recipient)&&!excluded.has(route.sender))undelivered.push(route);
   }
-  const counts=ds.map(({name})=>{
+  const counts=ds.filter(d=>!excluded.has(d.name)).map(({name})=>{
    const entries=unreceived.filter(m=>m.recipient===name);
    return [name,entries.length,distinct(entries.map(m=>parseKey(m.key).job))];
   });

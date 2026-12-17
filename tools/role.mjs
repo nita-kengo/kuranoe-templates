@@ -1,4 +1,5 @@
 import {folder,lookup,sameDirectory} from './workspace.mjs';
+import taskOrigin from './task-origin.cjs';
 import {readFileSync,writeFileSync,existsSync,lstatSync,mkdirSync,rmdirSync,renameSync,rmSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -11,6 +12,9 @@ const valid=s=>typeof s==='string'&&s.length>0&&s===s.trim()&&!/[\p{C}\p{Zl}\p{Z
 const conversation=x=>typeof x==='string'&&/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const unknown=()=>({status:'check'});
+const {isAuxiliary}=taskOrigin;
+const taskObservation=(o,registry=o.taskRegistry)=>isAuxiliary(o.designatedOwner,o.conversationUrl,o,registry)||
+ [o.origin,o.acting,o.succession].some(x=>x&&isAuxiliary(o.designatedOwner,x.conversationUrl,x,registry));
 const sealed=data=>({...data,digest:sha(JSON.stringify(data))});
 function checkedFile(path){
  const stat=lstatSync(path);
@@ -26,12 +30,13 @@ function paths(cwd,dir){
  return {key,file:resolve(root,'Kuranoe-Current-Role-'+key+'.json'),
   original:resolve(root,'Kuranoe-Role-'+key+'.json')};
 }
-function local(file,key){
+function local(file,key,registry){
  const r=checkedFile(file);
  assert(r.schema===2&&r.workspace===key&&valid(r.owner)&&valid(r.ledger)&&conversation(r.url));
  assert(r.title===null||valid(r.title));
  assert(Number.isSafeInteger(r.generation)&&r.generation>=0);
  assert(r.generation?hex(r.operation)&&conversation(r.from)&&r.from!==r.url:r.operation===null&&r.from===null);
+ assert(!isAuxiliary(r.owner,r.url,r,registry)&&!(r.from&&isAuxiliary(r.owner,r.from,null,registry)));
  return r;
 }
 function optional(path,load){
@@ -39,7 +44,8 @@ function optional(path,load){
 }
 function matches(initial,r){
  const {digest,...data}=initial;
- return initial.schema===1&&digest===sealed(data).digest&&initial.workspace===r.workspace&&
+ return initial.schema===1&&!isAuxiliary(initial.owner,initial.registrationAtStart,initial)&&
+  digest===sealed(data).digest&&initial.workspace===r.workspace&&
   initial.owner===r.owner&&initial.ledger===r.ledger&&
   (initial.registrationAtStart===r.url||initial.registrationAtStart===r.from);
 }
@@ -47,8 +53,8 @@ function matches(initial,r){
 // Without that evidence an existing thread can only get a candidate.
 export function currentRole(o={},cwd=process.cwd(),dir){
  try{
-  if(o.newChat||o.appointment||o.stopped||o.quoted||o.inEnvelope||o.test||o.historyChecked!==true)return unknown();
-  const {file,key,original}=paths(cwd,dir),r=local(file,key),initial=optional(original,checkedFile);
+  if(o.newChat||o.appointment||o.stopped||o.quoted||o.inEnvelope||o.test||o.historyChecked!==true||taskObservation(o))return unknown();
+  const {file,key,original}=paths(cwd,dir),r=local(file,key,o.taskRegistry),initial=optional(original,checkedFile);
   if(initial&&!matches(initial,r)||o.designatedOwner!=null&&o.designatedOwner!==r.owner||
      o.conversationUrl!=null&&o.conversationUrl!==r.url)return unknown();
   if(o.records!==undefined&&(!Array.isArray(o.records)||o.records.length>1||
@@ -62,7 +68,8 @@ export function currentRole(o={},cwd=process.cwd(),dir){
 export function rememberRole(s,office,cwd=process.cwd(),dir){
  const o=s.source;
  if(!folder(cwd)||dir===undefined&&(!/^libfile_[0-9a-f]{32}$/.test(s.ownerId)||!/^\/workspace\/scratch\/[a-z0-9_-]+$/i.test(cwd))||o?.kind!=='manual'||o.appointment||o.stopped||o.test||!conversation(o.conversationUrl)||
-    o.designatedOwner!==s.who||s.who==='ThreadDeck')return {status:'skipped'};
+    o.designatedOwner!==s.who||s.who==='ThreadDeck'||taskObservation(o,s.taskRegistry)||isAuxiliary(s.who,s.url,s)||
+    office&&isAuxiliary(s.who,office.from,office,s.taskRegistry))return {status:'skipped'};
  try{
   const {file,key,original}=paths(cwd,dir),lock=file+'.lock';
   const url=o.conversationUrl,from=office?.from??null;
@@ -81,7 +88,7 @@ export function rememberRole(s,office,cwd=process.cwd(),dir){
    if(!office&&initial.title!==null){assert(valid(initial.title));r.title=initial.title;delete r.digest;r.digest=sha(JSON.stringify(r))}
   }
   const compare=()=>{
-   const prior=optional(file,x=>local(x,key));
+   const prior=optional(file,x=>local(x,key,s.taskRegistry));
    if(!prior)return false;
    if(prior.digest===r.digest)return true;
    assert(prior.owner===r.owner&&prior.ledger===r.ledger&&prior.generation<r.generation&&
@@ -112,7 +119,8 @@ export function nextName(name){
 export function identity(tree,index,owner,title=null,cwd=process.cwd()){
  const key=folder(cwd),d=index.departments.filter(x=>x.name===owner);
  assert(key&&valid(owner)&&d.length===1&&sameDirectory(index,tree)&&!index.operation,'担当・正本を再確認');
- const hit=lookup(tree,cwd);
+ assert(!d[0].retirement&&!isAuxiliary(owner,d[0].url,d[0],index.taskRegistry),'担当・正本を再確認');
+ const hit=lookup(tree,cwd,index);
  assert(hit.status==='not-observed'||(hit.status.startsWith('unique-')&&hit.owner===owner&&hit.url===d[0].url),'重複・旧登録・矛盾');
  assert(title===null||valid(title));
  const data={schema:1,workspace:key,owner,ledger:d[0].library_file_id,registrationAtStart:d[0].url,title,next:title?nextName(title):null};
@@ -131,7 +139,7 @@ export function recover(tree,index,records,cwd=process.cwd()){
 export function checkRole(tree,index,observation,cwd=process.cwd(),dir){
  const unknown={status:'check'};
  if(!observation||observation.test||observation.historyChecked!==true||observation.quoted||observation.inEnvelope||
-    observation.stopped||observation.newChat||observation.appointment)return unknown;
+    observation.stopped||observation.newChat||observation.appointment||taskObservation(observation,index.taskRegistry))return unknown;
  const {conversationUrl,designatedOwner,records}=observation;
  if(!/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(conversationUrl)||
     !Array.isArray(records)||records.length>1||index.operation||index.org_sha256!==sha(tree))return unknown;
@@ -147,8 +155,8 @@ export function checkRole(tree,index,observation,cwd=process.cwd(),dir){
    if(verified.status!=='role-only'||verified.owner!==row.name){
     // The declaration may predate publication. Require a confirmed successor
     // in this workspace and an independently observed current URL.
-    const now=currentRole(observation,cwd,dir);
-    const {file,key}=paths(cwd,dir),r=local(file,key);
+    const now=currentRole({...observation,taskRegistry:index.taskRegistry??observation.taskRegistry},cwd,dir);
+    const {file,key}=paths(cwd,dir),r=local(file,key,index.taskRegistry);
     if(now.status!=='role-only'||now.owner!==row.name||!r.generation||
        r.ledger!==row.library_file_id||r.from!==records[0].registrationAtStart)return unknown;
    }

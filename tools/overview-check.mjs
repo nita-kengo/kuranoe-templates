@@ -6,6 +6,7 @@ import {pathToFileURL} from 'node:url';
 import {hash} from './work-ledger.mjs';
 import {refresh,check,reload} from './inbox-check.mjs';
 import {overview,formatOverview} from './ledger-overview.mjs';
+import tasks from './task-origin.cjs';
 
 const get=p=>JSON.parse(readFileSync(p,'utf8'));
 const need=(ok,why)=>{if(!ok)throw Error(why)};
@@ -25,6 +26,7 @@ function readSource(dir,file,sum){
 
 export async function run(phase,dir,owner,url,input,latest,{changed,now=Date.now()}={}){
  need(phase==='start'||phase==='finish','phase');
+ need(!tasks.isAuxiliary(owner,url,input),'automatic thread cannot inspect a department');
  const isState=input?.schema==='overview-1';
  need(phase==='start'||isState&&input.phase==='start','start missing');
  if(isState){
@@ -41,6 +43,7 @@ export async function run(phase,dir,owner,url,input,latest,{changed,now=Date.now
  const {stamp,report:inbox}=verified;
  need(stamp&&inbox.owner===owner,'not verified');
  const idx=JSON.parse(readSource(dir,'Kuranoe-Work-Index.json',stamp.idx.sha256));
+ need(!tasks.isAuxiliary(owner,url,idx.departments.find(d=>d.name===owner),idx.taskRegistry),'automatic thread cannot inspect a department');
  const tree=readSource(dir,'Kuranoe-Organization-Tree.md',stamp.org.sha256);
  const previous=isState&&prior.org.sha256===stamp.org.sha256?unpack(input.cache):undefined;
  // Recompute deadline bands even on an exact version hit.
