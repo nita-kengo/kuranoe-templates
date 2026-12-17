@@ -113,7 +113,7 @@ function compile(source){
 }
 const GRAMMAR={
  "R02": "8c52ffcf014058f679ff6f3c8f22dd85632048d8fc39f1ea1bdb5938bdedb521",
- 'R21':'e3cadc1aa339475a61b3ee763a1bdca53632931204e98d260b9145ce10efa3f0',
+ 'R21':'0a9cf4522750d455928cc31005997db471439718ace376bf92dfae95e7a32379',
  'R22':'1034f409b5f3022903b5ce2bdc608aaa5ea9a1b38752e9b51a2a8005ec48cb2e',
 
  "R08": "8243a24d07b119cbf308b8cf043648bc6c09a0ea848b2b43efd34fed1d80ac8c",
@@ -165,7 +165,7 @@ function greeting(name){
 }
 function help(p,who){
  const groups={overview:'一覧と台帳の移行状況を表示',next:'旧索引では自部署の台帳を事前移行し、未受領をすべて処理して残件へ進む',
-  series:'自室を除き、正規部署に未受領が多い順に「次」を1回ずつ送信（旧索引では未移行の0件部署も対象、間隔は10分以上）。自動生成スレは対象外。処理中の未送信先は一巡後に1回再確認',help:'省略コマンドを表示'};
+  series:'自室を除き、異常終了の記録があるスレは後半に回し、各群で未受領が多い順に「次」を1回ずつ送信（旧索引では未移行の0件部署も対象、間隔は10分以上）。自動生成スレは対象外。処理中の未送信先は一巡後に1回再確認',help:'省略コマンドを表示'};
  const intro=who?greeting(who)+'\n':'';
  return intro+Object.entries(groups).map(([command,label])=>{
   const words=Object.keys(p.program.routes).filter(s=>classify(p,s,{who})===command);

@@ -185,6 +185,8 @@ test('旧索引の事前移行は現任の次と業務改善室の巡回開始�
  }
  const series=plan('順次進行。',who);
  assert.equal(series.access,'series');
+ assert.match(series.detail,/新規巡回.*異常終了.*記録のない宛先の後.*各群.*進行中の順番は変えない/);
+ assert.match(series.detail,/直通会話ID.*処理中、投稿成否不明.*含めない.*後継スレに引き継がない/);
  assert.match(series.detail,/自室の台帳だけを事前移行.*移行済みなら保存を省く.*最新の「1」を一度取得.*未受領0件を含む/);
  assert.match(series.detail,/業務改善室自身.*ThreadDeck.*凍結中の部署.*除外.*未受領便数の降順.*同数は表示順.*10分以上.*再送せず/);
  for(const [word,name] of [['1',who],['一覧',owner],['一',who]]){
@@ -265,6 +267,7 @@ test('業務改善室だけに数字一覧と順次進行を許可。番号回�
   assert.equal(classifyCommand(word,{who}),'other');
  for(const input of ['一覧','一','次','二','２','2'])assert.equal(classifyCommand(input,{who:'開発統括'}),classifyCommand(input,{who}));
  assert(!limited.includes('順次進行'));assert(full.includes('順次進行、'));
+ assert.match(full,/異常終了の記録があるスレは後半.*各群で未受領が多い順/);
  assert.throws(()=>policy.plan(p,p.stamp,'series','取締役会'));
  assert.equal(policy.plan(p,p.stamp,'help',who).detail,full);
  const more=policy.compile(src+'\n## X01 常時 処理別名\n\n単独の「続きを処理」も「次」と同じ扱いとする。\n');

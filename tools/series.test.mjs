@@ -463,3 +463,167 @@ test('除外前の投稿証跡は保持し、証跡不一致で次の担当に�
   }
  }
 });
+
+// Accumulate real step results in the temporary executor, without seeding
+// private storage or relying on its representation of conversation IDs.
+function recordStops(x,count){
+ const reasons=['disabled','history','failed','transport'];
+ for(let i=0;i<count;i++){
+  const v=list(count);
+  v.report.checked=new Date(x.time()).toISOString();
+  saveOne(x.s,v);
+  const start=x.call({type:'start'}),{run}=start;
+  assert.equal(start.status,'running');
+  assert.deepEqual(start.priorStops,Array.from({length:i},(_,j)=>({number:count-i+j+1,name:name(j+1)})));
+  const open=x.call({type:'next',run}).task;
+  assert.equal(open.kind,'open');assert.equal(open.url,link(i+1));
+  const reason=reasons[i],baseline={count:1,digest:'a'.repeat(16)};
+  const task=reason==='failed'?x.call({type:'ready',token:open.token,baseline,run}).task:open;
+  const out=x.call({type:'error',token:task.token,reason,notExecuted:true,run});
+  assert.equal(out.status,'stopped');assert.equal(out.remaining,count);
+  assert.deepEqual(out.resume,{number:1,name:name(i+1)});
+  assert.deepEqual(out.sent,[]);assert.deepEqual(out.deferred,[]);
+  assert.deepEqual(x.call({type:'next',run}),out);
+  x.advance(600000);
+ }
+}
+test('複数の巡回で異常終了を累積し、全件に記録があっても対象を減らさず送る。別の実行元には持ち出さない',async t=>{
+ const x=fixture(t);recordStops(x,4);
+ const other={...x.s,url:link(98),source:{...x.s.source,conversationUrl:link(98)}};
+ saveOne(other,list(4));
+ assert.deepEqual(step(other,{type:'start'}).priorStops,[]);
+ const k=x.make(),b=browserMock(x),client=b.connect();
+ const {series}=await k.begin('順次進行',x.settings);
+ assert.deepEqual(series.priorStops,[1,2,3,4].map(number=>({number,name:name(number)})));
+ assert.equal(x.call({type:'start'}).status,'blocked');
+ const out=await x.make().driveSeries({perform:q=>client.series(q),sleep:async ms=>x.advance(ms),reconnect:async()=>assert.fail()});
+ assert.equal(out.status,'completed');assert.equal(out.remaining,0);
+ assert.deepEqual(b.clicks.map(c=>c[0]),[1,2,3,4].map(link));
+ assert.deepEqual(out.priorStops,series.priorStops);
+ assert.deepEqual(x.call({type:'start'}).priorStops,series.priorStops);
+});
+test('異常終了の有無ごとに件数降順、同数は表示順。未移行の0便も記録なしなら先に処理',t=>{
+ const x=fixture(t);recordStops(x,3);
+ const v=list(7),counts=[9,6,9,3,2,3,0];
+ v.report.counts=counts.map((n,i)=>[name(i+1),n]);
+ v.report.total.deliveries=counts.reduce((a,b)=>a+b,0);
+ v.report.priority=[{name:name(3)},{name:name(6)}];
+ v.report.senderPreparation={activeCount:7,readyCount:6,remaining:[name(7)]};
+ saveOne(x.s,v);
+ assert.equal(x.call({type:'start'}).status,'need_list');
+ const {run,priorStops}=x.call({type:'start',fetched:true});
+ assert.deepEqual(priorStops,[3,1,2].map((n,i)=>({number:i+5,name:name(n)})));
+ const order=[6,4,5,7,3,1,2],baseline={count:2,digest:'d'.repeat(16)};
+ for(const [i,n] of order.entries()){
+  const open=x.call({type:'next',run}).task;
+  assert.equal(open.number,i+1);assert.equal(open.url,link(n));
+  const send=x.call({type:'ready',run,token:open.token,baseline}).task;
+  const out=x.call({type:'posted',run,token:send.token,body:send.body,matches:1,before:baseline.digest});
+  if(i+1<order.length){assert.equal(out.ms,600000);x.advance(600000)}
+  else assert.deepEqual(out.sent.map(r=>r.name),order.map(name));
+ }
+});
+test('改称時は会話で照合し、同名の後継には引き継がない。付属・凍結・準備済み0便は記録があっても除く',t=>{
+ const x=fixture(t);recordStops(x,4);
+ const v=list(5),renamed='改称後';
+ v.report.counts=[[renamed,9],[name(2),8],[name(3),7],[name(4),0],[name(1),1]];
+ v.report.total.deliveries=25;
+ v.links.set(renamed,link(1));v.links.set(name(1),link(11));
+ saveOne(x.s,v,[{name:name(3),frozen:true}]);
+ excludeTasks(x.s,[],registry(2));
+ const start=x.call({type:'start'});
+ assert.equal(start.total,2);assert.deepEqual(start.priorStops,[{number:2,name:renamed}]);
+ const first=x.call({type:'next',run:start.run}).task;
+ assert.equal(first.name,name(1));assert.equal(first.url,link(11));
+ const next=x.call({type:'error',reason:'busy',token:first.token,run:start.run}).task;
+ assert.equal(next.name,renamed);assert.equal(next.url,link(1));
+});
+test('両群の処理中だけ一巡後に調整済みの順位で一度再訪し、送信間隔を維持する',async t=>{
+ const x=fixture(t);recordStops(x,2);saveOne(x.s,list(4));
+ const k=x.make(),b=browserMock(x),client=b.connect(),opens=[],waits=[];
+ const {series}=await k.begin('順次進行',x.settings);
+ assert.deepEqual(series.priorStops,[{number:3,name:name(1)},{number:4,name:name(2)}]);
+ b.busy.add(link(3));b.busy.add(link(1));
+ const out=await k.driveSeries({sleep:async ms=>{waits.push(ms);x.advance(ms)},reconnect:async()=>assert.fail(),
+  perform:async task=>{
+   if(task.kind==='open'){
+    opens.push(task.number);assert(opens.length<=6);
+    if(opens.length===5)b.busy.delete(link(3));
+   }
+   return client.series(task);
+  }});
+ assert.equal(out.status,'completed');assert.equal(out.remaining,1);
+ assert.deepEqual(opens,[1,2,3,4,1,3]);
+ assert.deepEqual(b.visits,[3,4,1,2,3,1].map(link));
+ assert.deepEqual(b.clicks.map(c=>c[0]),[4,2,3].map(link));
+ assert.deepEqual(b.clicks.map(c=>c[1]-b.clicks[0][1]),[0,600000,1200000]);
+ // The final revisit also opens only after the last send's full interval.
+ assert.deepEqual(waits,[600000,600000,600000]);
+ assert.deepEqual(out.deferred.map(r=>[r.number,r.name]),[[3,name(1)]]);
+ assert.deepEqual(out.priorStops,series.priorStops);assert.deepEqual(out.unconfirmed,[]);
+ assert.equal(x.call({type:'start'}).status,'need_list');
+});
+
+test('旧版の直前の停止を保存済み順位から一度だけ取り込み、識別子や本文を履歴として複製しない',t=>{
+ const x=fixture(t);saveOne(x.s,list(3));
+ const {run}=x.call({type:'start'}),open=x.call({run,type:'next'}).task;
+ // Simulate the old version's final checkpoint. The old code had no
+ // separate stop history and kept the tagged line when opening failed.
+ checkpoint(x,'current',r=>{
+  r.status='stopped';r.reason='入力不可・処理中未確認';r.uncertain=false;r.pending=null;
+  for(const row of r.queue)delete row.priorStop;
+ });
+ x.s.revision='b'.repeat(40);
+ assert.equal(x.call({type:'start',refresh:true}).status,'need_list');
+ assert.equal(checkpoint(x,'current').run,run);
+ saveOne(x.s,list(3));
+ const next=x.call({type:'start',fetched:true});
+ assert.deepEqual(next.priorStops,[{number:3,name:name(1)}]);
+ assert.equal(next.resume.name,name(2));
+ assert.equal(x.call({type:'ready',run,token:open.token}).status,'stale');
+ assert.deepEqual(checkpoint(x,'targetStops'),[createHash('sha256').update(link(1).split('/').pop()).digest('hex')]);
+ assert.equal(x.call({type:'start'}).status,'blocked');
+});
+test('安全停止や取消、操作中でない時の障害では次の宛先を後回しにしない',t=>{
+ for(const reason of ['cancel','draft','wrong_target','duplicate','reset_failed','invalid']){
+  const x=fixture(t);saveOne(x.s,list(2));
+  const {run}=x.call({type:'start'}),{token}=x.call({type:'next',run}).task;
+  assert.equal(x.call({type:'error',reason,token,run}).status,'stopped');
+  const next=x.call({type:'start'});
+  assert.deepEqual(next.priorStops,[]);assert.equal(next.resume.name,name(1));
+ }
+ const x=fixture(t);saveOne(x.s,list(2));
+ const {run}=x.call({type:'start'}),open=x.call({type:'next',run}).task;
+ const baseline={count:1,digest:'a'.repeat(16)};
+ const send=x.call({type:'ready',token:open.token,baseline,run}).task;
+ assert.equal(x.call({type:'posted',token:send.token,run,before:baseline.digest,body:send.body,matches:1}).status,'wait');
+ assert.equal(x.call({type:'abort',run,reason:'transport'}).status,'stopped');
+ const next=x.call({type:'start'});assert.deepEqual(next.priorStops,[]);
+ assert.equal(x.call({type:'next',run:next.run}).ms,600000);
+});
+test('未確認・処理中の記録は異常終了の履歴に流用しない。旧一覧で再送しない',t=>{
+ const x=fixture(t);saveOne(x.s,list(2));
+ const {run}=x.call({type:'start'}),a=x.call({type:'next',run}).task;
+ const b=x.call({type:'error',reason:'busy',token:a.token,run}).task;
+ const baseline={count:1,digest:'a'.repeat(16)};
+ const c=x.call({type:'ready',baseline,run,token:b.token}).task;
+ const history=x.call({type:'lost',run,token:c.token}).task;
+ assert.equal(x.call({type:'error',run,token:history.token,reason:'history'}).ms,600000);
+ x.advance(600000);
+ const last=x.call({type:'next',run}).task;
+ const end=x.call({type:'error',reason:'busy',run,token:last.token});
+ assert.equal(end.deferred.length,1);assert.equal(end.unconfirmed.length,1);
+ assert.equal(x.call({type:'start'}).status,'blocked');
+ const fresh=list(2);fresh.report.checked='2026-12-15T02:00:00.000Z';
+ saveOne(x.s,fresh);const next=x.call({type:'start',fetched:true});
+ assert.deepEqual(next.priorStops,[]);assert.equal(next.resume.name,name(1));
+});
+test('異常終了を記録した履歴の不整合は黙って無視せず、停止位置を保全する',t=>{
+ const x=fixture(t);saveOne(x.s,list(2));
+ const {run}=x.call({type:'start'}),open=x.call({type:'next',run}).task;
+ x.call({type:'error',reason:'disabled',run,token:open.token});
+ const db=new DatabaseSync(join(x.s.privateDir,'series',identify(x.s),'progress.sqlite'));
+ try{db.exec("UPDATE saved SET data='[]' WHERE k='targetStops'")}finally{db.close()}
+ assert.throws(()=>x.call({type:'start'}),/checksum/);
+ assert.equal(checkpoint(x,'current').run,run);
+});

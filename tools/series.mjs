@@ -20,6 +20,27 @@ const handled=r=>r.sent.length+(r.unconfirmed?.length??0);
 const visit=r=>r.visit??handled(r);
 const retry=r=>visit(r)>=r.queue.length;
 const cursor=(r,v=visit(r))=>v>=r.queue.length?(r.revisits?.[v-r.queue.length]??r.queue.length):v;
+// Store only membership for the exact conversation in this executor's
+// private checkpoint. A delivery does not prove that the recipient's work
+// finished, and a successor is a different conversation.
+const threadKey=row=>direct.test(row?.url)?sha(row.url.split('/').pop()):null;
+const targetFailures=new Set(['disabled','history','failed','transport'].map(reason=>errorReason({reason})));
+function stopKeys(read,write,r){
+ const saved=read('targetStops')??[];
+ assert(Array.isArray(saved)&&saved.every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)),'invalid stop history');
+ const keys=new Set(saved);
+ // Pre-upgrade 'current' retains the generated line and cursor on a
+ // target-specific failure. A wait/abort, list error or cancellation must
+ // never mark the next (not yet opened) conversation.
+ if(r?.status==='stopped'&&targetFailures.has(r.reason)&&!r.uncertain&&
+    /^次 \/\/ [0-9]{8}-[0-9]{6}-[0-9A-F]{8}$/u.test(r.body)){
+  const row=r.queue[cursor(r)],id=threadKey(row);
+  if(id&&!auxiliary(row)&&row.name!==office&&row.name!=='ThreadDeck'&&!keys.has(id)){
+   keys.add(id);write('targetStops',[...keys]);
+  }
+ }
+ return keys;
+}
 function nextRegular(r){
  let v=visit(r);
  while(auxiliary(r.queue[cursor(r,v)]))v++;
@@ -119,6 +140,7 @@ function report(r){
  const acted=new Set([...r.sent,...(r.unconfirmed??[])].map(row=>row.name));
  const total=r.queue.filter(row=>!auxiliary(row)||acted.has(row.name)).length;
  return {status:r.status,run:r.run,source:r.source,checked:r.at,total,sent:r.sent,
+  priorStops:r.queue.flatMap((row,i)=>row.priorStop&&!auxiliary(row)?[position(r,i)]:[]),
   unconfirmed:r.unconfirmed??[],remaining:total-handled(r),reason:r.reason??null,resume:position(r,nextRegular(r)),
   deferred:(r.revisits??[]).filter(j=>r.busy[j]&&!auxiliary(r.queue[j])).map(j=>({...position(r,j),at:r.busy[j].at,reason:'処理中・未送信'})),
   uncertain:!!r.uncertain||!!r.unconfirmed?.length};
@@ -243,8 +265,12 @@ export function step(s,event,clock=()=>[Date.now(),monotonic()]){
    const omittedUrls=new Set(list.rows.filter(denied).map(x=>x.url).filter(Boolean));
    const rows=list.rows.filter(x=>!denied(x)&&!omittedUrls.has(x.url));
    if(!event.fetched&&(event.refresh===true||rows.some(x=>x.needsStage)))return {status:'need_list'};
+   const stops=stopKeys(read,write,old);
+   // Freeze the two groups once, before assigning positions. A prior stop
+   // cannot add a target, consume a send interval or schedule a second visit.
    const queue=rows.filter(x=>x.eligible&&x.name!==office&&x.name!=='ThreadDeck'&&(x.count>0||x.needsStage))
-    .sort((a,b)=>b.count-a.count||a.index-b.index);
+    .map(row=>({...row,priorStop:stops.has(threadKey(row))}))
+    .sort((a,b)=>Number(a.priorStop)-Number(b.priorStop)||b.count-a.count||a.index-b.index);
    const urls=queue.filter(x=>x.url).map(x=>x.url);
    const r={run:randomUUID(),revision:s.revision,at:list.at,source:event.fetched?'1':'saved',status:'running',
     queue,sent:[],unconfirmed:[],resets:0,last:old?.last??null,tick:old?.tick??null};
@@ -259,7 +285,9 @@ export function step(s,event,clock=()=>[Date.now(),monotonic()]){
    const blocked=end(old,'自スレ宛ての投稿禁止',true);
    write('current',old);return blocked;
   }
+  const running=old.status==='running';
   const out=advance(old,event,now,tick);
+  if(running&&old.status==='stopped')stopKeys(read,write,old);
   write('current',old);
   return out;
  });
