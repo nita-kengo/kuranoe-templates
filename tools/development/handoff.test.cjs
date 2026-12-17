@@ -220,7 +220,7 @@ test('handoff / missing registrations, incomplete directories and uncertain assi
 
 async function hostFixture(t,who) {
   const {options:o,view,calls} = await fixture(t,who);
-  const {captured} = require('./handoff.cjs');
+  let captured;
   // Use the documented host loading guard on the actual returned source.
   const source = fs.readFileSync(require.resolve('./handoff-host.cjs'), 'utf8');
   assert.ok(!source.includes('tokens truncated'));
@@ -241,7 +241,22 @@ async function hostFixture(t,who) {
     },
     async exec_command({cmd}) {
       const ok = output => ({exit_code:0,output});
-      if (cmd.startsWith('umask 077; mkdir -p ')) return ok('');
+      if (cmd.startsWith('umask 077; mkdir -p ')) {
+        // The synthetic revision maps to this checkout. Only the files requested
+        // by the host are visible to the reader and its transitive imports.
+        const staged = fs.mkdtempSync(join(o.privateDir,'reader-'));
+        fs.mkdirSync(join(staged,'development'));
+        const [mkdir,...exports] = cmd.split(' && ');
+        assert.equal(mkdir,'umask 077; mkdir -p '+dir+'/tools/development');
+        for (const command of exports) {
+          const file = command.split(':tools/')[1].split(' > ')[0];
+          assert.match(file,/^(?:development\/)?[\w-]+\.[\w]+$/);
+          assert.equal(command,"git -C 'synthetic' show "+ready.revision+':tools/'+file+' > '+dir+'/tools/'+file);
+          fs.copyFileSync(join(__dirname,'..',file),join(staged,file));
+        }
+        captured = require(join(staged,'development/handoff.cjs')).captured;
+        return ok('');
+      }
       if (cmd.includes(' show ')) return ok('module.exports=async function open({tools,revision}){return {revision,inspect:tools.inspect}}' +
         (flags.truncated ? '\n// 700 tokens truncated' : ''));
       if (cmd.includes('mktemp ')) return ok(dir);
@@ -255,7 +270,12 @@ async function hostFixture(t,who) {
         payload = '';
         assert.ok(!JSON.stringify(data).includes('SECRET'));
         if (flags.changed && data.frames) data.frames[1].refs[0].args.commit_sha = 'wrong';
-        return ok(JSON.stringify(await captured(data, location)));
+        try {
+          return ok(JSON.stringify(await captured(data, location)));
+        } catch (err) {
+          flags.readerError = err;
+          throw err;
+        }
       }
       if (cmd === 'rm -rf -- '+dir) {flags.cleaned = true;return ok('')}
       throw Error('unexpected call');
@@ -264,13 +284,14 @@ async function hostFixture(t,who) {
   return {host,direct,tools,flags,view,calls,o};
 }
 
-test('handoff / Work Mode adapter uses verified reader and two fresh connector passes', async t => {
+test('handoff / Work Mode adapter loads an isolated reader and runs two fresh connector passes', async t => {
   const {host,direct,tools,flags,view,calls,o} = await hostFixture(t);
   flags.truncated = true;
   assert.equal((await host({...direct,tools})).status,'unconfirmed');
   assert.deepEqual(calls,{views:0,git:0});
   flags.truncated = false;
   const saved = await host({...direct,tools});
+  assert.ifError(flags.readerError);
   assert.equal(saved.status,'saved');
   assert.equal(flags.cleaned,true);
   assert.deepEqual(calls,{views:2,git:4});

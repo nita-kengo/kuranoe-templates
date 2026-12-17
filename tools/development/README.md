@@ -165,6 +165,8 @@ const handoff = await refresh({turn, git, binding, origin, privateDir, previous}
 
 ### Work Mode から使う場合
 
+引継ぎ資料の読取処理は、ホストが同じ確定版から一時フォルダーに取り出したファイルだけで動作する。担当と作業場所の確認には `role.mjs` と `workspace.mjs` の両方から `task-origin.cjs` を読み込む。依存関係を変更したときは `handoff-host.cjs` の転記対象を見直し、`node --experimental-sqlite --test tools/development/handoff.test.cjs` で隔離した読取処理の起動を確かめる。
+
 通常の work-start.cjs の begin が成功した回の ready と同じ binding、origin、privateDir を使う。次の例ではホストの GitHub 接続を利用し、ローカルの Node.js には GitHub 接続を渡さない。previous と転送用の transferHelper がある場合は同じ呼び出しに加える。
 
 ```js
