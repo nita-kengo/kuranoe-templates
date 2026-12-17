@@ -750,7 +750,42 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   if(r.exit_code!==0)throw Error('program not confirmed');
   return ['policy','help'].includes(name)?r.output.trim():JSON.parse(r.output);
  }
- return {use,jobs,ci,build,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ // Fetch the delivery adapter only on explicit handoff, never during inbox checks.
+ async function apk(request,permit){
+  const original=load(slot),stop={status:'unconfirmed',stage:'session'};
+  const live=()=>{
+   const a=load(slot);
+   return original&&a&&a.revision===revision&&a.view?.status==='checked'&&!a.closed&&!a.writing&&!a.blocked&&
+    !a.taskNotice&&a.options?.origin?.kind==='manual'&&!a.options.origin.acting&&!a.options.origin.test&&
+    !a.options.origin.revoked&&!a.options.origin.stopped&&!a.options.context?.stop&&!a.options.binding?.pending&&
+    a.cursor===original.cursor&&same(a.options,original.options)&&!busy;
+  };
+  if(!live()||typeof permit!=='function'||!/^[a-f0-9]{40}$/.test(revision)||!/^[-a-zA-Z0-9_./]+$/.test(repo)||repo.startsWith('-'))return stop;
+  if(!/^[a-zA-Z0-9_-]{1,80}$/.test(request?.deliveryId??''))return stop;
+  const key='apk.'+original.options.binding.ownerId+'.'+request.deliveryId;
+  if(!/^[0-9a-f]{64}$/.test(request?.sha256)||load(key))return {status:'unconfirmed',stage:'request-or-prior-save'};
+  const lock=()=>{if(load(key)||!live())throw Error();store(key,{attempted:true})};
+  try{
+   const cmd='python3 -I - '+repo+' '+revision+" <<'SOURCE'\n"+`import subprocess as sp,json,sys,hashlib
+def git(*a):return sp.check_output(['git','-C',sys.argv[1],*a])
+def blob(ext):
+ oid=git('rev-parse',sys.argv[2]+':tools/development/apk-delivery.'+ext).decode().strip()
+ data=git('cat-file','blob',oid)
+ if hashlib.sha1(b'blob '+str(len(data)).encode()+bytes([0])+data).hexdigest()!=oid:raise ValueError()
+ return data.decode()
+print(json.dumps([blob('cjs'),blob('py')]))
+SOURCE`;
+   const r=await tools.exec_command({cmd,max_output_tokens:9000});
+   if(r.exit_code!==0||!live())return stop;
+   const [code,worker]=JSON.parse(r.output);
+   const deliver=Function('module',code+'\nreturn module.exports')({});
+   const result=await deliver({tools,build,live,lock,worker,root:original.options.privateDir,
+    helper:original.options.transferHelper,request,permit});
+   if(result.id)store(key,{attempted:true,id:result.id});
+   return result;
+  }catch{return {status:'unconfirmed',stage:'adapter'}}
+ }
+ return {use,jobs,ci,build,apk,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   priorityOpen:data=>run('priorityOpen',copy(data??{})),priorityReceive:data=>run('priorityReceive',copy(data??{})),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   completeHandover:review=>run('completeHandover',review),
