@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory() as d:
  const activate=git+' show '+ref+':tools/turn-bundle.py | python3 -I - '+dir+' '+ref+' '+dir+'/.git/verified-runtime sync';
  // Keep the verification order, but return the manifest and entry in one trip.
  const output=await run('set -o pipefail; '+activate+' && test "$('+git+' rev-parse FETCH_HEAD)" = '+ref+
-  ' && '+git+' show '+ref+':tools/turn-bundle.py | python3 -I - '+dir);
+  ' && '+git+' show '+ref+':tools/turn-bundle.py | python3 -I - '+dir,65536);
  const split=output.indexOf('\n');
  if(split<0)throw Error('entry incomplete');
  const runtime=JSON.parse(output.slice(0,split)),bundle=output.slice(split+1);

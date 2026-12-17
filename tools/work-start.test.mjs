@@ -25,7 +25,11 @@ test('確定版の一括取得と再開。部分取得、改変、別版混在�
  const data=new Map(),store=(k,v)=>data.set(k,v),load=k=>data.get(k);
  let mixed=false;
  const tools={
-  exec_command:async({cmd})=>({exit_code:0,output:execSync(cmd,{encoding:'utf8',shell:'/bin/bash',stdio:'pipe'})}),
+  exec_command:async({cmd,max_output_tokens})=>{
+   const output=execSync(cmd,{encoding:'utf8',shell:'/bin/bash',stdio:'pipe'});
+   const fits=Buffer.byteLength(output)<=max_output_tokens*4;
+   return {exit_code:0,output:fits?output:'Warning: truncated output'};
+  },
   mcp__codex_apps__github_fetch_commit:async()=>({structuredContent:{commit}}),
   mcp__codex_apps__github_fetch_commit_workflow_runs:async()=>({structuredContent:{workflow_runs:[{
    id:1,workflow_id:448755042,head_sha:revision,head_branch:'main',name:'Ledger compatibility',status:'completed',conclusion:'success'}]}}),
