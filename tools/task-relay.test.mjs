@@ -93,7 +93,7 @@ test('プロセス再起動後もクリックは一回。期限後も再試行�
  const x=fixture(t);
  function invoke(event){
   const {readDirectory,...host}=x.host;
-  return JSON.parse(execFileSync(process.execPath,['--no-warnings',join(import.meta.dirname,'task-relay.cjs')],{
+  return JSON.parse(execFileSync(process.execPath,['--experimental-sqlite','--no-warnings',join(import.meta.dirname,'task-relay.cjs')],{
    input:JSON.stringify({...host,...x.dir,event}),encoding:'utf8'}));
  }
  const a=invoke(),b=invoke(x.event(a,'observed')),filled=x.event(b,'filled',{draft:b.body,sendEnabled:true});
