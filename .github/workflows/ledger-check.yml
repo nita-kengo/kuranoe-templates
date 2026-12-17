@@ -1,5 +1,4 @@
 name: Ledger compatibility
-run-name: Ledger from ${{ github.event.before }}
 on:
   push:
     branches: ['dev048-ledger-compat', 'main']
@@ -36,13 +35,20 @@ jobs:
           BASE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
-      - run: |
+      - name: Select the entire candidate range
+        id: range
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev048-ledger-compat'
+        run: |
+          base=$(git merge-base refs/remotes/origin/main HEAD)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - name: ledger-runtime.mjs from ${{ steps.range.outputs.base || github.event.before }}
+        run: |
           node --experimental-sqlite --disable-warning=ExperimentalWarning tools/ledger-runtime.mjs
           if [ "${{ steps.prior.outputs.tested }}" != "true" ]; then
             node --experimental-sqlite --disable-warning=ExperimentalWarning tools/compat-check.mjs --ci
           fi
         env:
-          BASE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ steps.range.outputs.base || github.event.before }}
           HEAD_SHA: ${{ github.sha }}
       - name: Pack the tested runtime without history
         if: matrix.node == '24.x' && github.event_name == 'push'

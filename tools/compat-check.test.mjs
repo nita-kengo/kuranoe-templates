@@ -71,11 +71,14 @@ test('本番の再試験省略には同一の変更範囲・検証元・単一�
  const {base,head}=setup(),repo='nita-kengo/kuranoe-templates';
  const env={GITHUB_REPOSITORY:repo,GITHUB_EVENT_NAME:'push',GITHUB_REF:'refs/heads/main',BASE_SHA:base,HEAD_SHA:head,GH_TOKEN:'test'};
  const row={head_sha:head,head_branch:'dev048-ledger-compat',event:'push',workflow_id:448755042,
-  display_title:'Ledger from '+base,repository:{full_name:repo},head_repository:{full_name:repo},
+  name:'Ledger compatibility',repository:{full_name:repo},head_repository:{full_name:repo},
   status:'completed',conclusion:'success',id:11};
- const get=(diff={},n=1)=>async()=>({ok:true,json:()=>({workflow_runs:[{...row,...diff}],total_count:n})});
+ const get=(diff={},n=1)=>async url=>({ok:true,json:()=>url.includes('/jobs?')?
+  {total_count:3,jobs:matrix.map(v=>({name:'isolated ('+v+')',conclusion:'success',run_id:11,head_sha:head,
+   steps:[{name:'ledger-runtime.mjs from '+base,conclusion:'success'}]}))}:{workflow_runs:[{...row,...diff}],total_count:n}});
  assert.equal(await prior(env,get()),11);
- for(const diff of [{display_title:'Ledger from '+head},{conclusion:'failure'},{head_sha:base},{head_branch:'main'},
+ assert.equal(await prior({...env,BASE_SHA:'4'.repeat(40)},get()),undefined);
+ for(const diff of [{name:'other'},{conclusion:'failure'},{head_sha:base},{head_branch:'main'},
   {head_repository:null},{status:'queued'},{event:'pull_request'},{workflow_id:1}])assert.equal(await prior(env,get(diff)),undefined);
  assert.equal(await prior(env,get({},2)),undefined);
  assert.equal(await prior(env,async()=>{throw Error()}),undefined);
