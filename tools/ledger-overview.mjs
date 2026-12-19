@@ -238,6 +238,16 @@ function applyHandover(index,oldTree,change,steps){
  const notice='交代照合　'+[name,key,from,to??'確認中',version,index.org_sha256,next.org_sha256].join('　')+evidence;
  return {tree,index:next,notice};
 }
+// A grouping in the live roster, never a ledger owner or delivery address.
+export function researchSection(ix,tree,parent){
+ const label='研究部会（共通窓口なし）';
+ if(parent!=='研究部会'&&parent!==label)return -1;
+ assert(!ix.departments.some(d=>d.name===label||d.name==='研究部会'),'ambiguous research section');
+ const lines=liveSection(tree).split('\n');
+ const rows=lines.flatMap((line,i)=>line.trimEnd()==='- '+label?[i]:[]);
+ assert.equal(rows.length,1,'unique research section required');
+ return rows[0];
+}
 // A new child office starts with the already saved, independently identified empty ledger.
 export function registrationPlan(ix,old,c){
  const {name,parent,url,id,version,sha256,key,date}=c;
@@ -254,11 +264,12 @@ export function registrationPlan(ix,old,c){
  }
  assert.deepEqual(c,{name,parent,url,id,version,sha256,key,date,...(first?{appointment:first}:{}),
   ...(explicit?{senderCode:c.senderCode}:{})});
+ const section=first?researchSection(ix,old,parent):-1;
  const ds=ix.departments,parentRow=ds.find(d=>d.name===parent);
  assert(ix.mode==='direct'&&ix.cutover?.at&&!ix.operation&&sameDirectory(ix,old)&&hash(old)===ix.org_sha256);
  assert(!isAuxiliary(name,url,c,ix.taskRegistry),'automatic thread is not a department');
- assert((first||Object.hasOwn(aliases,name))&&name!=='ThreadDeck'&&parentRow&&!parentRow.handoverPending&&parent!=='ThreadDeck'&&
-  !parentRow.retirement&&!auxiliary(parentRow,ix));
+ assert((first||Object.hasOwn(aliases,name))&&name!=='ThreadDeck'&&(section>=0||parentRow&&!parentRow.handoverPending&&parent!=='ThreadDeck'&&
+  !parentRow.retirement&&!auxiliary(parentRow,ix)));
  assert(typeof id==='string'&&/^libfile_[a-zA-Z0-9_-]+$/.test(id)&&version===0&&/^[a-f0-9]{64}$/.test(sha256));
  assert(/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(url));
  assert(/^DEV-033\/[1-9]\d*$/.test(key)&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&new Date(date+'T00:00:00Z').toISOString().slice(0,10)===date);
@@ -266,8 +277,8 @@ export function registrationPlan(ix,old,c){
  const file=filename(name);
  assert(!ds.some(d=>d.name===name||d.url===url||d.library_file_id===id||d.file===file));
  assert(matchesRoster(ix,old,linkMap(ix,old)));
- const parentId=parentRow.url.split('/').pop(),lines=old.split('\n');
- const at=lines.findIndex(line=>/^ *- \[[^\]\n]+\]\(https:\/\/chatgpt\.com\//.test(line)&&line.split(')')[0].endsWith('/c/'+parentId));
+ const parentId=parentRow?.url.split('/').pop(),lines=old.split('\n');
+ const at=section>=0?section:lines.findIndex(line=>/^ *- \[[^\]\n]+\]\(https:\/\/chatgpt\.com\//.test(line)&&line.split(')')[0].endsWith('/c/'+parentId));
  assert(at>=0,'registered parent missing');
  lines.splice(at+1,0,lines[at].match(/^ */)[0]+'  - ['+name+']('+url+')');
  const tree=lines.join('\n');

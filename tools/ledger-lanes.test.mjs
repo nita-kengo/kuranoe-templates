@@ -18,14 +18,14 @@ const owners=[lead,board,app,office];
 const record=job=>({action:'record',data:{records:[{job,event:'test-'+job,kind:'記録',state:'進行中',text:'試験',expected:null}]}});
 const send={action:'send',data:{caseId:'DEV-700',number:1,to:[board,office],subject:'同報',body:'原文'}};
 const read=p=>JSON.parse(readFileSync(p,'utf8'));
-async function setup(t,seedHistory){
+async function setup(t,seedHistory,section=''){
  const dir=mkdtempSync(join(tmpdir(),'lanes-'));
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const deps=owners.map((name,i)=>{
   const file=filename(name);init(join(dir,file),name);
   return {name,url:'https://chatgpt.com/c/00000000-0000-0000-0000-'+String(i+1).padStart(12,'0'),file,library_file_id:name,version:1};
  });
- const tree=render(deps.map(d=>'- ['+d.name+']('+d.url+')').join('\n')+'\n',{departments:deps});
+ const tree=render(section+deps.map(d=>'- ['+d.name+']('+d.url+')').join('\n')+'\n',{departments:deps});
  const items=[];
  for(let i=1;i<=3;i++){
   const actor=bind(lead,join(dir,filename(lead))),key=actor.send({caseId:'DEV-701',number:i,to:[board,office],subject:'同報',body:'原文'+i});
@@ -1155,8 +1155,8 @@ test('組織図の即時更新は先着の一般便を保留し交代届・着�
 });
 
 import {registrationPlan} from './ledger-overview.mjs';
-async function founderSetup(t){
- const x=await setup(t),who='〇新規支援担当1',ownerId='libfile_founder',project='g-p-'+'e'.repeat(32);
+async function founderSetup(t,section='',who='〇新規支援担当1'){
+ const x=await setup(t,undefined,section),ownerId='libfile_founder',project='g-p-'+'e'.repeat(32);
  const url=x.user(app).url.slice(0,-1)+'9',href=url.replace('/c/','/g/'+project+'/c/');
  const file=join(x.dir,filename(who));init(file,who);
  const sha256=hash(readFileSync(file));
@@ -1169,6 +1169,31 @@ async function founderSetup(t){
   project,role,parent:lead,ownerId,sha256,confirmedTitle:who,roleAssigned:true,stamp:currentStamp(),observation}};
  return {x,origin,binding,host:x.as(origin),project,role,sha256};
 }
+test('研究部会は登録部署のない現行区分に新設届を発行・掲載でき、区分の欠落や重複は拒否',async t=>{
+ const label='研究部会（共通窓口なし）',section='- '+label+'\n';
+ const {x,origin,binding,project,role,sha256}=await founderSetup(t,section,'◎【研究部会】架空の研究2');
+ const {who:name,url,ownerId:id}=binding;
+ origin.appointment.parent='研究部会';
+ const d=await x.as(origin).dispatch({...binding,announce:true});
+ assert.equal(d.status,'verified');
+ const change={name,parent:'研究部会',url,id,version:0,sha256,key:d.delivery.key,date:'2026-12-20',appointment:{role,project}};
+ const ix=read(x.map.get('idx').path),tree=readFileSync(x.map.get('org').path,'utf8');
+ const plan=registrationPlan(ix,tree,change);
+ assert(plan.tree.includes(section+'  - ['+name+']('+url+')'));
+ assert.deepEqual(plan.index.departments.slice(ix.departments.length).map(d=>d.name),[name]);
+ assert.throws(()=>registrationPlan(ix,tree,{...change,parent:'不明'}));
+ const pre=await turn.outbox(x.host,x.user(board)).send(d.delivery.key,lead,'新設の事前通知',plan.notice);
+ const item={key:d.delivery.key,digest:d.delivery.digest,summary:'研究部会の着任'};
+ assert.equal((await x.apply(board,{action:'receiveMany',data:{items:[item],directoryOnly:true}})).status,'verified');
+ const publication={...x.user(board),publish:true,handover:{kind:'appointment',change,notice:pre.key}};
+ assert.equal((await x.host.syncDirectory(publication)).status,'verified');
+ assert.equal(read(x.map.get('idx').path).departments.at(-1).library_file_id,id);
+ for(const group of ['',section+section]){
+  const y=await founderSetup(t,group);
+  y.origin.appointment.parent=label;
+  await assert.rejects(y.x.as(y.origin).dispatch({...y.binding,announce:true}));
+ }
+});
 test('新規着任は未掲載の新設元から予約・控え・取締役会へ直接配達。再発行せず受領と事前通知後に同じ台帳で公開',async t=>{
  const {x,host,binding,project,role,sha256}=await founderSetup(t);
  const {who:name,url,ownerId:id}=binding;

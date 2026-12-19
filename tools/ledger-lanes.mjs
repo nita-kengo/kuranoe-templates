@@ -11,7 +11,7 @@ import {hash,bind,jobVersion,filename,appointmentDraft,handoverRequest,handoverC
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
 import {rememberRole} from './role.mjs';
 import {rejectConflict} from './workspace.mjs';
-import {verifyRoster,preparationSnapshot} from './ledger-overview.mjs';
+import {verifyRoster,preparationSnapshot,researchSection} from './ledger-overview.mjs';
 import {checkInitialSchema} from './sender-directory.mjs';
 import {verifySuccession,identify} from './handover-link.mjs';
 import {collectSample,includeSamples,periodTotals,allowReport,columns} from './efficiency.mjs';
@@ -153,7 +153,8 @@ function founder(ix,tree,s){
  assert(ix.lanes&&!ix.operation&&ix.mode==='direct'&&ix.cutover?.at&&
   ix.org_sha256===s.tree.sha256&&Number(ix.org_version)===s.tree.version,'directory changed');
  verifyRoster(ix,tree);
- assert(!liveOffice(ix,parent).handoverPending&&parent!=='ThreadDeck'&&!find(ix,'取締役会').handoverPending);
+ assert(!find(ix,'取締役会').handoverPending);
+ if(researchSection(ix,tree,parent)<0)assert(!liveOffice(ix,parent).handoverPending&&parent!=='ThreadDeck');
  assert(!ix.departments.some(d=>bareTitle(d.name)===bareTitle(name)||d.file===filename(name)),'duplicate office');
  const head=tree.split(/^## +(?:更新履歴|変更履歴|履歴)\s*$/m,1)[0];
  assert([...head.matchAll(/\]\(https:\/\/chatgpt\.com\/g\/(g-p-[a-f0-9]{32})/g)].every(m=>m[1]===project));
