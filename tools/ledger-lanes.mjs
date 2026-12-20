@@ -397,7 +397,13 @@ function officeCandidate(s,ix,inspection=false){
   assert(prior.who===who&&prior.project===project&&
    (prior.to===url||prior.from===url||prior.retired?.includes(url)),'unrelated registration');
   if(prior.to===link.url){
-   assert(prior.successor===successor,'different successor');
+   if(prior.successor!==successor){
+    // verifySuccession has independently matched the new user-confirmed
+    // title. Reuse only a delivered declaration of this installed office.
+    const sent=readDb(r.path,db=>db.prepare("select original,digest from sent where sender=? and recipient=? and job='DEV-033' and subject=?").all(who,reviewer,'件名　通常交代届　'+prior.successor));
+    assert(sent.length===1&&hash(sent[0].original)===sent[0].digest&&
+     handoverClaim(sent[0].original)===prior.to&&expectedOffice===prior.operation,'different successor');
+   }
    return {active:prior};
   }
  }

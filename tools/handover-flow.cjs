@@ -1,4 +1,4 @@
-// handover-reviewed d12114dd361922ab8f3e11f60aaafda4416cd7e254b6e19c3ae65a1de2b2873a
+// handover-reviewed 07c0f9ca36d955d474f593b57ab9382df794bf61bf260c722b0287899fa4c4b8
 // Loaded from the same verified commit as turn-call. Every observation comes
 // from the host. Nothing here accepts a task, a receipt or a chat as a permit.
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -359,4 +359,20 @@ module.exports.publication=async function publication({turn,state,reopen,key,lim
   }
  }
  return {status:'waiting',key,attempts:limit,retry:false,canAskCommand:false};
+};
+
+// Only choose a new connection. checkOffice must verify the installed holder
+// against the live sealed database again, both on begin and on dispatch.
+module.exports.businessOrigin=function(state,data){
+ const {binding:b,origin:o,context:c,message}=state.options;
+ if(!state.brief||state.command!=='other'||data.authorized!==true||state.handover?.uncertain||
+    taskContext(state.options)||o.kind!=='manual'||o.designatedOwner!==b.who||!direct.test(o.conversationUrl)||
+    o.appointment||o.test||o.stopped||o.revoked||c.readOnly||c.stop||c.quoted||c.inEnvelope||c.awaitingNumber||
+    b.titleHint||directory.isReply(message)||/^(通常交代届|後継URL補足|組織図の事前通知)/u.test(data.subject)||
+    /^(?:一括)?交代照合　/m.test(data.body))return;
+ if(!o.succession)return currentOwner(state)||o.acting===true&&b.pending===true&&b.url!==o.conversationUrl?o:undefined;
+ if(o.acting||!b.pending||b.url===o.conversationUrl||o.succession.ownerId!==b.ownerId||
+    o.succession.from&&o.succession.from!==b.url)return;
+ const {succession,...source}=o;
+ return {...source,acting:true};
 };

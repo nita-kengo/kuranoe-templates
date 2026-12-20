@@ -73,6 +73,12 @@ function linkPreview(s,cx,ix,tree){
   assert(!key,'existing declaration');
   const existing=cx.prepare("select key from sent where job='DEV-033' and sender=? and recipient=? and (subject=? or instr(original,?)>0 or instr(original,?)>0) order by seq desc limit 1")
    .get(owner,dest,'件名　通常交代届　'+successor,'「'+successor+'」へ交代','\n後継スレ　'+successor+'\n');
+  // A title correction on the same successor must not allocate another key.
+  if(!existing&&s.source?.conversationUrl&&s.source.conversationUrl!==d.url){
+   const prior=cx.prepare("select key,original,digest from sent where job='DEV-033' and sender=? and recipient=? and subject like '件名　通常交代届　%' order by seq desc limit 1").get(owner,dest);
+   if(prior&&hash(prior.original)===prior.digest&&prior.original.split('\n').at(-1)==='後継直通URL　'+s.source.conversationUrl)
+    return {status:'existing',key:prior.key,request:null};
+  }
   if(existing)return {status:'existing',key:existing.key,request:null};
  }else{
   const m=cx.prepare("select m.*,r.recipient from mail m join route r using(key) where m.key=? and m.job='DEV-033' and m.sender=? and r.recipient=? and r.direction=? and m.source='direct'")
@@ -88,6 +94,61 @@ function linkPreview(s,cx,ix,tree){
  }
  return prepareLink(ix,tree,details);
 }
+// Rebuild from immutable, routed originals and monthly history. This projection
+// never grants publication or delivery. The existing paired verifier owns both.
+export function directoryWork(cx,who,ix,tree){
+ const board='取締役会',lead='開発統括',work=[];
+ const rows=cx.prepare(`select m.key,m.subject,m.original,m.sender,m.digest,r.direction,r.recipient,h.month
+  from mail m join route r using(key) left join history h on h.key=m.key and h.recipient=r.recipient
+  where m.job='DEV-033' and m.source='direct' and
+   (m.subject like '件名　通常交代届　%' or m.subject like '件名　後継URL補足　%' or
+    instr(m.original,char(10)||'交代照合　') or instr(m.original,char(10)||'一括交代照合　'))
+  order by m.seq`).all();
+ const notices=new Map(),extra=new Map(),published=new Map();
+ for(const line of tree.split('\n')){
+  const [,key,detail]=line.split('　');
+  if(key&&detail)published.set(key,detail);
+ }
+ for(const m of rows){
+  assert(hash(m.original)===m.digest);
+  if(m.subject.startsWith('件名　後継URL補足　'))extra.set(m.subject.split('　')[2],m);
+  if(![board,lead].includes(m.sender)||m.recipient!==(m.sender===board?lead:board))continue;
+  for(const line of m.original.split('\n')){
+   const [kind,name,keys,from,to,...rest]=line.split('　');
+   if(!['交代照合','一括交代照合'].includes(kind)||!keys||m.sender!==(name===board?lead:board))continue;
+   const offset=kind==='交代照合'?0:1;
+   for(const key of keys.split(','))notices.set(key,{name,from,to,m,version:Number(rest[offset]),base:rest[offset+1],target:rest[offset+2]});
+  }
+ }
+ for(const m of rows){
+  if(!m.subject.startsWith('件名　通常交代届　'))continue;
+  const owner=m.sender,reviewer=owner===board?lead:board,key=m.key;
+  if(m.recipient!==reviewer||who!==owner&&who!==reviewer)continue;
+  const d=ix.departments.find(x=>x.name===owner),detail=published.get(key);
+  const supplement=extra.get(key),n=notices.get(key);
+  const claim=(supplement??m).original.split('\n').find(x=>x.startsWith('後継直通URL　'))?.split('　')[1];
+  if(d&&!d.handoverPending&&detail?.startsWith(owner+'の後継URLを確認中。')&&
+     detail.includes('旧URL `')&&!detail.includes('`'+d.url+'`'))continue;
+  const middle=detail?.startsWith(owner+'の中間の交代。');
+  const done=detail?.startsWith(owner+'の担当スレを交代。');
+  if(d&&!d.handoverPending&&(middle||done&&(!claim||claim===d.url||tree.includes('旧URL `'+claim+'`'))))continue;
+  if(d?.handoverPending&&d.handoverPending.key!==key&&(middle||done))continue;
+  let stage,actor=reviewer;
+  if(!d||d.frozen||d.retirement||ix.operation||done||supplement&&(supplement.sender!==owner||supplement.recipient!==reviewer))stage='照合保留';
+  else if(who===reviewer&&(!m.month||supplement&&!supplement.month))stage='届出受領';
+  else if(n&&n.name===owner&&n.to!=='確認中'){
+   actor=board;
+   if(n.version!==Number(ix.org_version)+1||n.base!==ix.org_sha256||n.from!==d.url||claim&&claim!==n.to)stage='通知再照合';
+   else if(who===board&&owner===board&&!n.m.month)stage='事前通知受領';
+   else stage='両台帳照合・公開・再読';
+  }else if(d.handoverPending?.key===key||n?.to==='確認中'&&detail)stage='後継URL再照合';
+  else if(n)stage='通知再照合';
+  else stage='独立照合・事前通知';
+  work.push({key,owner,reviewer,actor,stage,...(n?{notice:n.m.key,...(who===board?{target:n.target}:{})}:{}),...(supplement?{supplement:supplement.key}:{})});
+ }
+ return work;
+}
+
 function boardReview(s,cx,prior,history){
  assert.equal(s.who,'取締役会');
  const ix=get(s.projection??s.base.path),tree=readFileSync(s.tree.path,'utf8');
@@ -303,6 +364,22 @@ export async function view(s){
   }
   if(token)result.token=token;
   if(board)result.board=board;
+  if(['check','next','board','resume'].includes(s.purpose)&&!retiredOffice(s.who)){
+   const ix=get(base.path);
+   if(ix.lanes&&!ix.operation&&ix.org_sha256===tree.sha256&&Number(ix.org_version)===tree.version){
+    const roster=readFileSync(tree.path,'utf8');
+    const work=directoryWork(cx,s.who,ix,roster);
+    if(s.who==='取締役会'){
+     verifyRoster(ix,roster);
+     result.directoryReadback={version:tree.version,sha256:tree.sha256};
+    }
+    if(work.length){
+     if(s.who!=='取締役会')verifyRoster(ix,roster);
+     result.directoryWork=work;
+     if(board){board.directoryWork=work;board.noChange=false}
+    }
+   }
+  }
   if(s.purpose==='resume'){
    const ix=get(base.path),owner=ix.departments.find(d=>d.name===s.who);
    const dest=s.who==='取締役会'?'開発統括':'取締役会';

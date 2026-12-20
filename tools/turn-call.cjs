@@ -474,7 +474,48 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     if(issue)return turn.directoryPermit(data,context.stamp,message);
     return turn.postStep(data,state.seen,context.stamp,message);
    }
+   if(step==='publishHandover'){
+    const {origin:o,binding:b,context:c}=state.options,change=data.change;
+    const stop={status:'review',executed:false,retry:false};
+    if(b.who!=='取締役会'||o.designatedOwner!==b.who||o.kind!=='manual'||o.test||o.revoked||o.stopped||
+       o.succession||o.appointment||state.taskNotice||state.brief||b.titleHint||state.handover?.uncertain||
+       c.stop||c.readOnly||c.quoted||c.awaitingNumber||c.inEnvelope||session.proof().closed||
+       !(state.command==='next'||state.command==='other'&&data.authorized===true)||
+       !change?.to||!change.key||state.view.pending||state.view.status!=='checked'||state.view.alerts?.fresh?.length||
+       (o.acting?change.name!==b.who||change.to!==o.conversationUrl:change.name===b.who||o.conversationUrl!==b.url))return stop;
+    const current=await turn.inspect('check');
+    const matches=current.directoryWork?.filter(w=>w.key===change.key&&w.owner===change.name&&
+     w.actor===b.who&&w.stage==='両台帳照合・公開・再読'&&w.notice);
+    if(current.status!=='checked'||current.pending||current.incomplete?.length||matches?.length!==1)return stop;
+    const notice=matches[0].notice;
+    state.writing=step;save();writing=true;
+    const r=await turn.syncDirectory({publish:true,handover:{change,notice}});
+    if(r.status!=='verified')return fault(step,r);
+    if(o.acting){
+     delete o.acting;delete b.pending;b.url=o.conversationUrl;
+    }
+    await connect();
+    const check=inspect(session.view);
+    if(check.status!=='checked'||check.directoryWork?.some(w=>w.key===change.key)||
+       !check.directoryReadback||check.directoryReadback.version!==r.version||
+       check.directoryReadback.sha256!==matches[0].target)return fault(step,{status:'reconcile',operation:r.operation});
+    delete state.writing;writing=false;
+    return {status:'verified',key:change.key,notice,version:r.version,check};
+   }
    if(step==='issue'){
+    if(state.brief){
+     const origin=flow?.businessOrigin?.(state,data);
+     if(!origin||session.proof().closed||state.view?.status!=='checked'||state.view.incomplete?.length||
+        state.view.alerts?.fresh?.length)return {status:'stopped',step,retry:false,diagnostic:'business_origin'};
+     const options={...state.options,origin};
+     const fresh=await open({tools,repo,revision,...options,effort});
+     const live=await fresh.begin(options.message,options.context,undefined,state.seen,true);
+     if(live.version!==state.version||live.view.command!=='other'||live.view.status!=='checked'||
+        live.proof().cursor!==state.cursor||live.proof().closed||live.view.alerts?.fresh?.length||
+        live.view.incomplete?.length)return {status:'review',step,retry:false,executed:false};
+     turn=fresh;session=live;state.options=options;state.brief=false;
+     inspect(live.view);
+    }
     const {origin,context,binding}=state.options;
     const {ref,to,subject,body,progress,recover}=data;
     const replies=data[batchProof];
@@ -482,7 +523,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
      return {status:'stopped',step,retry:false};
     const allowed=state.command==='other'&&data.authorized===true||
      state.command==='next'&&session.proof().owner&&(!state.view.pending||session.proof().processed);
-    if(!allowed||context.quoted||context.inEnvelope||context.awaitingNumber||state.brief||origin.kind!=='manual'||
+    if(!allowed||context.stop||context.readOnly||origin.revoked||context.quoted||context.inEnvelope||context.awaitingNumber||state.brief||origin.kind!=='manual'||
        !origin.conversationUrl||origin.designatedOwner!==binding.who||origin.succession||origin.appointment||
        origin.stopped||origin.test||!ref||!subject||!body||!to||progress===null||state.view.status!=='checked'||
        state.view.incomplete?.length||state.view.alerts?.fresh?.length||session.proof().closed)
@@ -817,7 +858,7 @@ SOURCE`;
    return result;
   }catch{return {status:'unconfirmed',stage:'adapter'}}
  }
- return {use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ return {use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),publishHandover:data=>run('publishHandover',copy(data)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   priorityOpen:data=>run('priorityOpen',copy(data??{})),priorityReceive:data=>run('priorityReceive',copy(data??{})),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   completeHandover:review=>run('completeHandover',review),

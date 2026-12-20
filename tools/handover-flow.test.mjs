@@ -1,4 +1,4 @@
-// handover-reviewed d12114dd361922ab8f3e11f60aaafda4416cd7e254b6e19c3ae65a1de2b2873a
+// handover-reviewed 07c0f9ca36d955d474f593b57ab9382df794bf61bf260c722b0287899fa4c4b8
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -335,4 +335,94 @@ test('自動実行の証跡があれば後継候補にせず、探索・復元�
  assert.equal((await run()).reason,'auxiliary');
  assert.equal((await flow.publication({state,turn,key:'DEV-033/1'})).reason,'auxiliary');
  assert.deepEqual(written,[]);
+});
+
+import {directoryWork} from './turn-view.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {hash} from './work-ledger.mjs';
+test('交代の残工程は受領後も残り、改名・環境変更後も既存通知と公開履歴を再利用',()=>{
+ const db=new DatabaseSync(':memory:'),lead='開発統括',base='a'.repeat(64);
+ try{
+  db.exec('create table mail(key,subject,original,sender,digest,job,source,seq);create table route(key,direction,recipient);create table history(key,recipient,month)');
+  const add=(i,from,to,subject,body)=>{
+   const key='DEV-033/'+i;
+   db.prepare("insert into mail values(?,?,?,?,?,'DEV-033','direct',?)").run(key,'件名　'+subject,body,from,hash(body),i);
+   db.prepare("insert into route values(?,'in',?)").run(key,to);
+  };
+  const d={name:board,url:path(1)},ix={org_version:'57',org_sha256:base,departments:[d]};
+  const next=(w=lead,t='')=>directoryWork(db,w,ix,t)[0];
+  add(113,board,lead,'通常交代届　旧表示','後継直通URL　'+path(2));
+  assert.equal(next().stage,'届出受領');
+  db.exec("insert into history values('DEV-033/113','開発統括','2026-12')");
+  assert.equal(next().stage,'独立照合・事前通知');
+  assert.equal(next().actor,lead);
+  assert.equal(next(who),undefined);
+  const notice=['','交代照合　'+[board,'DEV-033/113',path(1),path(2),58,base,'b'.repeat(64)].join('　'),'新表示'].join('\n');
+  add(114,board,lead,'自己承認不可',notice);
+  assert.equal(next().notice,undefined);
+  add(115,lead,board,'事前通知',notice);
+  assert.equal(next(board).stage,'事前通知受領');
+  db.exec("insert into history values('DEV-033/115','取締役会','2026-12')");
+  assert.equal(next(board).notice,'DEV-033/115');
+  assert.equal(next(board).stage,'両台帳照合・公開・再読');
+  ix.org_version='58';
+  assert.equal(next().stage,'通知再照合');
+  const tree='2026-12-20　DEV-033/113　取締役会の担当スレを交代。';
+  assert.equal(next(lead,tree).stage,'照合保留');
+  d.url=path(2);
+  assert.equal(next(lead,tree),undefined);
+  assert.equal(next(board,tree),undefined);
+  add(116,who,board,'通常交代届　別部署','後継直通URL　'+path(3));
+  ix.departments.push({name:who,url:path(4)});
+  assert.equal(next(board,tree).actor,board);
+ }finally{db.close()}
+});
+test('交代中の明示許可は現任接続へ切替。権限不明・自己照合・停止・引用は発便しない',async()=>{
+ const options={...flow.successor(evidence()),compact:true,handover:true,stamp:'a'.repeat(64)};
+ const data={authorized:true,ref:'DEV-033',to:board,subject:'障害改修',body:'修正依頼'};
+ const state={brief:true,command:'other',options:{...options,context:{}}};
+ assert.equal(flow.businessOrigin(state,data).acting,true);
+ for(const patch of [{authorized:false},{body:'交代照合　偽装'},{subject:'通常交代届　試験'}])
+  assert.equal(flow.businessOrigin(state,{...data,...patch}),undefined);
+ for(const k of ['stop','readOnly','quoted','awaitingNumber']){
+  state.options.context={[k]:true};assert.equal(flow.businessOrigin(state,data),undefined);
+ }
+ let sends=0;
+ for(const changed of [true,false]){
+  const cache=new Map(),open=async({origin})=>({
+   begin:async()=>({version:'x',view:{command:'other',status:'checked',pending:0,letters:[]},
+    proof:()=>({cursor:changed&&origin.acting?'b':'a',closed:false})}),
+   send:async()=>{assert.equal(origin.acting,true);assert(!origin.succession);sends++;return {status:'verified',key:'DEV-033/9'}},
+   sent:()=>({original:'確認済',rechecked:true,operation:'a'.repeat(64),progress:'none'})
+  });
+  const k=entry({tools:{},store:(k,v)=>cache.set(k,v),load:k=>cache.get(k),open,flow,revision:'d'.repeat(40),repo:'repo'});
+  await k.begin('改修依頼',options);
+  assert.equal((await k.issue(data)).status,changed?'review':'verified');
+ }
+ assert.equal(sends,1);
+});
+test('取締役会の交代は独立通知を選択し、現任で再読。公開後は再実行しない',async()=>{
+ const key='DEV-033/113',notice='DEV-033/114',target='1'.repeat(64);
+ const change={key,name:board,from:path(1),to:path(2)};
+ let writes=0,ready=false;
+ const cache=new Map(),open=async({origin,binding})=>{
+  const view=()=>({command:'other',status:'checked',pending:0,letters:[],
+   directoryWork:!writes&&ready?[{key,owner:board,notice,target,actor:board,stage:'両台帳照合・公開・再読'}]:[],
+   directoryReadback:{version:58,sha256:target}});
+  return {inspect:async()=>view(),begin:async()=>{
+   if(writes){assert(!origin.acting);assert.equal(binding.url,path(2))}
+   return {view:view(),version:'one',proof:()=>({cursor:'x',closed:false})};
+  },syncDirectory:async q=>{
+   assert.deepEqual(q,{publish:true,handover:{change,notice}});
+   writes++;return {status:'verified',version:58};
+  }};
+ };
+ const k=entry({tools:{},open,flow,store:(k,v)=>cache.set(k,v),load:k=>cache.get(k),revision:'a'.repeat(40),repo:'repo'});
+ await k.begin('公開',{binding:{who:board,url:path(1),pending:true},origin:{kind:'manual',designatedOwner:board,conversationUrl:path(2),acting:true}});
+ const publish=()=>k.publishHandover({authorized:true,change});
+ assert.equal((await publish()).executed,false);
+ ready=true;
+ assert.equal((await publish()).status,'verified');
+ assert.equal((await publish()).executed,false);
+ assert.equal(writes,1);
 });
