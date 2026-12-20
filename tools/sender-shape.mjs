@@ -1,5 +1,6 @@
 // A schema change does not authorize sender numbering. During legacy operation
 // both ledger shapes are valid, but no sender-specific record may exist yet.
+import recordInput from './record-input.cjs';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {existsSync,lstatSync} from 'node:fs';
@@ -16,7 +17,8 @@ function expected(){
  return schema;
 }
 export function ledgerShape(db){
- assert(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' OR name='mail_next'").get(),'unfinished migration or trigger');
+ recordInput.checkGuards(db);
+ assert(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='mail_next'").get(),'unfinished migration or trigger');
  const objects=senderObjects(db),modern=objects.length>0;
  assert.deepEqual(objects,modern?expected():[],'unknown sender schema');
  const cols=db.prepare('PRAGMA table_xinfo(mail)').all();

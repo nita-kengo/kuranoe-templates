@@ -1,5 +1,6 @@
 // The shared account does not authenticate individual chats. Confirm the operator
 // from the user's assignment independently of all message payloads.
+import recordInput from './record-input.cjs';
 import {waitingForBoard,retiredUrl} from './workspace.mjs';
 import {patch,remember} from './ledger-delta.mjs';
 import {DatabaseSync} from 'node:sqlite';
@@ -137,7 +138,7 @@ function checkSenderArchive(db,d,mode,archive){
  }
  assert(archive&&!retiredOffice(d.name),'unexpected sender tables');
  assert.deepEqual(tables,archive.tables,'unknown sender schema');
- assert(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger'").get(),'unexpected sender trigger');
+ recordInput.checkGuards(db);
  const indexes=db.prepare('PRAGMA index_list(mail)').all();
  const columns=i=>db.prepare('SELECT name FROM pragma_index_info(?) ORDER BY seqno').all(i.name).map(x=>x.name).join(',');
  assert(indexes.length===2&&indexes.some(i=>i.origin==='pk'&&columns(i)==='key')&&

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createHash} from 'node:crypto';
 import source from './task-origin.cjs';
+import {currentRows} from './workspace.mjs';
 const id=n=>'aaaaaaaa-1111-2222-3333-'+String(n).padStart(12,'0');
 const url=n=>'https://chatgpt.com/c/'+id(n);
 function fixture(){
@@ -39,4 +40,17 @@ test('実行元と予約・正本の照合不成立時には宛先を一切返�
   x=>x.index.departments[0].frozen=true,x=>x.tree+=' drift',x=>x.index.taskRegistry.tasks=[]]){
   const x=fixture();mutate(x);assert.throws(()=>source.resolveParent(x));
  }
+});
+
+test('手動付属運用は独立登録と巡回を拒み、タスク権限を付与しない',()=>{
+ const name='◎【研究部会】段階的推論エンジン運用1';
+ const x=fixture();
+ assert.equal(source.isManualOperation(name),true);
+ assert.equal(source.isAuxiliary(name,url(7)),true);
+ assert.equal(source.isAuxiliary('任意の付属運用',url(8),{kind:'manual-operation'}),true);
+ assert.equal(source.isAuxiliary('段階的推論エンジン開発2',url(9)),false);
+ assert.equal(source.isManualOperation('試験室',{kind:'scheduled'}),false);
+ assert.deepEqual(currentRows(x.tree+'  - 付属運用（独立部署外）：['+name+']('+url(7)+')\n'),[[x.data.owner,url(1)]]);
+ x.origin.kind='manual-operation';
+ assert.throws(()=>source.resolveParent(x));
 });

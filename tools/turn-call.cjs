@@ -2,6 +2,7 @@
 // the caller. No envelope, display result or checkpoint is a write permit.
 module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,chatPost}){
  const directory=typeof directoryText==='undefined'?require('./directory-text.cjs'):directoryText;
+ const inputGuard=typeof recordInput==='undefined'?require('./record-input.cjs'):recordInput;
  const slot='kuranoe.turn';
  const copy=x=>JSON.parse(JSON.stringify(x));
  const same=(x,y)=>JSON.stringify(x)===JSON.stringify(y);
@@ -271,6 +272,12 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    if(!saved||saved.revision!==revision||saved.closed||saved.blocked||saved.writing||state&&!same(saved,state))
     return {status:'stopped',step,retry:false,detail:'最新の担当・版・未確定操作を照合して開始'};
    if(saved.taskNotice&&!['end','after'].includes(step))return {status:'stopped',step,retry:false};
+   // Only a pure input check; no authority or cursor is granted. A corrected
+   // request must still pass all the ordinary classification and version gates.
+   if(saved.command==='next'&&saved.view?.status==='checked'&&['record','receive'].includes(step)){
+    const invalid=inputGuard.check(step==='record'?data:data?.records??[],{nonempty:step==='record'});
+    if(invalid)return {...invalid,step};
+   }
    if((step==='send'||step==='issue')&&open.retiredRecipient?.(step==='issue'?data.to:data[1]))
     return {status:'stopped',step,retry:false,diagnostic:'retired_recipient',detail:'ThreadDeck は廃止済み。全宛先に未送信'};
    active=true;
@@ -510,6 +517,9 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     return {status:'stopped',step,retry:false,detail:'分類・未受領便を確認'};
    state.writing=step;save();writing=true;
    const r=step==='receive'?await session.receive(data):step==='record'?await session.record(data):await turn.send(...data);
+   if(r.status==='invalid_input'&&r.executed===false){
+    delete state.writing;writing=false;return {...r,step};
+   }
    if(r.status!=='verified')return fault(step,r);
    const receipt=step==='send'?turn.sent(r.key):r;
    if(!/^[a-f0-9]{64}$/.test(receipt?.operation)||

@@ -1,5 +1,6 @@
 // A new office owns its initial file. No remote operations and no in-place
 // upgrades. An existing file always needs its original identity and history.
+import recordInput from './record-input.cjs';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {basename,dirname,join} from 'node:path';
@@ -25,7 +26,7 @@ export function checkInitialSchema(db,ix){
  assert(indexes.length===2&&indexes.some(i=>i.origin==='pk'&&columns(i)==='key')&&
   indexes.some(i=>i.name==='mail_job_sender_seq'&&!i.unique&&!i.partial&&columns(i)==='job,sender,seq'),
   'unmigrated initial mail');
- assert(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger'").get(),'unknown initial trigger');
+ recordInput.checkGuards(db,'unknown initial trigger: 案件記録制約の定義が不一致');
  assert(!db.prepare('SELECT 1 FROM sender_delivery UNION ALL SELECT 1 FROM sender_deferred_progress LIMIT 1').get(),
   'unregistered sender activity');
 }

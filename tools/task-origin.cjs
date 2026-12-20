@@ -23,10 +23,15 @@ const conversation=v=>typeof v==='string'?(v.match(/(?:^|\/c\/)([a-f0-9-]{36})(?
 const sha=s=>require('node:crypto').createHash('sha256').update(s).digest('hex');
 const nonempty=x=>typeof x==='string'&&x.length>0&&x.length<=256&&x.trim()===x&&!/[\x00-\x1f]/u.test(x);
 const need=v=>{if(!v)throw Error('task origin or current owner unverified')};
+// Explicitly approved manual operation desks are not task executions.
+const manualOperationNames=new Set(['◎【研究部会】段階的推論エンジン運用1']);
+function isManualOperation(name,metadata){
+ return manualOperationNames.has(name)||metadata?.kind==='manual-operation';
+}
 function isAuxiliary(name,url,metadata,registry){
  if(name&&typeof name==='object'){metadata=name;url=name.url;name=name.name}
  const m=metadata||{};
- if(name===retiredMonitor||m.automatic===true||m.generated===true||m.kind==='scheduled'||
+ if(isManualOperation(name,m)||name===retiredMonitor||m.automatic===true||m.generated===true||m.kind==='scheduled'||
     m.kind==='automatic'||m.kind==='generated'||m.auxiliary===true||m.automation===true||
     m.generatedByTask===true||m.origin?.kind==='scheduled'||m.threadMode==='generated'||
     (m.taskId&&m.runId)||m.taskOrigin?.taskId)return true;
@@ -116,7 +121,7 @@ function capture({index,tree,owner,ownerId,automation,taskId}){
  need(automation?.id===taskId&&automation.is_enabled===true&&nonempty(automation.conversation_id));
  return register({index,tree,registration:{taskId,owner,ownerId,notificationId:automation.conversation_id}});
 }
-module.exports={isAuxiliary,register,capture,resolveParent,validate};
+module.exports={isAuxiliary,isManualOperation,register,capture,resolveParent,validate};
 if(typeof require==='function'&&require.main===module){
  const {action,...data}=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
  need(action==='capture'||action==='resolveParent');

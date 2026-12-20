@@ -76,6 +76,7 @@ function candidateCode(id){
 }
 export function verifyRoster(ix,tree){
  const ds=ix.departments;
+ assert(!ds.some(d=>tasks.isManualOperation(d.name,d)),'manual operation is not an independent department');
  directorySenders(ix);
  for(const k of ['name','url','file','library_file_id'])assert(ds.every(d=>d[k])&&new Set(ds.map(d=>d[k])).size===ds.length,'duplicate or missing '+k);
  assert(ds.every(d=>d.file===filename(d.name))&&sameDirectory(ix,tree)&&matchesRoster(ix,tree,linkMap(ix,tree)),'inconsistent active roster');

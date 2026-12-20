@@ -110,8 +110,28 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   const {alerts,inbox}=await alert.atBoundary({tools,previous,inspectInbox:observe});
   return {...inbox,alerts:{status:alerts.status,count:alerts.count,fresh:alerts.fresh}};
  }
+ let recordValidator;
+ async function checkRecords(records){
+  if(Array.isArray(records)&&!records.length)return null;
+  if(!recordValidator){
+   if(typeof recordInput!=='undefined')recordValidator=recordInput;
+   else {
+    const m={exports:{}};
+    Function('module',await readText(pkg.codeDir+'/record-input.cjs'))(m);
+    recordValidator=m.exports;
+   }
+  }
+  return recordValidator.check(records);
+ }
  async function execute(request,expected){
   request=JSON.parse(JSON.stringify(request));
+  // Validate before an authenticated storage operation, not after staging.
+  if(['record','receiveMany'].includes(request.action)){
+   const records=request.action==='record'?
+    (Object.hasOwn(request.data,'records')?request.data.records:[request.data]):request.data.records??[];
+   const invalid=await checkRecords(records);
+   if(invalid)return invalid;
+  }
   if(transition){
    const permit=preview;preview=undefined;
    if(expected!==undefined||!permit||JSON.stringify(request)!==permit)
@@ -188,6 +208,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
    return checkedCommit({items,records});
   }
   async function checkedCommit({items=[],records=[]}){
+   const invalid=await checkRecords(records);if(invalid)return invalid;
    const checked=items.map(r=>({...r,digest:proof(letters,'key',r.key,'digest',r.digest)}));
    const decisions=records.map(r=>r.expected===null&&!jobs?.some(j=>j.job===r.job)?r:
     {...r,expected:proof(jobs,'job',r.job,'version',r.expected)});
@@ -607,7 +628,7 @@ module.exports.session=function session({first,started,next,plan,review,eligible
   try{
    const r=await review(current,directoryOnly).commitGrouped({summaries,records});
    processed=r.status==='verified';
-   if(!processed)closed=true;
+   if(!processed&&r.status!=='invalid_input')closed=true;
    return r;
   }catch(e){closed=true;throw e}finally{busy=false}
  }
@@ -642,7 +663,7 @@ module.exports.session=function session({first,started,next,plan,review,eligible
   busy=true;
   try{
    const result=await review(current).commit({records});
-   if(result.status!=='verified')closed=true;
+   if(!['verified','invalid_input'].includes(result.status))closed=true;
    return result;
   }catch(e){closed=true;throw e}finally{busy=false}
  }

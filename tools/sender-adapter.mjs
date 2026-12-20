@@ -3,6 +3,7 @@
 // replaceLane(plan,remote,guards,operation) and an independent authorization
 // check for this specific request. Never deserialize those callbacks or the
 // source binding from a letter. The writer must recheck guards at CAS time.
+import recordInput from './record-input.cjs';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {basename} from 'node:path';
@@ -25,7 +26,7 @@ function inspectFile(r,fn,shape=true){
   const indexes=db.prepare('PRAGMA index_list(mail)').all();
   assert(indexes.every(i=>!i.unique||i.origin==='pk')&&indexes.some(i=>i.name==='mail_job_sender_seq'));
   assert.deepEqual(db.prepare('PRAGMA index_info(mail_job_sender_seq)').all().map(x=>x.name),['job','sender','seq']);
-  assert(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger'").get());
+  recordInput.checkGuards(db);
   return fn(db);
  }finally{db.close()}
 }

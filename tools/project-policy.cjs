@@ -106,14 +106,14 @@ function compile(source){
   priorityReceipt:{rule:'R12',command:'other',scope:'one-owned-letter',requires:['usefulness','urgency']},
   permissions:{series:'series',help:'read',directory:'directory',overview:'read',next:'owner',other:'notify',selection:'notify'},stop:'正本参照',resume:'検証済み同版一式'};
  const cards=Object.fromEntries([...new Set(scopes)].filter(s=>s!=='常時').map(s=>[s,rulesFor(s)]));
- const runtime=Object.fromEntries(['project-policy.cjs','directory-text.cjs','turn-call.cjs','turn.cjs','turn-view.mjs','thread-inbox.mjs','ledger-host.cjs']
+ const runtime=Object.fromEntries(['project-policy.cjs','directory-text.cjs','turn-call.cjs','turn.cjs','record-input.cjs','turn-view.mjs','thread-inbox.mjs','ledger-host.cjs']
   .map(file=>[file,sha(fs.readFileSync(path.join(__dirname,file)))]));
  const hashes={source:sha(source),runtime,prompt:sha(prompt),
   program:sha(JSON.stringify(program)),cards:sha(JSON.stringify(cards)),trace:sha(JSON.stringify(trace))};
  return {version:sha(JSON.stringify(hashes)),hashes,stamp,prompt,cards,program,trace};
 }
 const GRAMMAR={
- "R02": "8c52ffcf014058f679ff6f3c8f22dd85632048d8fc39f1ea1bdb5938bdedb521",
+ "R02": "aee21d38d7d5b69c4ae1ce96cb0bfca3845c39b1154a5dd837bbb5af881dfb2a",
  'R21':'0a9cf4522750d455928cc31005997db471439718ace376bf92dfae95e7a32379',
  'R22':'1034f409b5f3022903b5ce2bdc608aaa5ea9a1b38752e9b51a2a8005ec48cb2e',
 

@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import {aliases,buildIndex,overview} from './thread-inbox.mjs';
 import {parseKey} from './sender-id.mjs';
 import origin from './task-origin.cjs';
+import recordInput from './record-input.cjs';
 // Historical evidence remains readable. Only principal departments may act.
 export const auxiliaryOffice=(d,registry)=>origin.isAuxiliary(d.name,d.url,d,registry);
 export function requireOffice(name,url,metadata,registry){
@@ -51,6 +52,10 @@ CREATE VIEW IF NOT EXISTS sent AS
 CREATE INDEX IF NOT EXISTS journal_job ON journal(job);
 CREATE INDEX IF NOT EXISTS monthly ON receipts(month);
 `;
+function requireRecordFields(records){
+ const error=recordInput.check(records,{nonempty:true});
+ if(error)throw Error('記録入力不備 '+error.errors.map(e=>e.index+':'+e.field+':'+e.code).join(','));
+}
 // Statements are bound to one connection. Do not cache rows or authority.
 const prepared=new WeakMap();
 export function statement(db,sql){
@@ -66,10 +71,11 @@ const run=(db,q,...p)=>statement(db,q).run(...p);
 const open=(p,owner,create=false,readOnly=false)=>{
  if(!readOnly)requireOffice(owner);
  if(!create)assert(existsSync(p),'missing ledger');
+ const fresh=create&&!existsSync(p);
  const db=new DatabaseSync(p,{readOnly});
  try{
  db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000; PRAGMA trusted_schema=OFF;');
- if(create){db.exec(schema);run(db,'INSERT OR IGNORE INTO identity VALUES(?,?)',hash(owner).slice(0,16),owner)}
+ if(create){db.exec(schema);run(db,'INSERT OR IGNORE INTO identity VALUES(?,?)',hash(owner).slice(0,16),owner);if(fresh)recordInput.installGuards(db)}
  assert.deepEqual(rows(db,'SELECT id,owner FROM identity').map(x=>[x.id,x.owner]),[[hash(owner).slice(0,16),owner]],'owner mismatch');
  return db;
  }catch(e){db.close();throw e}
@@ -276,7 +282,7 @@ export function bind(owner,path,verifiedNames=[],source) {
  const me=(f,ro=false)=>{if(!ro)authorized();const db=open(path,owner,false,ro);try{return ro?f(db):tx(db,()=>f(db))}finally{db.close()}};
  return Object.freeze({
   read:key=>me(db=>one(db,'SELECT * FROM mail WHERE key=?',key),true),
-  record(data){return me(db=>recordJob(db,owner,data,stamp()))},
+  record(data){requireRecordFields([data]);return me(db=>{recordInput.installGuards(db);return recordJob(db,owner,data,stamp())})},
   receive(key,summary,expectedDigest){
    assert(owner!=='ThreadDeck'&&summary?.trim()&&expectedDigest);
    return me(db=>accept(db,owner,key,summary,expectedDigest,stamp()));
@@ -285,7 +291,9 @@ export function bind(owner,path,verifiedNames=[],source) {
   batch(items,records){
    assert(owner!=='ThreadDeck'&&Array.isArray(items)&&Array.isArray(records)&&records.length);
    assert(new Set(records.map(r=>r.job)).size===records.length,'one decision per job');
+   requireRecordFields(records);
    return me(db=>{
+    recordInput.installGuards(db);
     for(const r of records){
      const prior=one(db,'SELECT * FROM jobs WHERE job=?',r.job);
      assert.equal(r.expected,jobVersion(prior),'stale job decision');

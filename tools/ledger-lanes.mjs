@@ -2,6 +2,7 @@
 // conditional replacement. The directory pins the first revision of each chain.
 // An integrity seal detects corruption; it is not an identity or authorization.
 import assert from 'node:assert/strict';
+import recordInput from './record-input.cjs';
 import {randomBytes} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,existsSync} from 'node:fs';
@@ -594,7 +595,9 @@ function progressPlan(s,r,k,p,prior){
  const active=x=>!['本人判断待ち','凍結'].includes(x?.state);
  const record={decision:row?.decision??null,next:row?.next_step??null,assignee:row?.assignee??s.who,
   hold:row?.hold_reason??null,resume:row?.resume_when??null,artifact:row?.artifact??null,...p};
- assert(record.assignee===s.who&&(!['確認待ち','保留','本人判断待ち'].includes(p.state)||record.hold&&record.resume));
+ assert(record.assignee===s.who);
+ const invalid=recordInput.check([record]);
+ if(invalid)throw Error('記録入力不備 '+invalid.errors.map(e=>e.field+':'+e.code).join(','));
  if(entry){
   const expected={text:p.text,fields:[record.state,...fields.map(f=>record[f])]};
   assert(prior&&entry.job===p.job&&entry.kind===p.kind&&entry.source==='owner'&&entry.original===json(expected),'event conflict');
