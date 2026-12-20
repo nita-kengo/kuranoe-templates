@@ -1,4 +1,4 @@
-// handover-reviewed 07c0f9ca36d955d474f593b57ab9382df794bf61bf260c722b0287899fa4c4b8
+// handover-reviewed 2366dae6806d96307e65dcffec301dff5c25cb4c33b4b229b662eecd5c20db78
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -425,4 +425,29 @@ test('取締役会の交代は独立通知を選択し、現任で再読。公�
  assert.equal((await publish()).status,'verified');
  assert.equal((await publish()).executed,false);
  assert.equal(writes,1);
+});
+
+test('推奨モデルは作業の難易度に合わせて表示し、切替完了文は新規の処理指示にしない',async()=>{
+ const cache=new Map(),open=async()=>({
+  begin:async()=>({version:'x',view:{command:'other',status:'checked',pending:0,letters:[]},
+   proof:()=>({cursor:'a',closed:false})})
+ });
+ const k=entry({tools:{},store:(k,v)=>cache.set(k,v),load:k=>cache.get(k),open,flow,revision:'d'.repeat(40),repo:'repo'});
+ assert.equal(k.modelRecommendation({command:'next'}).model,'Sol medium');
+ assert.equal(k.modelRecommendation({task:'investigation'}).model,'Astra 6.3 medium');
+ assert.equal(k.modelRecommendation({message:'全部署共通プログラムを改修'}).model,'Astra 6.3 high');
+ assert.equal(k.modelRecommendation({task:'%bad'}).model,'Sol medium');
+ assert.equal(k.modelRecommendation({view:{status:'checked',directoryWork:[{stage:'照合保留'}]}}).model,'Astra 6.3 medium');
+ for(const options of [{origin:{kind:'scheduled'}},{context:{quoted:true}},{context:{inEnvelope:true}},{origin:{test:true}},{context:{stop:true}},{message:'【自動連絡】'}])
+  assert.equal(k.modelRecommendation(options),null);
+ const opt={binding:{who,url:path(1)},origin:{kind:'manual',designatedOwner:who,conversationUrl:path(1)}};
+ const a=await k.begin('全部署共通プログラムの改修',opt);
+ assert.equal(a.modelRecommendation.model,'Astra 6.3 high');
+ const message=a.modelRecommendation.continuation.message;
+ const p=await import('./project-policy.cjs');
+ assert.equal(p.default.classify(p.default.current(),message,{who}), 'other');
+ const b=await k.begin(message,opt);
+ assert.equal(b.modelRecommendation.continuationRequested,true);
+ assert.equal(b.command,'other');
+ assert.equal(b.pending,0);
 });

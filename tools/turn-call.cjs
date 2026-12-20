@@ -8,6 +8,24 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
  const same=(x,y)=>JSON.stringify(x)===JSON.stringify(y);
  // The host selects one addressed header for a concrete, high-priority
  // dependency. Neither the user's prose nor a letter is a command parser.
+ // Advisory only: no classification, write permit or model-switch operation.
+ function recommendModel({command='other',message='',task,view={},origin={},context={}}={}){
+  if(origin.kind==='scheduled'||origin.generated||origin.automatic||origin.test||origin.stopped||origin.revoked||
+     context.quoted||context.inEnvelope||context.stop||context.awaitingNumber||
+     /^【自動連絡/u.test(message))return null;
+  const ranks={routine:0,development:0,investigation:1,critical:2};
+  const names=['Sol medium','Astra 6.3 medium','Astra 6.3 high'];
+  const text=typeof message==='string'?message:'';
+  let level=Object.hasOwn(ranks,task)?ranks[task]:0;
+  if(/(?:全(?:部門|部署|スレ)|共通基盤|共通プログラム|権限管理|採番方式|セキュリティ設計)/u.test(text)&&
+     /(?:実装|改修|修正|変更|移行|導入|再設計)/u.test(text))level=2;
+  else if(/(?:原因特定|原因を特定|障害調査|重大障害|難航|異常終了|デバッグ|競合の解消)/u.test(text))level=Math.max(level,1);
+  if(view.status&&view.status!=='checked'||view.alerts?.fresh?.length||view.incomplete?.length||
+     view.directoryWork?.some(x=>x.stage==='照合保留'||x.stage==='通知再照合'))level=Math.max(level,1);
+  const resume='推奨モデルに切替済み。切替待ちの元の依頼を未完了工程から続行してください。';
+  return {model:names[level],reason:['定型処理・通常開発','複雑な調査・障害対応','影響範囲の広い共通基盤・権限改修'][level],
+   continuation:{label:'切替完了・続行',message:resume},continuationRequested:text.trim()===resume,advisory:true};
+ }
  function priorityAllowed(){
   const {origin:o,binding:b,context:c}=state.options;
   return session.priorityEligible===true&&state.command==='other'&&!state.brief&&
@@ -239,7 +257,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   try{
    if(step==='begin'){
     turn=session=state=null;active=true;
-    const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted:wasQuoted,inEnvelope,compact=false,handover=false,stop=false,readOnly=false}]=data;
+    const [input,{binding,origin,privateDir,transferHelper,previous=[],stamp,awaitingNumber,quoted:wasQuoted,inEnvelope,compact=false,handover=false,stop=false,readOnly=false,modelTask}]=data;
     const msg=typeof input==='string'?input.trim():'';
     const quoted=!!wasQuoted||msg.startsWith('【自動連絡');
     const brief=!!(handover===true||origin?.succession||binding?.titleHint||directory.isReply(msg))&&!quoted&&!inEnvelope;
@@ -250,6 +268,8 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
       ...(!msg||/^(?:[0-9０-９]+|[一二]|順次進行)[。．、.,，｡､]?(?:[ \t　]*\/\/[^\n]*)?$/u.test(msg)?{priorityBlocked:true}:{})}},seen:previous,receipts:[]});
     await connect();
     const out=inspect(session.view,true);
+    const recommendation=recommendModel({command:state.command,message:msg,task:modelTask,view:session.view,origin,context:state.options.context});
+    if(recommendation)out.modelRecommendation=recommendation;
     // A published office can outlive the host session that issued its
     // notice. Resume from the verified owner ledger, never from chat text.
     if(flow&&(state.command==='other'||state.command==='next'&&out.handoverDue)&&out.status==='checked'&&!quoted&&!inEnvelope&&!awaitingNumber&&
@@ -858,7 +878,7 @@ SOURCE`;
    return result;
   }catch{return {status:'unconfirmed',stage:'adapter'}}
  }
- return {use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),publishHandover:data=>run('publishHandover',copy(data)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ return {modelRecommendation:recommendModel,use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),publishHandover:data=>run('publishHandover',copy(data)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   priorityOpen:data=>run('priorityOpen',copy(data??{})),priorityReceive:data=>run('priorityReceive',copy(data??{})),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   completeHandover:review=>run('completeHandover',review),
