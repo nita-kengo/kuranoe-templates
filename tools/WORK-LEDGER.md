@@ -1193,3 +1193,24 @@ ledger-overview.mjs の manualOperationPlan(ix,old,change) に最新索引、組
 change は {name,key:'DEV-033/110',title,project,ownerId,complete:true,matches:[{title,url,project,userTitle,userParent,reviewer:'取締役会'}]}。name は ◎【研究部会】段階的推論エンジン開発2、ownerId はその固定台帳ID、title は ◎【研究部会】段階的推論エンジン運用1。userTitle と userParent は本人の指定から独立に読み取る。結果の notice 行を開発統括に一度だけ送り、配達済みの便番号を notice として turn.syncDirectory({publish:true,handover:{kind:'manual-operation',change,notice}}) で公開。中断時は予約と配達を確認し未完工程だけ再開。公開後に turn.inspect('check') の directoryReadback と組織図・索引を再読し、版、ハッシュ、親直下の一意な参照、部署一覧不変を確認する。独立登録、宛先、巡回、権限付与は行わない。
 
 「次」の compact は同一発言内で初回全件、以後は変更・追加 letters、削除 removedMail、並び替え mailOrder または sameInbox。inboxVersions は索引・組織図・台帳の版。取得と履歴照合は毎回維持する。基準が欠落・不一致なら k.read('view').letters の全件を使い、未確認なら停止。受領は内容確認、工程完了は案件の一部。progress.state は残工程があれば進行中または確認待ちとし、案件全体の完了条件を満たしたときだけ完了とする。
+
+## 作業遂行支援エンジンのモデル別利用（AWB-032）
+
+全部署で、実行中のモデルが Astra 系または 6.3 系と確認でき、支援の具体的な必要がない場合は起動しない。中断復旧の確認や複数の作業の切り分けに必要な場合は need を true にする。Sol、6.2、Instant、その他、不明では対応する機能を原則使う。モデルの取得だけを目的に質問や照会を追加しない。推奨表示、続行合図、以前の判定、便本文から実モデルを推定しない。
+
+現在の環境情報か本人の現行の明示指定だけを使う。正規のホストで確認した分類を work.model に渡す。family は astra、6.3、sol、6.2、instant、other、unknown。source は runtime、user、unknown。確認済みの現行情報に限り current を true にする。情報がなければ model を省略する。モデル・本人発言・対象・版・実行環境・権限が変われば新しい判定を使う。work.current は同一処理区間で同じ凍結オブジェクトを返す任意のホスト関数。区間変更時は元に戻った場合も別オブジェクトにし、不明なら null を返す。追加の外部呼出しは行わない。
+
+- 「次」の k.begin では既存引数に work を加えられる。未受領がない開始時の自部署残件を一度だけ共有。最初の進行中案件の次工程の確認、または全件待ちの場合の先頭の待機理由の確認に workAdvice を添える。助言は読み取りに限定する。進行可否、承認、本人判断、凍結、解除、完了を確定しない。残件全部の確認と after、end は従来どおり行う。
+- 通常の開発依頼で自部署の独立した読み取りのために全件照合がもともと必要な場合に限り、開始後の turn.inspect('next') 1回を下記に置き換える。同じ照会を併用しない。job は確認した自部署案件。assess は読み取り許可の根拠を別途確認したホスト側の同期関数。渡された最新版と対象工程が許可範囲に一致する場合のみ判断を返す。別の待機工程が確認できたときだけ blockedPeer を true にする。連続した同一工程で1回だけ使用。未受領、引継ぎ中、本人停止、対象外、未確認なら専用の従来手順を守る。
+
+```js
+const result = await k.workRead({
+  readRequired:true, job, model, need, current,
+  assess:r=>approvedReadOnlyStep(r)
+    ? {version:r.version,next:r.next,readOnlyStep:true,blockedPeer}
+    : null
+})
+```
+
+- 結果の view を元の照合結果として扱う。advice は助言。版違い、時刻逆行、60秒以上経過、障害通知の新着・未確認、状態変化では助言を破棄するか review とする。過去の照合済み通知件数と今回の新着は別に扱う。取得済みの view は再取得しない。照会自体の例外や停止は既存手順で照合し、自動再試行しない。一般相談・一覧・自動処理に部署照会を追加しない。未登録のスレや付属運用は既存の許可範囲で判定部品 workbench-policy.cjs のみを起動前に使える。部署権限は生じない。
+- 使用時だけ pilot1 の匿名観測を発言内の非公開領域に記録する。k.workFeedback() は今回の匿名集計を返す。未使用時は unavailable。実際の結果を確認できた場合だけ、次の発言前に k.workFeedback({actual,outcome,issue}) を1回使い同じ観測を更新する。actual は continue、explain_wait、report_done、review、unknown。outcome は helpful、unhelpful、none、unknown。issue は異常なしなら none、未確認は unknown、異常は既存の分類のみ。実トークン・利用枠の差は未測定。観測回数を効果に換算しない。集計の報告は通常の許可された経路に限り、個人情報、本文、識別子を含めない。別の業務DB、自動送信、自動モデル変更を行わない。

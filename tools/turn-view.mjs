@@ -303,7 +303,7 @@ export async function view(s){
   persist(d,cursor+'.json',content);
   remember(s,stamp);
   const result={status:'checked',pending:letters.length,cursor,letters:letters.filter(l=>prior?.letters[l.key]!==l.digest)};
-  if(s.purpose==='next')result.inboxVersions=stamp.map(r=>r.version);
+  if(['check','next'].includes(s.purpose))result.inboxVersions=stamp.map(r=>r.version);
   // hydrate already checked the entire schema against this exact sealed file.
   // This flag only avoids an unnecessary host call. Never use it as authority.
   if((s.purpose==='next'||s.series)&&!s.officeKey&&!s.pending&&!s.local?.titleHint){

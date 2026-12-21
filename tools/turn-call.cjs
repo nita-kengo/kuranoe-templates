@@ -26,6 +26,71 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   return {model:names[level],reason:['定型処理・通常開発','複雑な調査・障害対応','影響範囲の広い共通基盤・権限改修'][level],
    continuation:{label:'切替完了・続行',message:resume},continuationRequested:text.trim()===resume,advisory:true};
  }
+ // Model observations and callbacks live only for this call, never the reconnect snapshot.
+ const policy=typeof workbenchPolicy!=='undefined'?workbenchPolicy:require('./workbench-policy.cjs');
+ const engine=()=>typeof loadWorkbench!=='undefined'?loadWorkbench():require('./workbench-engine.cjs');
+ function scopeCheck(options){
+  const current=options?.current;
+  if(current===undefined)return ()=>true;
+  const token=current();
+  return ()=>!!token&&typeof token==='object'&&Object.isFrozen(token)&&current()===token;
+ }
+ async function assist(s,v,options,decision,live,started){
+  try{
+   const result=await policy.observe(s,v,options,decision,engine,live,started);
+   if(!result||!live())return;
+   s.workObservation=result.observation;
+   return result.advice;
+  }catch{/* Optional advice never changes an inspection result. */}
+ }
+ // Replaces exactly one previously required inspect('next') in a normal
+ // owner task. It is never run just to decide whether to use support.
+ async function workRead(options={}){
+  const s=load(slot);
+  if(busy||!s||s.revision!==revision||s.command!=='other'||!policy.supported(s)||
+     state&&!same(s,state)||s.workObservation||options?.readRequired!==true||typeof options?.job!=='string'||!options.job.trim())
+   return {status:'stopped'};
+  busy=true;
+  try{
+   const started=Date.now();
+   options=Object.freeze({job:options.job,assess:options.assess,model:options.model,
+    need:options.need,stop:options.stop,current:options.current});
+   let decision,current;
+   try{
+    decision=policy.preflight(s,options);
+    if(decision.use)current=scopeCheck(options);
+   }catch{decision=null}
+   const reader=turn??await open({tools,repo,revision,...s.options});
+   if(reader.revision!==revision||!same(s,load(slot)))return {status:'stopped'};
+   const view=await reader.inspect('next',undefined,s.seen);
+   if(!decision?.use)return {view};
+   const saved=copy(s);
+   const live=()=>current()&&same(saved,load(slot));
+   const advice=await assist(s,view,options,decision,live,started);
+   if(advice&&same(saved,load(slot))){
+    state=s;save();
+    return {view,advice};
+   }
+   return {view};
+  }finally{busy=false}
+ }
+ // Return only an anonymous aggregate. Keep the original observation ID on
+ // a human outcome update. No business record, automatic dispatch or new DB.
+ function workFeedback(update){
+  try{
+   const s=load(slot);
+   if(busy||s?.revision!==revision||!s.workObservation||s.blocked||s.writing||state&&!same(state,s))
+    return {status:'unavailable'};
+   const {feedback}=engine();
+   if(update!==undefined){
+    if(!fields(update,['actual','outcome','issue'])||s.workReported)return {status:'invalid'};
+    s.workObservation=feedback.clean({...s.workObservation,...update});
+    s.workReported=true;
+    state=s;save();
+   }
+   return feedback.aggregate([s.workObservation]);
+  }catch{return {status:'invalid'}}
+ }
  function priorityAllowed(){
   const {origin:o,binding:b,context:c}=state.options;
   return session.priorityEligible===true&&state.command==='other'&&!state.brief&&
@@ -46,6 +111,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
  }
  function inspect(view,first=false){
   const {status,pending,letters,jobs,cursor,command,alerts,overviewDigest,...rest}=view;
+  if(state.command==='other')delete rest.inboxVersions;
   if(status!=='checked'||!Number.isSafeInteger(pending)||pending<0||!Array.isArray(letters)||
      (state.command==='overview'?!rest.overview:letters.length!==pending)||
      state.command==='next'&&!Array.isArray(jobs))throw Error('受信結果の欠落');
@@ -273,8 +339,21 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     state=copy({revision,taskNotice:msg.startsWith('【自動連絡'),brief,compact:compact===true,options:{binding,origin,privateDir,transferHelper,message,
      context:{stamp,awaitingNumber,quoted,inEnvelope,...(stop?{stop:true}:{}),...(readOnly?{readOnly:true}:{}),
       ...(!msg||/^(?:[0-9０-９]+|[一二]|順次進行)[。．、.,，｡､]?(?:[ \t　]*\/\/[^\n]*)?$/u.test(msg)?{priorityBlocked:true}:{})}},seen:previous,receipts:[]});
+    const work=data[1].work??{};
+    let current;
+    try{current=scopeCheck(work)}catch{current=()=>false}
     await connect();
     const out=inspect(session.view,true);
+    // The owner already obtained the full queue. Never invoke a second read.
+    if(state.command==='next'&&out.status==='checked'&&session.proof().owner&&turn.revision===revision){
+     try{
+      const choice=policy.preflight(state,work);
+      if(choice.use&&current()){
+       const advice=await assist(state,session.workView(),work,choice,current,sample.start);
+       if(advice)out.workAdvice=advice;
+      }
+     }catch{/* Keep the official read and the existing follow-up flow. */}
+    }
     const recommendation=recommendModel({command:state.command,message:msg,task:modelTask,view:session.view,origin,context:state.options.context});
     if(recommendation)out.modelRecommendation=recommendation;
     // A published office can outlive the host session that issued its
@@ -890,7 +969,7 @@ SOURCE`;
    return result;
   }catch{return {status:'unconfirmed',stage:'adapter'}}
  }
- return {modelRecommendation:recommendModel,use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),publishHandover:data=>run('publishHandover',copy(data)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ return {modelRecommendation:recommendModel,workPolicy:input=>policy(input),workRead,workFeedback,use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),publishHandover:data=>run('publishHandover',copy(data)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   priorityOpen:data=>run('priorityOpen',copy(data??{})),priorityReceive:data=>run('priorityReceive',copy(data??{})),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   completeHandover:review=>run('completeHandover',review),

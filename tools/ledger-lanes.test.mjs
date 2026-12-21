@@ -2094,3 +2094,27 @@ test('便94 compact next real projection retains originals across host reconnect
  assert.equal(after.pending,0);
  assert.deepEqual(after.removedMail,first.letters.map(l=>l.key));
 });
+
+test('AWB-032 bundled owner queue and normal read share inspections, never business writes',async t=>{
+ const f=await callFixture(t,'normal'),k=await f.make(),opt={...f.settings,binding:{...f.settings.binding,pending:false},compact:true};
+ const staged=await k.begin("次",opt);assert.equal(staged.workAdvice,undefined);
+ assert.equal(staged.senderStage.status,"verified");await k.end();f.x.writes.length=0;
+ const a=await k.begin('次',opt);
+ assert.equal(a.status,'checked');
+ assert.equal(a.workAdvice?.action,'explain_wait',JSON.stringify(a.workAdvice));
+ assert.equal(a.workAdvice.readOnly,true);
+ assert.equal(k.workFeedback().byModel.unknown,1);
+ assert.equal((await k.end()).pending,0);
+ const b=await k.begin('確認待ち事項の確認',opt);
+ assert.equal(b.command,'other');
+ const r=await k.workRead({readRequired:true,job:a.workAdvice.job,
+  model:{family:'sol',source:'runtime',current:true}});
+ assert.equal(r.view.status,'checked');
+ assert.equal(r.advice?.action,'explain_wait',JSON.stringify(r.advice));
+ const report=f.reopen().workFeedback({actual:'explain_wait',outcome:'none',issue:'none'});
+ assert.equal(report.byModel.sol,1);
+ assert.equal(report.metrics.extraReads.total,0);
+ assert.equal(JSON.stringify(report).includes(a.workAdvice.job),false);
+ assert.equal((await f.reopen().end()).pending,0);
+ assert.equal(f.x.writes.length,0);
+});

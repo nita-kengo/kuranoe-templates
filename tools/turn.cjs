@@ -668,6 +668,9 @@ module.exports.session=function session({first,started,next,plan,review,eligible
   }catch(e){closed=true;throw e}finally{busy=false}
  }
  return {version:plan.version,detail:plan.detail,view:view(),receive,record,after,end,
+  // Private read-only input for the initial queue review, never a write grant.
+  workView:()=>canReceive&&!directoryOnly&&!busy&&!processed&&!closed&&current===first&&
+   !current.pending?JSON.parse(JSON.stringify(current)):null,
   async evidence(keys){
    ensure();
    if(!evidence||current.alerts&&current.alerts.status!=='checked')throw Error('現任の通常確認が必要');

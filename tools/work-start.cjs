@@ -108,6 +108,15 @@ with tempfile.TemporaryDirectory() as d:
 const start=module.exports;
 start.begin=async function begin(host,input,options={}){
  const opt=JSON.parse(JSON.stringify(options));
+ // Keep only the live scope probe outside JSON. Never serialize the
+ // callback or reuse it after a change during bootstrap.
+ if(typeof options?.work?.current==='function'&&opt?.work){
+  const current=options.work.current;
+  try{
+   const initial=current();
+   opt.work.current=()=>initial===current()?initial:null;
+  }catch{opt.work.stop=true}
+ }
  const {binding:b,origin:o,privateDir,stamp}=opt??{};
  const present=s=>typeof s==='string'&&s.trim()!==''&&s.trim()===s&&!/[\x00-\x1f]/.test(s);
  if(!present(o?.designatedOwner))return {status:'unassigned'};
