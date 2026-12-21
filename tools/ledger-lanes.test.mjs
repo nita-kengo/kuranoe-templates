@@ -2077,3 +2077,20 @@ test('成功直後の成果物照合は指定名を一度だけ取得し、別�
   assert.equal(result.status,'unconfirmed');assert.equal(result.results[0].stage,'artifact');
  }
 });
+
+test('便94 compact next real projection retains originals across host reconnect',async t=>{
+ const f=await callFixture(t,'new'),k=await f.make();
+ const first=await k.begin('次',{...f.settings,compact:true});
+ assert.equal(first.letters.length,3);
+ assert.equal(first.inboxVersions.length,3);
+ const again=f.reopen();
+ assert.deepEqual(again.read("view").letters,first.letters);
+ const unchanged=await f.reopen().after();
+ assert.equal(unchanged.sameInbox,true);assert.equal(unchanged.letters,undefined);
+ assert.equal(f.x.writes.length,0);
+ const accepted=await again.receive(f.summaries);
+ assert.equal(accepted.status,'verified');
+ const after=accepted.check??await f.reopen().after();
+ assert.equal(after.pending,0);
+ assert.deepEqual(after.removedMail,first.letters.map(l=>l.key));
+});

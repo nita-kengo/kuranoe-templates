@@ -174,7 +174,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   if(s?.status!=='checked'||Object.hasOwn(s,'overview')||s.board||!Array.isArray(s.letters))throw Error('owner view required');
   const {letters,jobs,cursor,...rest}=s;
   const compact=x=>Object.fromEntries(Object.entries(x).filter(([,v])=>v!=null&&(!Array.isArray(v)||v.length)));
-  const view={...compact(rest),letters:letters.map(({key,original})=>({key,original}))};
+  const view={...compact(rest),letters:letters.map(({key,original,summary})=>({key,original,...(summary===undefined?{}:{summary})}))};
   if(jobs){
    const unknown=jobs.filter(j=>j.state==='状態未確認'&&j.assignee===input.who&&!j.decision&&!j.next&&!j.hold&&!j.resume&&!j.artifact);
    if(unknown.length)view.unconfirmed=unknown.map(j=>j.job);

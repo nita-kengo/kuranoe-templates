@@ -50,7 +50,7 @@ function inbox(state,{pending,letters},full=false){
     new Set(letters.map(l=>l.key)).size!==pending)throw Error('受信結果の欠落');
  const all=letters.map(row=>{
   const {key,sender,subject,original}=row;
-  if(!key||!sender||!subject||!original)throw Error('受信原文の欠落');
+  if(!key||!original||!full&&(!sender||!subject))throw Error('受信原文の欠落');
   return copy(row);
  });
  if(same(state.shownMail,all))return {sameInbox:true};
