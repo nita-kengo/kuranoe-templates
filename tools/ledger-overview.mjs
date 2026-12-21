@@ -469,7 +469,37 @@ export function auxiliaryPlan(ix,old,key){
  const notice=['付属機能移行照合',monitor,monitorOwner,key,version,ix.org_sha256,index.org_sha256].join('　');
  return {tree,index,notice};
 }
+export function manualOperationPlan(ix,old,change){
+ const {name,key,title,project,ownerId,complete,matches}=change;
+ assert.equal(name,'◎【研究部会】段階的推論エンジン開発2');
+ assert(key==='DEV-033/110'&&tasks.isManualOperation(title)&&complete===true);
+ assert(projectId.test(project)&&project===ix.org_project&&matches.length===1&&Array.isArray(matches));
+ const {url}=matches[0];
+ assert(/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(url));
+ assert.deepEqual(change,{name,key,title,project,ownerId,complete,matches:[
+  {title,url,project,userTitle:title,userParent:name,reviewer:'取締役会'}]});
+ assert(ix.mode==='direct'&&ix.cutover?.at&&!ix.operation&&hash(old)===ix.org_sha256);
+ verifyPublishedLinks(ix,old);
+ const d=ix.departments.find(x=>x.name===name);
+ assert(d&&ownerId===d.library_file_id&&!d.handoverPending&&!d.retirement&&!d.frozen&&!auxiliary(d,ix));
+ const id=url.split('/').pop();
+ assert(!old.includes(title)&&!old.toLowerCase().includes(id)&&!JSON.stringify(ix).toLowerCase().includes(id)&&
+  !tasks.isAuxiliary('',url,{},ix.taskRegistry),'duplicate or generated');
+ const marker='['+name+']('+d.url+')';
+ assert.equal(liveSection(old).split(marker).length,2);
+ const tree=old.replace(marker,marker+'\n  - 付属運用（独立部署外）：['+title+']('+url+')');
+ const target=Number(ix.org_version)+1;
+ assert(Number.isSafeInteger(target)&&target>0);
+ const index={...ix,org_version:String(target),org_sha256:hash(tree),org_directory_sha256:directoryDigest(tree,ix.departments)};
+ verifyPublishedLinks(index,tree);
+ return {tree,index,notice:['付属運用照合',name,ownerId,key,title,project,url,target,ix.org_sha256,index.org_sha256].join('　')};
+}
 export function directoryProposal(ix,old,h){
+ if(h.kind==='manual-operation'){
+  assert.deepEqual(h,{kind:'manual-operation',change:h.change,notice:h.notice});
+  assert(seq(h.notice)>seq(h.change.key));
+  return manualOperationPlan(ix,old,h.change);
+ }
  if(directorySenders(ix,true)&&!['batch','repositories'].includes(h.kind))
   assert(seq(h.notice)>seq(h.change.key),'notice must follow declaration');
  if(h.kind==='retirement'){

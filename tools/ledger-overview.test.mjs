@@ -252,3 +252,25 @@ test('廃止前の同報は旧宛先分だけ処理済み。受領済み履歴�
  assert.equal(stale.report.total,null);assert.equal(stale.report.closed.length,0);
  assert.deepEqual(readFileSync(path(z)),raw);
 });
+
+import {manualOperationPlan,directoryProposal} from './ledger-overview.mjs';
+test('PRE manual reference only, exact parent, project, user, notice order and URL',t=>{
+ const {idx,tree}=setup(t),name='◎【研究部会】段階的推論エンジン開発2',title='◎【研究部会】段階的推論エンジン運用1';
+ const d=idx.departments.find(d=>d.name===b),old=tree.replace(b,name);
+ d.name=name;d.file=filename(name);
+ const project='g-p-'+'1'.repeat(32),url=d.url.slice(0,-1)+'9';
+ Object.assign(idx,{org_project:project,org_version:'61',org_sha256:hash(old),org_directory_sha256:directoryDigest(old,idx.departments)});
+ const row={title,url,project,userTitle:title,userParent:name,reviewer:c};
+ const change={name,key:'DEV-033/110',title,project,ownerId:d.library_file_id,complete:true,matches:[row]};
+ const h={kind:'manual-operation',change,notice:'DEV-033/124'};
+ const out=manualOperationPlan(idx,old,change);
+ assert.deepEqual(directoryProposal(idx,old,h),out);
+ assert.equal(out.index.departments,idx.departments);
+ assert.equal(out.index.org_version,'62');
+ assert(out.tree.includes('['+name+']('+d.url+')\n  - 付属運用（独立部署外）：['+title+']('+url+')'));
+ for(const x of [{complete:false},{matches:[]},{matches:[row,row]},{ownerId:'other'},...[
+  {url:d.url},{userTitle:'wrong'},{userParent:c},{reviewer:name},{project:'foreign'}
+ ].map(p=>({matches:[{...row,...p}]}))])assert.throws(()=>manualOperationPlan(idx,old,{...change,...x}));
+ assert.throws(()=>directoryProposal(idx,old,{...h,notice:'DEV-033/109'}));
+ assert.throws(()=>manualOperationPlan(out.index,out.tree,change));
+});

@@ -79,6 +79,13 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   // This conversion is display-only. Never pass a table back as an
   // inspection, a decision, a proof or an authorization.
   if((state.compact||state.command==='other')&&out.status==='checked'){
+   if(state.command==='next'&&flow?.inbox){
+    if(first||old.status!=='checked'||!same(old.letters,state.shownMail))delete state.shownMail;
+    const delta=flow.inbox(state,view,true);
+    delete out.letters;
+    if(!delta.letters?.length)delete delta.letters;
+    Object.assign(out,delta);
+   }
    if(state.command==='other'&&flow){
     delete out.letters;
     Object.assign(out,flow.inbox(state,view));
@@ -354,6 +361,11 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
        !check.alerts&&!check.jobs&&!check.jobRows&&!check.removed&&before===state.cursor){
      state.closed=true;
      return check;
+    }
+    // The reconnect inspection was internal. Diff against the last visible pass.
+    if(state.compact&&state.command==='next'&&['after','end'].includes(step)){
+     state.view=saved.view;
+     state.shownMail=saved.shownMail;
     }
     if(step==='end'&&state.command==='overview'){
      state.closed=true;

@@ -1,4 +1,4 @@
-// handover-reviewed 2366dae6806d96307e65dcffec301dff5c25cb4c33b4b229b662eecd5c20db78
+// handover-reviewed 188ea41ff9aa36eb5c08850b2c86b46ab2ad7956baf0a1d85a208fe70b080992
 // Loaded from the same verified commit as turn-call. Every observation comes
 // from the host. Nothing here accepts a task, a receipt or a chat as a permit.
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -45,24 +45,26 @@ function successorEvidence(info){
 }
 
 // Display only. Equality includes the unabridged original, order and sender.
-function inbox(state,{pending,letters}){
+function inbox(state,{pending,letters},full=false){
  if(!Array.isArray(letters)||pending!==letters.length||!Number.isSafeInteger(pending)||
     new Set(letters.map(l=>l.key)).size!==pending)throw Error('受信結果の欠落');
- const all=letters.map(({key,sender,subject,original})=>{
+ const all=letters.map(row=>{
+  const {key,sender,subject,original}=row;
   if(!key||!sender||!subject||!original)throw Error('受信原文の欠落');
-  return {key,sender,subject,original};
+  return copy(row);
  });
  if(same(state.shownMail,all))return {sameInbox:true};
  const before=state.shownMail;
  state.shownMail=all;
- const format=({key,sender,subject})=>[key,sender,subject];
- if(!before)return {headers:all.map(format)};
+ const format=full?({key,original,summary})=>({key,original,...(summary===undefined?{}:{summary})}):({key,sender,subject})=>[key,sender,subject];
+ const field=full?'letters':'headers';
+ if(!before)return {[field]:all.map(format)};
  const prior=new Map(before.map(l=>[l.key,l]));
  const delta=all.filter(l=>!same(l,prior.get(l.key)));
  const keys=new Set(all.map(l=>l.key)),removed=before.filter(l=>!keys.has(l.key));
  const order=before.filter(l=>keys.has(l.key)).map(l=>l.key);
  const ids=all.map(l=>l.key);
- return {headers:delta.map(format),...(removed.length?{removedMail:removed.map(l=>l.key)}:{}),
+ return {[field]:delta.map(format),...(removed.length?{removedMail:removed.map(l=>l.key)}:{}),
   ...(!same(order.concat(delta.filter(l=>!prior.has(l.key)).map(l=>l.key)),ids)?{mailOrder:ids}:{})};
 
 }

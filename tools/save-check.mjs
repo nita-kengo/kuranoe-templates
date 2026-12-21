@@ -229,6 +229,16 @@ function verifyDirectoryProofs(h,proposal,proofs){
   try{need(db.prepare('select 1 from receipts where key=? and recipient=?').get(key,dest),'declaration receipt missing')}
   finally{db.close()}
  }
+ if(h.kind==='manual-operation'){
+  const {name,key,title}=h.change;
+  const declaration=paired(key,name,board);
+  need(declaration===paired(key,name,lead)&&declaration.includes('正規担当「'+name+'」に直属する手動新設の付属運用専用スレ「'+title+'」'),'parent declaration');
+  const cx=new DatabaseSync(proofs.get(board).path,{readOnly:true});
+  try{need(cx.prepare('select 1 from receipts where key=? and recipient=?').get(key,board),'missing receipt')}
+  finally{cx.close()}
+  assert.deepEqual(paired(h.notice,board,lead).split('\n').filter(l=>l.startsWith('付属運用照合　')),[proposal.notice]);
+  return;
+ }
  if(h.kind==='appointment'){
   const {name,key}=h.change;
   const draft=appointmentDraft(h.change);

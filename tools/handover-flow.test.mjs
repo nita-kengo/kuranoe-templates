@@ -1,4 +1,4 @@
-// handover-reviewed 2366dae6806d96307e65dcffec301dff5c25cb4c33b4b229b662eecd5c20db78
+// handover-reviewed 188ea41ff9aa36eb5c08850b2c86b46ab2ad7956baf0a1d85a208fe70b080992
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -450,4 +450,26 @@ test('推奨モデルは作業の難易度に合わせて表示し、切替完�
  assert.equal(b.modelRecommendation.continuationRequested,true);
  assert.equal(b.command,'other');
  assert.equal(b.pending,0);
+});
+
+test('compact next reconstruction with A3-style repeated checks and replacements',()=>{
+ const state={},a={key:'T/1',sender:who,subject:'同件',original:'原文'.repeat(90),summary:'要約'};
+ const b={...a,key:'T/2'},c={...a,key:'T/3'},d={...a,summary:'変更'},e={...d,original:'差替'};
+ let visible=new Map(),before=0,after=0,i=0;
+ for(const letters of [[a,b],[a,b],[a,b],[d,b],[e,b],[b,e],[c,e],[e],[],[a]]){
+  const source=structuredClone(letters),head={status:'checked',pending:letters.length};
+  const out=flow.inbox(state,{...head,letters},true);
+  assert.deepEqual(letters,source);
+  for(const key of out.removedMail||[])assert(visible.delete(key));
+  for(const row of out.letters||[])visible.set(row.key,row);
+  if(out.mailOrder)visible=new Map(out.mailOrder.map(k=>[k,visible.get(k)]));
+  assert.deepEqual([...visible.values()],letters.map(({key,original,summary})=>({key,original,summary})));
+  if(i++<3){
+   before+=JSON.stringify({...head,letters:letters.map(({key,original})=>({key,original}))}).length;
+   after+=JSON.stringify({...head,inboxVersions:[1,2,3],...out}).length;
+  }
+ }
+ console.log('mock three inbox checks',{before,after});assert(after<before);
+ assert.throws(()=>flow.inbox(state,{pending:2,letters:[a]},true));
+ assert.throws(()=>flow.inbox(state,{pending:2,letters:[a,a]},true));
 });

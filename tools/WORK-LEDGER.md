@@ -1186,3 +1186,10 @@ text(result)
 ```
 
 1〜12実行。待機指定なしは1回だけ。最長15分、30秒間隔で同一コミット・同一イベントをまとめ、処理中だけ再照会する。待機中は呼出しを作り直さず同じ実行の終了を待つ。passed は指定実行と取得できた全ジョブの成功。waiting は未完、review は要確認、unconfirmed は取得漏れ・識別不一致など。いずれも実行IDで区別する。review の失敗ジョブだけ必要に応じて development/actions.cjs の diagnose で調べる。成果物の存在、署名、承認や本番反映の証明は従来の個別手順で確認する。
+
+## 付属運用の参照掲載と受信差分
+取締役会は DEV-033/110 を受領し、同一プロジェクトの一覧を末尾まで独立照合する。完全一致が1件だけのときに実際に開き、本人の指定から名称と直属先、直通URLを確認する。欠落・矛盾・重複なら公開しない。
+ledger-overview.mjs の manualOperationPlan(ix,old,change) に最新索引、組織図原文、次の照合記録を渡す。
+change は {name,key:'DEV-033/110',title,project,ownerId,complete:true,matches:[{title,url,project,userTitle,userParent,reviewer:'取締役会'}]}。name は ◎【研究部会】段階的推論エンジン開発2、ownerId はその固定台帳ID、title は ◎【研究部会】段階的推論エンジン運用1。userTitle と userParent は本人の指定から独立に読み取る。結果の notice 行を開発統括に一度だけ送り、配達済みの便番号を notice として turn.syncDirectory({publish:true,handover:{kind:'manual-operation',change,notice}}) で公開。中断時は予約と配達を確認し未完工程だけ再開。公開後に turn.inspect('check') の directoryReadback と組織図・索引を再読し、版、ハッシュ、親直下の一意な参照、部署一覧不変を確認する。独立登録、宛先、巡回、権限付与は行わない。
+
+「次」の compact は同一発言内で初回全件、以後は変更・追加 letters、削除 removedMail、並び替え mailOrder または sameInbox。inboxVersions は索引・組織図・台帳の版。取得と履歴照合は毎回維持する。基準が欠落・不一致なら k.read('view').letters の全件を使い、未確認なら停止。受領は内容確認、工程完了は案件の一部。progress.state は残工程があれば進行中または確認待ちとし、案件全体の完了条件を満たしたときだけ完了とする。
