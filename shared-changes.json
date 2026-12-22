@@ -641,5 +641,11 @@
     "title": "公式公開テンプレート取得時の提供CAと認証停止",
     "repositories": ["kuranoe-templates"],
     "details": "共通起動時に公開HTTPSの取得元・確定版を照合。認証要求を明示停止し、通信失敗時は検証済み配布物を利用。非公開アプリの接続変更なし。"
+  },
+  {
+    "id": "awb-032-model-assist-2026-12-22.2",
+    "repositories": ["kuranoe-templates"],
+    "title": "支援エンジンの実使用宣言・通常開発支援・モデル切替助言",
+    "details": "作業遂行支援エンジン利用スレ対象。実際の支援後は共通入口のusageNotice.textを名乗り直後に一度表示。Sol等は既取得の作業証跡で原則支援、Astra/6.3系は具体的必要時のみ。追加照会・AI呼出しなし。試験はtools/model-assist.test.cjsとtools/model-assist-host.test.mjs。モデル変更や部署権限を自動化しない。"
   }
 ]

@@ -1196,6 +1196,8 @@ change は {name,key:'DEV-033/110',title,project,ownerId,complete:true,matches:[
 
 ## 作業遂行支援エンジンのモデル別利用（AWB-032）
 
+0.3.2では k.begin の既存 work.taskEvidence に確認済み区間・工程状態・試行結果を渡すと、通常の開発作業でも既存の開始照合を使って支援する。k.modelAssist は作業中の既取得証跡で能力限界を再判定する。担当未登録の一般作業は部署照会・登録を行わず、model-assist.cjs の taskAssist のみを使える。k.begin、k.workRead、k.modelAssist、taskAssist が実使用時に返す usageNotice.text を名乗り直後、回答・作業報告の冒頭に一度表示し、同じ発言の途中で初めて使用した場合は次の報告冒頭で明示する。使用有無・モデルの確認可能性は区別する。通知は既存結果に同梱し、別途の呼出しや保存を要求しない。
+
 全部署で、実行中のモデルが Astra 系または 6.3 系と確認でき、支援の具体的な必要がない場合は起動しない。中断復旧の確認や複数の作業の切り分けに必要な場合は need を true にする。Sol、6.2、Instant、その他、不明では対応する機能を原則使う。モデルの取得だけを目的に質問や照会を追加しない。推奨表示、続行合図、以前の判定、便本文から実モデルを推定しない。
 
 現在の環境情報か本人の現行の明示指定だけを使う。正規のホストで確認した分類を work.model に渡す。family は astra、6.3、sol、6.2、instant、other、unknown。source は runtime、user、unknown。確認済みの現行情報に限り current を true にする。情報がなければ model を省略する。モデル・本人発言・対象・版・実行環境・権限が変われば新しい判定を使う。work.current は同一処理区間で同じ凍結オブジェクトを返す任意のホスト関数。区間変更時は元に戻った場合も別オブジェクトにし、不明なら null を返す。追加の外部呼出しは行わない。

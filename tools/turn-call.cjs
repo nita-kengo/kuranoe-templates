@@ -29,6 +29,32 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
  // Model observations and callbacks live only for this call, never the reconnect snapshot.
  const policy=typeof workbenchPolicy!=='undefined'?workbenchPolicy:require('./workbench-policy.cjs');
  const engine=()=>typeof loadWorkbench!=='undefined'?loadWorkbench():require('./workbench-engine.cjs');
+ // Optional capability advice on existing checkpoints only. No I/O and no
+ // changes to model, dispatch, permission, receipt or continuation state.
+ const modelAssistModule=()=>typeof loadModelAssist!=='undefined'?loadModelAssist():require('./model-assist.cjs');
+ function modelAssist(input={},duringBegin=false){
+  try{
+   const s=duringBegin?state:load(slot),o=s?.options?.origin,c=s?.options?.context;
+   if(busy&&!duringBegin||!s||s.revision!==revision||s.blocked||s.writing||s.closed||state&&!same(s,state)||
+      !['next','other'].includes(s.command)||o?.kind!=='manual'||o.generated||o.automatic||o.acting||
+      o.test||o.stopped||o.revoked||o.succession||o.appointment||c?.quoted||c?.inEnvelope||
+      c?.stop||c?.readOnly||c?.awaitingNumber||s.recovery||s.handover||s.priority||
+      s.view?.status!=='checked'||s.view.pending!==0||s.view.incomplete?.length||
+      s.view.unconfirmed?.length||s.view.alerts?.fresh?.length||s.view.directoryWork?.length||s.view.handoverDue)
+    return {action:'silent',reason:'host_not_eligible',advisory:true};
+   const m=modelAssistModule();
+   return m.taskAssist(input);
+  }catch{return {action:'review',reason:'advice_unavailable',advisory:true}}
+ }
+ function modelDeclaration(model){
+  try{
+   const s=load(slot);
+   const engineUsed=s?.revision===revision&&!s.closed&&(!state||same(s,state))
+      ?!!(s.workObservation||s.modelUsage):undefined;
+   return modelAssistModule().declaration({model,engineUsed});
+  }catch{return {model:'未確認',support:'未確認',text:'モデル不明｜AWB未確認'}}
+ }
+
  function scopeCheck(options){
   const current=options?.current;
   if(current===undefined)return ()=>true;
@@ -69,7 +95,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    const advice=await assist(s,view,options,decision,live,started);
    if(advice&&same(saved,load(slot))){
     state=s;save();
-    return {view,advice};
+    return {view,advice,usageNotice:modelAssistModule().declaration({model:options.model,engineUsed:true})};
    }
    return {view};
   }finally{busy=false}
@@ -350,9 +376,13 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
       const choice=policy.preflight(state,work);
       if(choice.use&&current()){
        const advice=await assist(state,session.workView(),work,choice,current,sample.start);
-       if(advice)out.workAdvice=advice;
+       if(advice){out.workAdvice=advice;out.usageNotice=modelAssistModule().declaration({model:work.model,engineUsed:true});}
       }
      }catch{/* Keep the official read and the existing follow-up flow. */}
+    }
+    if(!out.usageNotice&&work.stop!==true&&state.command==='other'&&work.taskEvidence&&out.status==='checked'&&out.pending===0){
+     const advice=modelAssist({...work.taskEvidence,model:work.model,need:work.need},true);
+     if(advice.usageNotice){state.modelUsage=true;out.workTaskAdvice=advice;out.usageNotice=advice.usageNotice;}
     }
     const recommendation=recommendModel({command:state.command,message:msg,task:modelTask,view:session.view,origin,context:state.options.context});
     if(recommendation)out.modelRecommendation=recommendation;
@@ -969,7 +999,7 @@ SOURCE`;
    return result;
   }catch{return {status:'unconfirmed',stage:'adapter'}}
  }
- return {modelRecommendation:recommendModel,workPolicy:input=>policy(input),workRead,workFeedback,use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),publishHandover:data=>run('publishHandover',copy(data)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ return {modelRecommendation:recommendModel,modelAssist:input=>modelAssist(input),modelDeclaration,workPolicy:input=>policy(input),workRead,workFeedback,use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),publishHandover:data=>run('publishHandover',copy(data)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
   priorityOpen:data=>run('priorityOpen',copy(data??{})),priorityReceive:data=>run('priorityReceive',copy(data??{})),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   completeHandover:review=>run('completeHandover',review),
