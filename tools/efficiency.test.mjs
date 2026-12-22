@@ -212,3 +212,24 @@ test('DEV-048/102: preserve pre-upgrade queue, deduplicate dates, devices and co
   assert.equal(db.prepare('SELECT COUNT(*) n FROM efficiency_start').get().n,3);
  }finally{db.close()}
 });
+
+test('AWB verified sample aggregation uses existing watermark, excludes texts and treats missing as unknown',async t=>{
+ const {periodAwb,summarizeAwb}=await import('./efficiency.mjs');
+ const {s,path,row}=setup(t),db=new DatabaseSync(path);
+ const a={revision:'a'.repeat(40),task:'development',model:'sol',outcome:'unhelpful',issue:'missed_check',comment:'proposal',extraReads:0,extraCalls:null};
+ const b={...a,outcome:'unknown',issue:'unknown',comment:'none',extraReads:null,extraCalls:0};
+ try{
+  assert(collectSample({...s,samples:[{...row(1),awb:a},{...row(2),awb:b},{...row(3),awb:{...a,text:'SECRET'}}]}));
+  db.exec('BEGIN');includeSamples(db,s);db.exec('ROLLBACK');assert.deepEqual(periodAwb(db,office),[]);
+  includeSamples(db,s);includeSamples(db,s);
+  assert(collectSample({...s,samples:[{...row(1),awb:a}]}));includeSamples(db,s);
+  const r=summarizeAwb(periodAwb(db,office),3,1);
+  assert.equal(r.confirmed,1);assert.equal(r.unconfirmed,2);
+  const x=r.byRevision[0];assert.equal(x.observations,2);assert.equal(x.outcomes.unknown,1);
+  assert.deepEqual(x.improvementCandidates,[{task:'development',issue:'missed_check',count:1}]);
+  assert.deepEqual(x.extraReads,{observed:1,total:0});assert.deepEqual(x.extraCalls,{observed:1,total:0});
+  assert.equal(x.comments.proposal,1);assert.equal(x.actualTokens,null);
+  assert(!readFileSync(path).includes('SECRET'));
+  assert.throws(()=>periodAwb(db,{...office,who:'other'}));
+ }finally{db.close()}
+});

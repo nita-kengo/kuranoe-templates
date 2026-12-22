@@ -166,6 +166,25 @@ function accept(db,owner,key,summary,expectedDigest,now){
  return true;
 }
 export const jobVersion=row=>row?hash(JSON.stringify(row)):null;
+// Project only the latest committed owner job event. This is an owner
+// note, not evidence of external truth or permission to take action.
+// No parallel note table, write, scan of other departments, or old-note fallback.
+export function ownerMemory(db,owner,key,now=Date.now()){
+ if(typeof key!=='string'||!key.trim()||key.length>96||
+    one(db,'SELECT owner FROM identity WHERE id=?',hash(owner).slice(0,16))?.owner!==owner)return null;
+ const job=one(db,'SELECT * FROM jobs WHERE job=? AND assignee=?',key,owner);
+ if(!job||!['進行中','保留','確認待ち','本人判断待ち'].includes(job.state))return null;
+ const item=one(db,"SELECT event,kind,original,recorded FROM journal WHERE job=? AND source='owner' AND event LIKE 'job:%' ORDER BY rowid DESC LIMIT 1",key);
+ if(!item||item.recorded!==job.updated||!['AWB備忘','AWB調査'].includes(item.kind))return null;
+ const recorded=Date.parse(item.recorded),limit=(item.kind==='AWB調査'?1:30)*86400000;
+ if(!Number.isSafeInteger(now)||!Number.isFinite(recorded)||now<recorded||now-recorded>=limit)return null;
+ const r=JSON.parse(item.original);
+ const fields=[job.state,job.decision,job.next_step,job.assignee,job.hold_reason,job.resume_when,job.artifact];
+ if(JSON.stringify(r.fields)!==JSON.stringify(fields)||typeof r.text!=='string'||!r.text.trim()||
+    [...r.text].length>240||typeof job.artifact!=='string'||!job.artifact.trim()||[...job.artifact].length>160)return null;
+ return {kind:item.kind,body:r.text,reference:job.artifact,recorded:item.recorded,job:key,
+  version:jobVersion(job),event:item.event,trust:'owner_record_only',advisory:true};
+}
 function recordJob(db,owner,{event,job:k,kind,text,state,decision,next,assignee,hold,resume,artifact},now){
  assert(event && k && kind && text && state && owner!=='ThreadDeck');
  assert(['進行中','完了','保留','本人判断待ち','未着手','凍結','確認待ち'].includes(state));

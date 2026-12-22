@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdirSync,renameSync,mkdtempSync,existsSync,rmdirSync} from 'node:fs';
 import {join,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {hash,filename,jobVersion,directoryNotice,retiredOffice} from './work-ledger.mjs';
+import {hash,filename,jobVersion,ownerMemory,directoryNotice,retiredOffice} from './work-ledger.mjs';
 import {nextName,rememberRole} from './role.mjs';
 import {prepareLink} from './handover-link.mjs';
 import policyCompiler from './project-policy.cjs';
@@ -264,7 +264,7 @@ export async function view(s){
  // The owner, monthly receipts and current contents are always checked.
  // Only the pure, already delivered empty-inbox projection can be reused.
  let token;
- if(!s.officeKey&&s.local&&s.inline&&!s.cursor&&['check','next'].includes(s.purpose)&&inspected.pending===0&&
+ if(!s.memoryJob&&!s.officeKey&&s.local&&s.inline&&!s.cursor&&['check','next'].includes(s.purpose)&&inspected.pending===0&&
     hex(s.policy)&&hex(s.local.stamp)&&/^[0-9a-f]{40}$/.test(s.local.revision)&&
     stamp.every(r=>r.backing&&Number.isSafeInteger(r.version)&&r.version>=0)&&!get(base.path).operation){
   token=hash(JSON.stringify([process.version,process.versions.sqlite,process.platform,process.arch,
@@ -307,6 +307,14 @@ export async function view(s){
   remember(s,stamp);
   const result={status:'checked',pending:letters.length,cursor,letters:letters.filter(l=>prior?.letters[l.key]!==l.digest)};
   if(['check','next'].includes(s.purpose))result.inboxVersions=stamp.map(r=>r.version);
+  // Existing verified owner snapshot only; optional failure cannot affect view.
+  if(s.memoryJob&&s.purpose==='next'&&!s.officeKey&&!s.pending&&!letters.length&&
+     !retiredOffice(s.who)&&!get(base.path).operation&&s.source?.kind==='manual'&&
+     s.source.designatedOwner===s.who&&s.source.conversationUrl===s.url&&
+     !['acting','appointment','succession','test','stopped','revoked','automatic','generated'].some(k=>s.source[k])){
+   try{result.memory=ownerMemory(cx,s.who,s.memoryJob)}catch{result.memory=null}
+  }
+
   // hydrate already checked the entire schema against this exact sealed file.
   // This flag only avoids an unnecessary host call. Never use it as authority.
   if((s.purpose==='next'||s.series)&&!s.officeKey&&!s.pending&&!s.local?.titleHint){

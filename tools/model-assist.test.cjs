@@ -29,7 +29,7 @@ const cases=[
  ['no false evidence after unknown',input({attempts:[...good,a('3','C',{result:'unknown'})]}),'continue'],
  ['critical validated review',input({stage:{...stage,risk:'critical',requiresAdvancedReview:true},attempts:[]}),'recommend-up'],
  ['critical not confirmed',input({stage:{...stage,risk:'critical'},attempts:[]}),'continue'],
- ['verified phase done',input({model:model('astra-medium'),stage:{...stage,status:'completed',completionVerified:true,nextRisk:'routine'},attempts:[]}),'recommend-down'],
+ ['verified phase without vote',input({model:model('astra-medium'),stage:{...stage,status:'completed',completionVerified:true,nextRisk:'routine'},attempts:[]}),'continue'],
  ['unverified phase done',input({model:model('astra-medium'),stage:{...stage,status:'completed',nextRisk:'routine'},attempts:[]}),'continue'],
  ['highest tier stuck',input({model:model('astra-high'),attempts:good.map(x=>({...x,tier:'astra-high'}))}),'review'],
  ...['permission','network','missing-data','external-wait','program-error'].map(blocker=>[blocker,input({stage:{...stage,blocker}}),'review'])
@@ -57,4 +57,12 @@ test('generic work no ledger needed; Astra opt-in, Sol normally uses',()=>{
  assert.equal(taskAssist(input({model:model('astra-medium'),need:true})).usageNotice.text,'Astra｜AWB使用');
  assert.equal(taskAssist(input({stopped:true})).usageNotice,undefined);
  assert.equal(taskAssist(input({model:undefined})).usageNotice.text,'モデル不明｜AWB使用');
+});
+
+test('joint consent required, including family-only Astra; no artificial calls',()=>{
+ const x={model:{family:'astra',source:'runtime',current:true},stage:{...stage,status:'completed',completionVerified:true,nextRisk:'routine'},modelLocked:false,pending:0,unresolved:false,nextVerified:true,vote:{scope:stage.scope,current:true,choice:'sol'}};
+ assert.equal(taskAssist(x).action,'recommend-down');
+ for(const d of [{vote:null},{vote:{...x.vote,choice:'stay'}},{vote:{...x.vote,current:false}},{pending:1},{unresolved:true},{modelLocked:true},{nextVerified:false},{lastAdvice:{scope:stage.scope,to:'sol'}}])
+  assert.notEqual(taskAssist({...x,...d}).action,'recommend-down');
+ assert.equal(evaluate({...input({}),model:{family:'sol',current:true,source:'runtime'},attempts:[]}).action,'continue');
 });

@@ -10,7 +10,7 @@ const options={origin,binding,stamp:'0'.repeat(64),privateDir:'/tmp/test'};
 const model=family=>({family,source:'runtime',current:true});
 const row={job:'SENSITIVE-1',state:'進行中',assignee:who,next:'test step',hold:null,resume:null,version:'a'.repeat(64)};
 const waiting={...row,job:'SENSITIVE-2',state:'本人判断待ち',hold:'approval',resume:'decision'};
-function fixture({command='other',mutate=()=>{},change=()=>{},broken=false,readError=false}={}){
+function fixture({command='other',mutate=()=>{},change=()=>{},broken=false,readError=false,drain=false}={}){
  const slots=new Map(),calls={start:0,full:0,end:0,loads:0};
  const revision='c'.repeat(40),store=(k,v)=>slots.set(k,structuredClone(v)),load=k=>structuredClone(slots.get(k));
  const base={status:'checked',cursor:'b'.repeat(64),letters:[],pending:0,inboxVersions:[1,2,3],
@@ -18,12 +18,13 @@ function fixture({command='other',mutate=()=>{},change=()=>{},broken=false,readE
  const full={...structuredClone(base),jobs:[row,waiting].map(r=>({...r})),closed:[]};
  const initial={...structuredClone(command==='next'?full:base),command};
  mutate(initial);
- const open=async()=>({revision,async begin(){
+ const open=async({effort}={})=>({revision,async begin(){
   calls.start++;
   return {version:'1',view:initial,proof:()=>({cursor:initial.cursor,owner:command==='next',closed:calls.end>0}),
    workView:()=>initial,end:async()=>{calls.end++;return initial}};
- },async inspect(kind){
-  assert.equal(kind,'next');calls.full++;if(readError)throw Error('original failure');
+ },async inspect(kind,_cursor,_previous,_message,_memo,_link,_final,memoryJob){
+  if(memoryJob)calls.memoryJob=memoryJob;
+  assert.equal(kind,'next');calls.full++;if(drain)effort?.take();if(readError)throw Error('original failure');
   change(full);return full;
  }});
 
@@ -148,4 +149,95 @@ test('0.3.2 existing ordinary workRead automatically emits notice only when supp
  await k.begin('ordinary development',options);
  const r=await k.workRead({...work,model:model('sol')});
  assert(r.advice);assert.equal(r.usageNotice?.text,'Sol｜AWB使用');assert.equal(calls.full,1);
+});
+
+test('0.4 optional report comment preserves observation, existing return, and zero extra reads',async()=>{
+ const {k,calls}=fixture({command:'next'});
+ await k.begin('次',{...options,work:{model:model('sol')}});
+ const before=structuredClone(calls);
+ const update={actual:'continue',outcome:'helpful',issue:'none'};
+ assert.equal(k.workFeedback({...update,comment:{kind:'proposal',text:'短く表示',reviewed:false}}).status,'invalid');
+ const report=k.workFeedback({...update,comment:{kind:'proposal',text:'短く表示',reviewed:true}});
+ assert.deepEqual(report.comment,{kind:'proposal',text:'短く表示'});
+ assert.equal(report.observations,1);assert.deepEqual(k.workFeedback(),report);
+ assert.equal(k.workFeedback({...update,comment:{kind:'proposal',text:'再送',reviewed:true}}).status,'invalid');
+ assert.equal(calls.start,before.start);assert.equal(calls.full,before.full);assert.equal(calls.end,before.end);
+});
+test('0.4 automatic routine recommendation does not bypass Astra consensus',async()=>{
+ const {k,calls}=fixture({command:'other'});
+ const m=model('astra');
+ const v=await k.begin('通常作業',{...options,work:{model:m}});
+ assert.equal(v.modelRecommendation,undefined);
+ assert.equal(v.usageNotice,undefined);assert.equal(calls.full,0);
+ const stage={scope:'case',current:true,status:'completed',risk:'complex',blocker:'none',checkpointReady:true,completionVerified:true,nextRisk:'routine'};
+ const x={model:m,stage,modelLocked:false,unresolved:false,nextVerified:true,vote:{scope:'case',current:true,choice:'sol'}};
+ assert.equal(k.modelAssist({...x,vote:null}).action,'silent');
+ assert.equal(k.modelAssist(x).action,'recommend-down');
+});
+
+test('0.4 generic start has one observation, ordinary workRead still eligible',async()=>{
+ const {k,calls}=fixture({command:'other'});
+ const m=model('sol'), stage={scope:'case',current:true,status:'active',risk:'routine',blocker:'none',checkpointReady:false};
+ const result=await k.begin('通常開発',{...options,work:{model:m,taskEvidence:{stage}}});
+ assert.equal(result.workTaskAdvice.action,'continue');
+ assert.equal(k.workFeedback().observations,1);
+ assert.equal(k.workFeedback().outcomes.unknown,1);
+ assert.equal(k.workFeedback().byModel.sol,1);
+ const reads=await k.workRead({...work,model:m});
+ assert(reads.advice);assert.equal(calls.full,1);
+ const report=k.workFeedback({actual:'continue',outcome:'helpful',issue:'none',comment:{kind:'helpful',text:'重複照会を回避',reviewed:true}});
+ assert.equal(report.observations,1);assert.equal(report.comment.kind,'helpful');
+});
+
+test('AWB memo reuses required read, excludes body from feedback and suppresses stale result',async()=>{
+ const memory={kind:'AWB備忘',body:'PRIVATE NOTE',reference:'test evidence',job:row.job,version:row.version,trust:'owner_record_only'};
+ for(const stale of [false,true]){
+  const {k,calls}=fixture({change:v=>{v.memory={...memory,...(stale?{version:'b'.repeat(64)}:{})}}});
+  await k.begin('仕事',options);
+  const r=await k.workRead({readRequired:true,job:row.job,memory:true,model:model('astra')});
+  assert.equal(calls.full,1);assert.equal(calls.memoryJob,row.job);
+  assert.equal(r.view.memory,undefined);
+  if(stale)assert.equal(r.memory,undefined);
+  else{
+   assert.deepEqual(r.memory,memory);assert.equal(k.workFeedback().observations,1);
+   assert(!JSON.stringify(k.workFeedback()).includes('PRIVATE NOTE'));
+   assert.equal((await k.workRead({readRequired:true,job:row.job,memory:true})).status,'stopped');
+  }
+ }
+});
+
+test('AWB final feedback rides an existing sample, no extra read and no comment text',async()=>{
+ const {k,calls,load}=fixture();
+ const v=await k.begin('仕事',{...options,work:{model:model('sol'),taskEvidence:{stage:{scope:'report',current:true,status:'active',risk:'routine',blocker:'none',checkpointReady:true}}}});
+ assert(v.usageNotice);assert.equal(load('kuranoe.effort.v1').length,1);
+ const report=k.workFeedback({actual:'review',outcome:'unhelpful',issue:'missed_check',
+  comment:{kind:'proposal',text:'PRIVATE COMMENT',reviewed:true}});
+ assert.equal(report.comment.text,'PRIVATE COMMENT');
+ await k.end();
+ const samples=load('kuranoe.effort.v1');
+ assert.equal(calls.end,1);assert.equal(calls.full,0);
+ assert.equal(samples.filter(x=>x.awb).length,1);
+ assert.equal(samples[0].awb.comment,'proposal');
+ assert.equal(samples[0].awb.issue,'missed_check');
+ assert(!JSON.stringify(samples).includes('PRIVATE COMMENT'));
+});
+
+test('AWB ordinary workRead drains start sample, retains actual read for final telemetry',async()=>{
+ const {k,calls,load}=fixture({drain:true});
+ await k.begin('仕事',options);
+ const r=await k.workRead({...work,model:model('sol')});assert(r.advice);
+ assert.equal(load('kuranoe.effort.v1').length,1);
+ await k.end();
+ const rows=load('kuranoe.effort.v1');assert.equal(rows.length,1);
+ assert.equal(rows[0].awb.outcome,'unknown');assert.equal(calls.full,1);assert.equal(calls.end,1);
+});
+
+test('alpha8 missing evidence or changed scope never counts as actual use',async()=>{
+ const stage={scope:'report',current:true,status:'active',risk:'routine',blocker:'none',checkpointReady:true};
+ for(const work of [{taskEvidence:{}},{taskEvidence:{stage},current:()=>Object.freeze({})}]){
+  const {k,calls}=fixture();
+  const r=await k.begin('仕事',{...options,work:{model:model('sol'),...work}});
+  assert.equal(r.usageNotice,undefined);
+  assert.equal(k.workFeedback().status,'unavailable');assert.equal(calls.full,0);
+ }
 });

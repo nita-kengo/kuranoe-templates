@@ -5,6 +5,8 @@ import gate from './ledger-release.cjs';
 const {required,matrix,promote,settings}=gate;
 test('導線と依存ファイルを照合し、既知の小変更だけ試験を絞る',()=>{
  contracts();
+ const awb=plan(['tools/awb-context.cjs']);
+ assert(awb.all&&awb.tests.includes('awb-context.test.cjs')&&awb.tests.includes('model-assist.test.cjs'));
  const partial=plan(['tools/ledger-alert.py']);
  assert.equal(partial.all,false);assert.ok(partial.tests.includes('ledger-alert.test.mjs'));
  assert.ok(partial.roles.includes('poll')&&partial.roles.includes('signal'));

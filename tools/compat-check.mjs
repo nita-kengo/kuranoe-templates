@@ -8,9 +8,9 @@ import {checkHandover,checkBase} from './handover-check.mjs';
 import gate from './ledger-release.cjs';
 const dir=import.meta.dirname;
 const text=name=>readFileSync(join(dir,name),'utf8');
-const known=readdirSync(dir).filter(p=>p.endsWith('.test.mjs')).sort();
+const known=readdirSync(dir).filter(p=>/\.test\.(?:mjs|cjs)$/.test(p)).sort();
 const groups=[
- {roles:gate.required.map(r=>r.role),files:['task-origin.cjs','directory-text.cjs','task-relay.cjs','efficiency.mjs','series.mjs','handover-flow.cjs','handover-check.mjs','chat-post.cjs','chat-step.cjs','rename.mjs','role.mjs','repository-directory.cjs','handover-link.mjs','handover-auto.mjs','project-policy.cjs','record-input.cjs','workbench-policy.cjs','workbench-engine.cjs','model-assist.cjs','reuse-check.cjs','turn-call.cjs','turn.cjs','turn-view.mjs','owner-evidence.mjs','turn-bundle.py','program-pack.py','work-start.cjs','programs.py','ledger-read.py'],all:true},
+ {roles:gate.required.map(r=>r.role),files:['task-origin.cjs','directory-text.cjs','task-relay.cjs','efficiency.mjs','series.mjs','handover-flow.cjs','handover-check.mjs','chat-post.cjs','chat-step.cjs','rename.mjs','role.mjs','repository-directory.cjs','handover-link.mjs','handover-auto.mjs','project-policy.cjs','record-input.cjs','workbench-policy.cjs','workbench-engine.cjs','model-assist.cjs','awb-context.cjs','reuse-check.cjs','turn-call.cjs','turn.cjs','turn-view.mjs','owner-evidence.mjs','turn-bundle.py','program-pack.py','work-start.cjs','programs.py','ledger-read.py'],all:true},
  {roles:['signal','poll'],files:['ledger-watch.cjs','ledger-watch-host.cjs'],tests:['ledger-watch','save-check','ledger-alert']},
  {roles:['directory','publisher'],files:['ledger-overview.mjs','workspace.mjs'],tests:['handover','inbox-check','ledger-overview','save-check']},
  {roles:['risk','service','lab','signal','poll'],files:['ledger-host.cjs','ledger-bridge.cjs','ledger-writer.cjs','save-check.mjs'],tests:['handover','save-check','direct-ledger','ledger-alert','ledger-watch','ledger-lanes']},

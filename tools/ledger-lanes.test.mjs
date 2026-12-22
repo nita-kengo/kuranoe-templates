@@ -1655,13 +1655,15 @@ test('DEV-048/61: normal read and owner save only, office-only reporting',async 
  assert.equal(x.reads.length,before);
  const a=await officeHost.efficiency({...scope(office),period});
  assert(a.rows.every(r=>r[1]===null));assert.deepEqual(x.writes,[]);
- pending=[{...row,op:'other',nonce:'e'.repeat(32)}];
+ pending=[{...row,op:'other',nonce:'e'.repeat(32),awb:{revision:'a'.repeat(40),task:'development',model:'sol',outcome:'unhelpful',issue:'missed_check',comment:'proposal',extraReads:0,extraCalls:0}}];
  const saved=await host.runWhenFree({...scope(lead),request:record('DEV-997')});
  assert.equal(saved.status,'verified');assert.deepEqual(x.writes,[lead]);
  const report=await officeHost.efficiency({...scope(office),period});
  assert.deepEqual(report.rows.find(r=>r[0]===lead)[1].map(r=>r.slice(0,2)).sort(),[['other',1],['overview',1]]);
  assert(report.rows.filter(r=>r[0]!==lead).every(r=>r[1]===null));
  assert(!JSON.stringify(report).includes('DEV-997'));assert.deepEqual(x.writes,[lead]);
+ assert.equal(report.awb.confirmed,1);assert.equal(report.awb.byRevision[0].observations,1);
+ assert.deepEqual(report.awb.byRevision[0].improvementCandidates,[{task:'development',issue:'missed_check',count:1}]);
  await assert.rejects(officeHost.efficiency({...scope(office),ownerId:lead,period}));
  x.service.effort={take(){throw Error('broken')}};
  assert.equal((await host.runWhenFree({...scope(lead),request:record('DEV-998')})).status,'verified');

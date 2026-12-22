@@ -43,14 +43,14 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
       s.view.unconfirmed?.length||s.view.alerts?.fresh?.length||s.view.directoryWork?.length||s.view.handoverDue)
     return {action:'silent',reason:'host_not_eligible',advisory:true};
    const m=modelAssistModule();
-   return m.taskAssist(input);
+   return m.taskAssist({...input,pending:s.view.pending});
   }catch{return {action:'review',reason:'advice_unavailable',advisory:true}}
  }
  function modelDeclaration(model){
   try{
    const s=load(slot);
    const engineUsed=s?.revision===revision&&!s.closed&&(!state||same(s,state))
-      ?!!(s.workObservation||s.modelUsage):undefined;
+      ?!!(s.workObservation||s.modelUsage||s.workMemoryUsed):undefined;
    return modelAssistModule().declaration({model,engineUsed});
   }catch{return {model:'未確認',support:'未確認',text:'モデル不明｜AWB未確認'}}
  }
@@ -71,50 +71,89 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
  }
  // Replaces exactly one previously required inspect('next') in a normal
  // owner task. It is never run just to decide whether to use support.
- async function workRead(options={}){
+ async function workReadImpl(options={}){
   const s=load(slot);
   if(busy||!s||s.revision!==revision||s.command!=='other'||!policy.supported(s)||
-     state&&!same(s,state)||s.workObservation||options?.readRequired!==true||typeof options?.job!=='string'||!options.job.trim())
+     state&&!same(s,state)||s.workObservation||s.workMemoryUsed||options?.readRequired!==true||typeof options?.job!=='string'||!options.job.trim())
    return {status:'stopped'};
   busy=true;
   try{
    const started=Date.now();
    options=Object.freeze({job:options.job,assess:options.assess,model:options.model,
-    need:options.need,stop:options.stop,current:options.current});
+    need:options.need===true||options.memory===true,stop:options.stop,current:options.current,memory:options.memory===true});
    let decision,current;
    try{
     decision=policy.preflight(s,options);
     if(decision.use)current=scopeCheck(options);
    }catch{decision=null}
-   const reader=turn??await open({tools,repo,revision,...s.options});
+   const reader=turn??await open({tools,repo,revision,...s.options,effort});
    if(reader.revision!==revision||!same(s,load(slot)))return {status:'stopped'};
-   const view=await reader.inspect('next',undefined,s.seen);
+   const memoryJob=decision?.use&&options.memory&&options.job.length<=96?options.job:undefined;
+   const view=await reader.inspect('next',undefined,s.seen,undefined,undefined,undefined,false,memoryJob);
+   const memory=view.memory;
+   if(Object.hasOwn(view,'memory'))delete view.memory;
    if(!decision?.use)return {view};
    const saved=copy(s);
    const live=()=>current()&&same(saved,load(slot));
+   let matched=false;
+   try{matched=memoryJob&&live()&&policy.target(s,view,memoryJob)&&memory?.job===memoryJob&&
+    memory.version===view.jobs.find(j=>j.job===memoryJob)?.version&&memory.trust==='owner_record_only'}catch{}
    const advice=await assist(s,view,options,decision,live,started);
+   let memo={};
+   try{if(matched&&live()&&Date.now()-started>=0&&Date.now()-started<60000)memo={memory,usageNotice:modelAssistModule().declaration({model:options.model,engineUsed:true})}}catch{}
    if(advice&&same(saved,load(slot))){
     state=s;save();
-    return {view,advice,usageNotice:modelAssistModule().declaration({model:options.model,engineUsed:true})};
+    return {view,advice,...memo,usageNotice:modelAssistModule().declaration({model:options.model,engineUsed:true})};
    }
-   return {view};
+   if(memo.memory){
+    s.workMemoryUsed=true;
+    if(!s.workGenericObservation){
+     const id=Array.from({length:4},()=>Math.floor(Math.random()*4294967296).toString(16).padStart(8,'0')).join('');
+     s.workGenericObservation={id,task:'other',state:'unknown',advice:'review',actual:'unknown',outcome:'unknown',issue:'unknown',
+      model:decision.model,extraReads:0,extraCalls:0,cueChars:null,materialChars:null,manualInterventions:null,elapsedMs:null};
+    }
+    state=s;save()
+   }
+   return {view,...memo};
   }finally{busy=false}
+ }
+ // workRead is a genuine required read. Record its existing operation
+ // even when the previous sample was drained by that read.
+ async function workRead(options={}){
+  if(busy)return workReadImpl(options);
+  sample={start:Date.now(),seen:new Set(),files:0,repeats:0,cached:0,shell:0,commands:0};
+  try{
+   const result=await workReadImpl(options);
+   try{
+    const row=measure('other',{job:options.job},result),saved=load(buffer)??[];
+    if(row&&saved.length<32)store(buffer,[...saved,row]);
+   }catch{}
+   return result;
+  }finally{sample=null}
  }
  // Return only an anonymous aggregate. Keep the original observation ID on
  // a human outcome update. No business record, automatic dispatch or new DB.
  function workFeedback(update){
   try{
    const s=load(slot);
-   if(busy||s?.revision!==revision||!s.workObservation||s.blocked||s.writing||state&&!same(state,s))
+   if(busy||s?.revision!==revision||!(s.workObservation||s.workGenericObservation)||s.blocked||s.writing||state&&!same(state,s))
     return {status:'unavailable'};
    const {feedback}=engine();
+   const source=s.workFeedbackSource??(s.workObservation?'workObservation':'workGenericObservation');
+   if(!s[source])return {status:'unavailable'};
    if(update!==undefined){
-    if(!fields(update,['actual','outcome','issue'])||s.workReported)return {status:'invalid'};
-    s.workObservation=feedback.clean({...s.workObservation,...update});
+    const {comment,...outcome}=update??{};
+    if(!fields(outcome,['actual','outcome','issue'])||s.workReported||s.closed)return {status:'invalid'};
+    const verified=feedback.clean({...s[source],...outcome});
+    const note=comment===undefined?null:modelAssistModule().reportComment(comment);
+    if(comment!==undefined&&!note)return {status:'invalid'};
+    s[source]=verified;s.workFeedbackSource=source;
+    if(note)s.workComment=note;
     s.workReported=true;
     state=s;save();
    }
-   return feedback.aggregate([s.workObservation]);
+   const report=feedback.aggregate([s[source]]);
+   return s.workComment?{...report,comment:copy(s.workComment)}:report;
   }catch{return {status:'invalid'}}
  }
  function priorityAllowed(){
@@ -342,9 +381,29 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   }
   return result;
  }
+ // Carry one final AWB observation in an already-existing verified sample.
+ // Unknown outcomes stay unknown; neither a separate call nor a synthetic
+ // measurement is generated. Free-text comments never enter this queue.
+ function attachWorkFeedback(){
+  try{
+   const s=load(slot),o=s?.options?.origin,c=s?.options?.context,b=s?.options?.binding;
+   if(!s||s.revision!==revision||s.closed||s.blocked||s.writing||state&&!same(state,s)||
+      !['other','next'].includes(s.command)||s.view?.status!=='checked'||s.view.pending!==0||
+      o?.kind!=='manual'||o.designatedOwner!==b?.who||o.conversationUrl!==b?.url||
+      o.generated||o.automatic||o.acting||o.test||o.revoked||o.stopped||o.succession||o.appointment||
+      b.pending||b.titleHint||c.quoted||c.inEnvelope||c.stop||c.readOnly||c.awaitingNumber||s.handover||s.recovery||s.priority)return;
+   const r=s[s.workFeedbackSource??(s.workObservation?'workObservation':'workGenericObservation')];
+   if(!r)return;
+   const rows=load(buffer);
+   if(!Array.isArray(rows)||!rows.length||rows.some(x=>x.awb))return;
+   const awb=engine().feedback.telemetry(r,s.workComment?.kind,revision);
+   store(buffer,[...rows.slice(0,-1),{...rows.at(-1),awb}]);
+  }catch{/* feedback is optional; the end check must still run */}
+ }
  async function run(step,data){
   if(busy)throw Error('同時操作禁止');
   if(step==='begin')try{store(buffer,[])}catch{}
+  if(step==='end')attachWorkFeedback();
   sample={start:Date.now(),seen:new Set(),files:0,repeats:0,cached:0,shell:0,commands:0};
   if(step==='begin')sample.carry=previousEnd(data[1]??{});
   const result=await executeStep(step,data);
@@ -389,12 +448,27 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
       }
      }catch{/* Keep the official read and the existing follow-up flow. */}
     }
+    let eligible=false;
     if(!out.usageNotice&&work.stop!==true&&state.command==='other'&&work.taskEvidence&&out.status==='checked'&&out.pending===0){
+     try{eligible=turn.revision===revision&&current()&&policy.supported(state)}catch{}
+    }
+    if(eligible){
      const advice=modelAssist({...work.taskEvidence,model:work.model,need:work.need},true);
-     if(advice.usageNotice){state.modelUsage=true;out.workTaskAdvice=advice;out.usageNotice=advice.usageNotice;}
+     if(advice.usageNotice){
+      state.modelUsage=true;out.workTaskAdvice=advice;out.usageNotice=advice.usageNotice;
+      // One anonymous, locally observed start; the ledger observation wins
+      // if the existing required full read later produces richer evidence.
+      const detected=advice.usageNotice.model;
+      const tag=({'Sol':'sol','Astra':'astra','Instant':'instant','6.2':'other','6.3':'other'})[detected]??'unknown';
+      const id=Array.from({length:4},()=>Math.floor(Math.random()*4294967296).toString(16).padStart(8,'0')).join('');
+      state.workGenericObservation={id,task:'other',state:'unknown',
+       advice:['continue','review','explain_wait','report_done'].includes(advice.action)?advice.action:'review',
+       actual:'unknown',outcome:'unknown',issue:'unknown',model:tag,extraReads:0,extraCalls:0,
+       cueChars:null,materialChars:null,manualInterventions:null,elapsedMs:null};
+     }
     }
     const recommendation=recommendModel({command:state.command,message:msg,task:modelTask,view:session.view,origin,context:state.options.context});
-    if(recommendation)out.modelRecommendation=recommendation;
+    if(recommendation&&!(recommendation.model==='Sol medium'&&modelAssistModule().isAstra(work.model)&&out.workTaskAdvice?.action!=='recommend-down'))out.modelRecommendation=recommendation;
     // A published office can outlive the host session that issued its
     // notice. Resume from the verified owner ledger, never from chat text.
     if(flow&&(state.command==='other'||state.command==='next'&&out.handoverDue)&&out.status==='checked'&&!quoted&&!inEnvelope&&!awaitingNumber&&

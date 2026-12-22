@@ -131,7 +131,43 @@ function aggregate(rows){
  return {schema:1,engine:'0.3.1-pilot1',observations:seen.size,outcomes,byModel,metrics,
          regressionCandidates:[...cases.values()],actualTokens:null,quotaDelta:null};
 }
-module.exports={clean,aggregate};
+// Minimal typed telemetry: no observation IDs, work IDs or free text.
+function telemetry(raw,comment,revision){
+ const r=clean(raw);
+ if(typeof revision!=='string'||!/^[a-f0-9]{40}$/.test(revision)||/^0+$/.test(revision))throw Error('unverified revision');
+ const note=comment===undefined?'none':comment;
+ if(!['none','helpful','friction','proposal'].includes(note))throw Error('invalid comment kind');
+ return {revision,task:r.task,model:r.model,outcome:r.outcome,issue:r.issue,comment:note,
+  extraReads:r.extraReads,extraCalls:r.extraCalls};
+}
+function validTelemetry(x){
+ const keys=['revision','task','model','outcome','issue','comment','extraReads','extraCalls'];
+ return x&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k))&&
+  typeof x.revision==='string'&&/^[a-f0-9]{40}$/.test(x.revision)&&!/^0+$/.test(x.revision)&&
+  ['task','model','outcome','issue'].every(k=>allowed[k].includes(x[k]))&&
+  ['none','helpful','friction','proposal'].includes(x.comment)&&
+  ['extraReads','extraCalls'].every(k=>x[k]===null||Number.isSafeInteger(x[k])&&x[k]>=0&&x[k]<=100000000);
+}
+// Only already authorized, reviewed single-report comments. Receipt keys
+// stay in the caller's scope, used solely to reject replay and conflict.
+// Exact wording grouped; no inferred sentiment, auto-promotion or content execution.
+function reviewComments(rows){
+ if(!Array.isArray(rows)||rows.length>1000)throw Error('report limit');
+ const seen=new Map(),groups=new Map();let rejected=0;
+ for(const r of rows){
+  const note=r?.report?.comment,receipt=r?.receipt;
+  if(typeof receipt!=='string'||!receipt.trim()||receipt.length>128||
+     r?.report?.observations!==1||!note||!['helpful','friction','proposal'].includes(note.kind)||
+     typeof note.text!=='string'||note.text!==note.text.trim()||!note.text||
+     [...note.text].length>80||/[\x00-\x1f\x7f\u2028\u2029@]|https?:|libfile_|\d{7}/iu.test(note.text)){rejected++;continue}
+  const k=JSON.stringify([note.kind,note.text]);
+  if(seen.has(receipt)){if(seen.get(receipt)!==k)throw Error('conflicting report');continue}
+  seen.set(receipt,k);
+  const v=groups.get(k)??{kind:note.kind,text:note.text,count:0};v.count++;groups.set(k,v);
+ }
+ return {reviewed:seen.size,rejected,comments:[...groups.values()].sort((a,b)=>b.count-a.count||a.kind.localeCompare(b.kind)),advisory:true};
+}
+module.exports={clean,aggregate,telemetry,validTelemetry,reviewComments};
 
 return module.exports;})({});
 

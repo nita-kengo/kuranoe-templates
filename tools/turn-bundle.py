@@ -27,7 +27,7 @@ def install(repo, revision, cache):
         if not line:
             continue
         metadata, name = line.decode().split('\t')
-        if name != 'PROJECT-RULES.md' and (not re.fullmatch(r'[\w.-]+\.(cjs|mjs|py)', name) or name.endswith('.test.mjs')):
+        if name != 'PROJECT-RULES.md' and (not re.fullmatch(r'[\w.-]+\.(cjs|mjs|py)', name) or name.endswith(('.test.mjs', '.test.cjs'))):
             continue
         mode, kind, oid = metadata.split()
         if kind != 'blob' or mode not in ('100644', '100755'):

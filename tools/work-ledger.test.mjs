@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync,cpSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {bind,hash,filename,init,inspect,migrate} from './work-ledger.mjs';
+import {bind,hash,filename,init,inspect,migrate,ownerMemory,jobVersion,scanArchive} from './work-ledger.mjs';
 const scratch=t=>{const p=mkdtempSync(join(tmpdir(),'case-'));t.after(()=>rmSync(p,{recursive:true,force:true}));return p};
 const a='開発統括',b='業務改善室',c='取締役会';
 const org=[a,b,c].map((s,i)=>'- ['+s+'](https://chatgpt.com/c/a-'+i+')').join('\n');
@@ -63,4 +63,23 @@ test('配信は受信欄のみ。宛先、受領者、原文、追記の一致�
  assert.equal(inspect(p(b),b).pending.length,0);
  assert.equal(inspect(p(c),c).pending.length,1);
  assert.equal(hash(readFileSync(p('ThreadDeck'))),frozen);
+});
+
+test('AWB owner note: normal record, reopen, exact current job, no duplicate storage',t=>{
+ const p=join(scratch(t),'ledger.sqlite');init(p,a);
+ const l=bind(a,p),job='AWB-1';
+ const read=(owner=a,key=job)=>scanArchive(p,a,undefined,db=>ownerMemory(db,owner,key));
+ const base={event:'note-1',job,kind:'AWB調査',text:'調査結果は参照先の記録による',artifact:'report.md#result',
+  state:'進行中',next:'結果を再照合する',expected:null};
+ assert.equal(read(),null);l.batch([],[base]);
+ const prior=read();assert.equal(prior.body,base.text);assert.equal(prior.trust,'owner_record_only');
+ assert.equal(read(b),null);assert.equal(read(a,'AWB-2'),null);
+ assert.equal(scanArchive(p,a,undefined,db=>ownerMemory(db,a,job,Date.parse(prior.recorded)+86400000)),null);
+ const bytes=hash(readFileSync(p));assert.deepEqual(read(),prior);assert.equal(hash(readFileSync(p)),bytes);
+ assert.throws(()=>l.batch([],[{...base,event:'stale'}]),/stale job decision/);
+ l.batch([],[{...base,event:'note-2',kind:'通常記録',text:'次の工程に移行',expected:prior.version}]);
+ assert.equal(read(),null);
+ const version=jobVersion(inspect(p,a).jobs.find(j=>j.job===job));
+ l.batch([],[{...base,event:'note-3',state:'完了',expected:version}]);
+ assert.equal(read(),null);
 });

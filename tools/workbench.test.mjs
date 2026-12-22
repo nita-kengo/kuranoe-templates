@@ -96,3 +96,15 @@ test('AWB-032 approval or task changes never become an execution instruction',as
  const a=await q.k.workRead({...work,current:()=>token,assess:x=>{token=Object.freeze({});return work.assess(x)}});
  assert.equal(a.advice,undefined);assert.equal(q.k.workFeedback().status,'unavailable');
 });
+
+test('AWB approved report comments grouped by exact wording, replay and conflict',async()=>{
+ const {default:wb}=await import('./workbench-engine.cjs');
+ const report={observations:1,comment:{kind:'proposal',text:'表示を短くする'}};
+ const rows=[{receipt:'private-1',report},{receipt:'private-2',report},{receipt:'private-1',report},
+  {receipt:'private-3',report:{...report,comment:{kind:'proposal',text:'https://secret'}}}];
+ const r=wb.feedback.reviewComments(rows);
+ assert.equal(r.reviewed,2);assert.equal(r.rejected,1);
+ assert.deepEqual(r.comments,[{kind:'proposal',text:'表示を短くする',count:2}]);
+ assert(!JSON.stringify(r).includes('private-'));
+ assert.throws(()=>wb.feedback.reviewComments([...rows,{receipt:'private-1',report:{...report,comment:{kind:'friction',text:'別内容'}}}]),/conflicting/);
+});

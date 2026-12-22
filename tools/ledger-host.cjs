@@ -787,6 +787,11 @@ else:
   if(!['check','next','overview','resume','board','evidence'].includes(purpose)||!who||!url||!ownerId||!pins?.idx||!pins.org||
     new Set([pins.idx,pins.org,ownerId]).size!==3)throw Error('invalid inspection');
   const cfg={who,url,ownerId,pins,purpose,cursor,privateDir,policy:input.policy,inline:input.inline===true,local:input.local};
+  if(typeof input.memoryJob==='string'&&input.memoryJob.trim()&&input.memoryJob.length<=96&&
+     purpose==='next'&&!acting&&!transition&&!input.pending&&input.message===undefined&&
+     source?.kind==='manual'&&source.designatedOwner===who&&source.conversationUrl===url&&
+     !['appointment','succession','test','stopped','revoked','generated','automatic'].some(k=>source[k]))
+    cfg.memoryJob=input.memoryJob;
   if(purpose==='evidence'){
    if(source?.kind!=='manual'||source.designatedOwner!==who||source.conversationUrl!==url||acting||input.pending||source.appointment||
       source.succession||source.test||source.stopped||source.revoked||source.generated||source.automatic||

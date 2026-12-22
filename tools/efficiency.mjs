@@ -5,6 +5,8 @@ import {randomBytes,createHash} from 'node:crypto';
 import {lstatSync,mkdirSync,chmodSync} from 'node:fs';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
+import workbench from './workbench-engine.cjs';
+const {validTelemetry}=workbench.feedback;
 
 export const columns=['calls','ms','files','repeatFiles','repeatCalls','inputChars','inputBytes',
  'outputChars','outputBytes','shellChars','shellSamples','targets','cached','unchanged','notDue',
@@ -69,10 +71,13 @@ export function collectSample(s){
    // writers insert by column name, leaving started NULL.
    if(!db.prepare('PRAGMA table_info(queue)').all().some(c=>c.name==='started'))
     db.exec('ALTER TABLE queue ADD COLUMN started TEXT');
-   const add=db.prepare('INSERT OR IGNORE INTO queue(nonce,day,op,counts,started) VALUES(?,?,?,?,?)');
+   if(!db.prepare('PRAGMA table_info(queue)').all().some(c=>c.name==='awb'))
+    db.exec('ALTER TABLE queue ADD COLUMN awb TEXT');
+   const add=db.prepare('INSERT OR IGNORE INTO queue(nonce,day,op,counts,started,awb) VALUES(?,?,?,?,?,?)');
    for(const m of ms){
     const observed=revision(m.started)&&startOps.has(m.op)&&!s.source.generated&&!s.source.automatic&&!s.pending;
-    add.run(m.nonce,m.day,m.op,JSON.stringify(m.values),observed?m.started:null);
+    const awb=!s.source.generated&&!s.source.automatic&&!s.pending&&validTelemetry(m.awb)?JSON.stringify(m.awb):null;
+    add.run(m.nonce,m.day,m.op,JSON.stringify(m.values),observed?m.started:null,awb);
    }
    return true;
   })===true;
@@ -89,11 +94,21 @@ export function includeSamples(cx,s){
   try{
    cx.exec('CREATE TABLE IF NOT EXISTS efficiency_daily(day TEXT, op TEXT, counts TEXT, PRIMARY KEY(day,op)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS efficiency_sync(stream TEXT PRIMARY KEY,seq INTEGER) WITHOUT ROWID');
    const old=cx.prepare('SELECT seq FROM efficiency_sync WHERE stream=?').get(data.id)?.seq??0;
-   let high=old;const groups=new Map(),starts=new Set();
+   let high=old;const groups=new Map(),starts=new Set(),awb=new Map();
    for(const r of data.rows){
     assert(day(r.day)&&operations.has(r.op)&&ok(r.seq));
     if(r.seq<=old)continue;
     if(revision(r.started)&&startOps.has(r.op))starts.add(r.day+' '+r.started);
+    // Malformed optional telemetry must not block normal metrics or a write.
+    if(r.awb)try{
+     const a=JSON.parse(r.awb);
+     if(validTelemetry(a)){
+      const {extraReads,extraCalls,...category}=a,k=JSON.stringify([r.day,category]);
+      const d=awb.get(k)??[0,0,0,0,0];
+      d[0]++; d[1]+=Number(extraReads!==null);d[2]+=extraReads??0;
+      d[3]+=Number(extraCalls!==null);d[4]+=extraCalls??0;awb.set(k,d);
+     }
+    }catch{}
     const k=r.day+' '+r.op;
     groups.set(k,sum(groups.get(k)??zeros(),JSON.parse(r.counts)));high=r.seq;
    }
@@ -109,6 +124,17 @@ export function includeSamples(cx,s){
     cx.exec('CREATE TABLE IF NOT EXISTS efficiency_start(day TEXT, revision TEXT, PRIMARY KEY(day,revision)) WITHOUT ROWID');
     const putStart=cx.prepare('INSERT OR IGNORE INTO efficiency_start VALUES(?,?)');
     for(const pair of starts)putStart.run(...pair.split(' '));
+   }
+   if(awb.size){
+    cx.exec('CREATE TABLE IF NOT EXISTS efficiency_awb(day TEXT, category TEXT, counts TEXT, PRIMARY KEY(day,category)) WITHOUT ROWID');
+    const read=cx.prepare('SELECT counts FROM efficiency_awb WHERE day=? AND category=?');
+    const put=cx.prepare('INSERT OR REPLACE INTO efficiency_awb VALUES(?,?,?)');
+    for(const [key,v] of awb){
+     const [d,c]=JSON.parse(key),category=JSON.stringify(c);
+     const before=read.get(d,category);
+     const totals=plusAwb(before?JSON.parse(before.counts):[0,0,0,0,0],v);
+     put.run(d,category,JSON.stringify(totals));
+    }
    }
    cx.prepare('INSERT OR REPLACE INTO efficiency_sync VALUES(?,?)').run(data.id,high);
    cx.exec('RELEASE measurement');
@@ -140,4 +166,39 @@ export function periodTotals(cx,s){
   data.set(r.op,sum(data.get(r.op)??zeros(),JSON.parse(r.counts)));
  }
  return data.size?[...data].map(([op,a])=>[op,...a]):null;
+}
+
+// Sealed owner aggregate only, through the already authorized efficiency read.
+function plusAwb(a,b){
+ const valid=v=>Array.isArray(v)&&v.length===5&&v.every(ok)&&v[1]<=v[0]&&v[3]<=v[0]&&
+  (v[1]!==0||v[2]===0)&&(v[3]!==0||v[4]===0);
+ assert(valid(a)&&valid(b));const c=a.map((v,i)=>v+b[i]);assert(valid(c));return c;
+}
+export function periodAwb(cx,s){
+ allowReport(s);
+ if(!cx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='efficiency_awb'").get())return [];
+ const rows=[];
+ for(const r of cx.prepare('SELECT category, counts FROM efficiency_awb WHERE day BETWEEN ? AND ?').all(s.period.from,s.period.to)){
+  const c=JSON.parse(r.category);
+  assert(validTelemetry({...c,extraReads:null,extraCalls:null}));
+  rows.push({category:c,counts:plusAwb([0,0,0,0,0],JSON.parse(r.counts))});
+ }
+ return rows;
+}
+// Deterministic improvements queue: count observed issues, never infer causes,
+// success rates from missing reports, token savings or grant authority.
+export function summarizeAwb(groups,eligible,confirmed){
+ const byRevision=new Map();
+ for(const {category:c,counts:v} of groups){
+  assert(validTelemetry({...c,extraReads:null,extraCalls:null}));
+  const x=byRevision.get(c.revision)??{revision:c.revision,observations:0,outcomes:{helpful:0,unhelpful:0,unknown:0,none:0},
+   byModel:{},comments:{helpful:0,friction:0,proposal:0,none:0},issues:new Map(),extraReads:{observed:0,total:0},extraCalls:{observed:0,total:0}};
+  x.observations+=v[0];x.outcomes[c.outcome]+=v[0];x.byModel[c.model]=(x.byModel[c.model]??0)+v[0];x.comments[c.comment]+=v[0];
+  x.extraReads.observed+=v[1];x.extraReads.total+=v[2];x.extraCalls.observed+=v[3];x.extraCalls.total+=v[4];
+  if(!['none','unknown'].includes(c.issue)){const key=c.task+' '+c.issue;x.issues.set(key,(x.issues.get(key)??0)+v[0])}
+  byRevision.set(c.revision,x);
+ }
+ return {eligible,confirmed,unconfirmed:eligible-confirmed,byRevision:[...byRevision.values()].map(({issues,...x})=>({...x,
+  improvementCandidates:[...issues].map(([key,count])=>{const [task,issue]=key.split(' ');return {task,issue,count}})
+   .sort((a,b)=>b.count-a.count||a.issue.localeCompare(b.issue)),actualTokens:null,quotaDelta:null}))};
 }

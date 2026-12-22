@@ -15,7 +15,7 @@ import {rejectConflict} from './workspace.mjs';
 import {verifyRoster,preparationSnapshot,researchSection,activeOffice} from './ledger-overview.mjs';
 import {checkInitialSchema} from './sender-directory.mjs';
 import {verifySuccession,identify} from './handover-link.mjs';
-import {collectSample,includeSamples,periodTotals,periodStarts,allowReport,columns} from './efficiency.mjs';
+import {collectSample,includeSamples,periodTotals,periodStarts,periodAwb,summarizeAwb,allowReport,columns} from './efficiency.mjs';
 import policy from './project-policy.cjs';
 import directory from './directory-text.cjs';
 import {senderCodes,parseKey} from './sender-id.mjs';
@@ -960,7 +960,7 @@ export function efficiency(s){
  // Preserve the historical counters and the exact read set. Count only
  // offices currently eligible to use the normal verified entry.
  const eligible=active.filter(d=>activeOffice(d,ix)&&!d.handoverPending);
- const versions=new Map();
+ const versions=new Map(),awbGroups=[];let awbConfirmed=0;
  if(s.runtimeRevision!==undefined){
   assert(typeof s.runtimeRevision==='string'&&/^[a-f0-9]{40}$/.test(s.runtimeRevision)&&!/^0+$/.test(s.runtimeRevision));
   versions.set(s.runtimeRevision,new Set());
@@ -974,12 +974,13 @@ export function efficiency(s){
     if(!versions.has(sha))versions.set(sha,new Set());
     versions.get(sha).add(d.library_file_id);
    }
+   if(eligible.includes(d))try{const a=periodAwb(cx,s);if(a.length){awbConfirmed++;awbGroups.push(...a)}}catch{}
    return periodTotals(cx,s);
   })];
  });
  const rollout={eligible:eligible.length,current:s.runtimeRevision??null,
   byRevision:[...versions].map(([revision,seen])=>({revision,confirmed:seen.size,unconfirmed:eligible.length-seen.size}))};
- return {status:'checked',period:{from:s.period.from,to:s.period.to},columns:['op',...columns],rows,rollout};
+ return {status:'checked',period:{from:s.period.from,to:s.period.to},columns:['op',...columns],rows,rollout,awb:summarizeAwb(awbGroups,eligible.length,awbConfirmed)};
 }
 // Shared by the writer and the owner-only readback. A marker name by
 // itself is not evidence of a completed review.

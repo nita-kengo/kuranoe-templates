@@ -81,14 +81,14 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   }catch{return {status:'directory_unverified',items:[]}}
  }
  const titleHint=input.titleHint===true; delete input.titleHint;
- async function inspect(purpose='check',cursor,previous=[],message,memo,link,finalCheck=false){
+ async function inspect(purpose='check',cursor,previous=[],message,memo,link,finalCheck=false,memoryJob){
   if(!['next','check','overview','resume','board'].includes(purpose))throw Error('invalid purpose');
   const observe=async()=>{
    const old=memo?.prior;
    if(memo)delete memo.prior;
    const age=old?Date.now()-old.at:-1;
    const reuse=old&&age>=0&&age<60000?old.token:undefined;
-   const result=await host.inspectTurn({...input,purpose,cursor,message,link,finalCheck,policy:pkg.guides?.policy,inline:true,
+   const result=await host.inspectTurn({...input,purpose,cursor,message,link,finalCheck,...(memoryJob?{memoryJob}:{}),policy:pkg.guides?.policy,inline:true,
     ...(memo?{local:{revision,stamp:memo.stamp,reuse,...(memo.rememberOne?{rememberOne:true}:{}),...(titleHint&&message?{titleHint:true}:{})}}:{})});
    const raw=result.inline??JSON.parse(await readText(result.path));
    if(raw.same&&(!reuse||raw.token!==reuse))throw Error('unconfirmed repeat');
