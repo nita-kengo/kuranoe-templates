@@ -51,6 +51,38 @@ test('APK delivery checks the approval, scope and saved bytes and never retries 
  assert.equal(count,1);same=false;
  const b=await call('second');assert.equal(b.stage,'readback');assert.equal(b.link,undefined);
  fail=true;assert.equal((await call('third')).stage,'save');await call('third');assert.equal(count,3);
+ // A read-only, per-artifact workflow is created once and is reusable on resume.
+ const gw='nita-kengo/Kuranoe-Gateway';
+ const path='.github/workflows/approved-handoff.yml';
+ let branch,content,changed=false,finished=false,creates=0;
+ const cloudHead='d'.repeat(40);
+ Object.assign(approval,{repositoryId:123,package:'example.test',code:1,schema:2});
+ const cloudCall=permit=>k.apk({target,app,sha256,route:'direct',cloud:true,artifactName:'build',deliveryId:'cloud'},permit);
+ Object.assign(tools,{
+  mcp__codex_apps__github_get_repo:async({repository_full_name:r})=>ok({id:r===gw?1481365195:123,repository_full_name:r,
+    visibility:'private',archived:false,default_branch:'main'}),
+  mcp__codex_apps__github_fetch_file:async({path:p})=>ok({content:p===path?content+(changed?'x':''):
+    p.endsWith('/release_policy.json')?JSON.stringify({'example.test':{id:123,repo:target.repo}}):JSON.stringify(approval)}),
+  mcp__codex_apps__github_search_branches:async()=>ok({branches:branch?[{branch}]:[]}),
+  mcp__codex_apps__github_create_branch:async a=>{creates++;branch=a.branch_name;return ok({branch})},
+  mcp__codex_apps__github_create_file:async a=>{content=a.content;return ok({commit_sha:cloudHead})},
+  mcp__codex_apps__github_compare_commits:async()=>ok({files:[{filename:path,status:'added'}]}),
+  mcp__codex_apps__github_fetch_commit:async({commit_sha})=>ok({commit:{sha:content&&commit_sha===branch?cloudHead:head}}),
+  mcp__codex_apps__github_fetch_commit_workflow_runs:async({commit_sha})=>ok({workflow_runs:commit_sha===cloudHead?
+    [{id:8,name:'Approved APK evidence',status:finished?'completed':'in_progress',conclusion:'success'}]:
+    [{id:7,workflow_id:5,status:'completed',conclusion:'success'}]}),
+  mcp__codex_apps__github_fetch_workflow_run_jobs:async()=>ok({jobs:[{name:'evidence',id:1,status:'completed',conclusion:'success'}]}),
+  mcp__codex_apps__github_fetch_workflow_job_logs:async()=>ok({content:'incomplete'})
+ });
+ fail=false;
+ assert.equal((await cloudCall(phase=>phase==='start')).stage,'cloud-workflow');
+ assert.equal(creates,0);
+ assert.equal((await cloudCall(()=>true)).status,'pending');
+ assert.match(content,/actions: read/);assert.doesNotMatch(content,/actions\/checkout|secrets\./);
+ changed=true;assert.equal((await cloudCall(()=>true)).stage,'cloud-workflow');
+ changed=false;finished=true;
+ assert.equal((await cloudCall(()=>true)).stage,'cloud-evidence');
+ assert.equal(creates,1);assert.equal(count,3);
  data.get('kuranoe.turn').closed=true;assert.equal((await call('fourth')).stage,'session');
 });
 

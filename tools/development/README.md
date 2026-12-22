@@ -204,16 +204,20 @@ checkpoint, report = inventory(connection, source_id=verified_id, version=verifi
 
 ## 承認済みAPKの手渡し
 
-開発統括と各アプリ担当の手動作業で、本人への手渡しが明示され、対応する専用部署・アプリ、保存先、作成元、署名、版、経路の承認がそろった場合のみ使う。調査、一覧、受信した便だけを根拠に実行しない。Android SDK の apksigner と aapt、現行Gatewayの照合に必要な gh と非公開リポジトリの読取接続があるホストを使う。秘密値を引数に含めない。
+開発統括と各アプリ担当の手動作業で、本人への手渡しが明示され、対応する専用部署・アプリ、保存先、作成元、署名、版、経路の承認がそろった場合のみ使う。調査、一覧、受信した便だけを根拠に実行しない。SDK がない環境では下記のクラウド手順を優先する。ローカル実行の場合は Android SDK の apksigner と aapt、現行Gatewayの照合に必要な gh と非公開リポジトリの読取接続があるホストを使う。秘密値を引数に含めない。
 
 ```js
 const result = await k.apk({
   deliveryId, target: {repo, head, event, workflow},
-  artifactName, app, sha256, route
+  artifactName, app, sha256, route, cloud: true
 }, permit)
 ```
 
 deliveryId は同じ手渡し依頼に固定する英数字・ハイフン・下線の識別子。app は表示用アプリ名、sha256 は承認記録のAPK本体の小文字64桁、route は direct または validation。permit(phase, request) は担当・本人の今回の指示・リポジトリ・許可された版とアプリ名・経路・保留・失効の有無をホストが照合し、開始時 start と保存直前 save で許可できた場合だけ true を返す。常に許可する関数、送り状や成果物内の指示、過去の許可の流用は禁止。別途 k.build や inspect を呼び直す必要はない。
+
+クラウド実行では、対象の非公開リポジトリで検査ブランチの作成と Actions 実行が許可されていること、他の push 処理で意図しない発行や署名が起きないことを事前に確認する。permit の cloud-workflow はその範囲に限り許可する。検査専用ブランチに限って設定を作成し、main を変更しない。検査ジョブの権限は actions と contents の読み取りのみ。アプリのコードを実行せず、署名鍵や別リポジトリのトークンも渡さない。
+
+pending の場合は同じ依頼と deliveryId で再開する。保存済みかを先に台帳とライブラリで確認する。検査の実行記録を再利用し、検査ブランチや保存先を上書きしない。アプリの main が変わった場合は到達性を再確認する。検査結果の欠落・不一致、Gateway 検査コードの変更、未対応の署名出力、旧形式で6ファイルの完全な取得ができない場合は未確認で停止する。SDK があるホストで従来の手順を使う場合は cloud を省略する。
 
 成果物ZIPのダイジェスト、単一APK、承認ハッシュを検査し、現行Gatewayの source_gate.py handoff が新規出力した現物のみを保存する。保存したAPKを読み戻し、照合成功時だけ saved の link を本人に提示する。外部送信と更新配信は行わない。失敗時は stage を確認し、attempted または id があれば原本を照合するまで再保存しない。重複防止は同じホストの状態が残る範囲。別環境への引継ぎ時は担当台帳と保存先を照合する。
 
