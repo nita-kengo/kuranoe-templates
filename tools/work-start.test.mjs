@@ -58,3 +58,32 @@ test('確定版の一括取得と再開。部分取得、改変、別版混在�
  mixed=true;await assert.rejects(start({tools,store,load,revision,transfer,cache:cache+'2'}));
  await assert.rejects(start({tools,store,load,revision:'a'.repeat(40),cache}));
 });
+
+test('DEV-048/97 public bootstrap separates authentication, CA, transport and revision drift',async()=>{
+ const revision='f'.repeat(40),url='https://github.com/nita-kengo/kuranoe-templates';
+ for(const [remote,result,reason] of [[url,'auth',/authentication required/],[url,revision+'\n'+'0'.repeat(40),/refresh main/],
+  [url+'.git','unavailable',/no verified package/],['https://example.invalid/private',null,/no verified package/],
+  [url,revision+'\n'+revision,/entry incomplete/]]){
+  let fetches=0,packages=0;
+  const tools={
+   mcp__codex_apps__github_fetch_commit:async()=>({structuredContent:{commit:{sha:revision}}}),
+   mcp__codex_apps__github_fetch_commit_workflow_runs:async()=>{packages++;return {structuredContent:{workflow_runs:[]}}},
+   exec_command:async({cmd})=>{
+    let output='no';
+    if(cmd.includes('remote get-url'))output=remote;
+    if(cmd.includes('fetch -q')){
+     fetches++;
+     assert.match(cmd,/GIT_SSL_CAINFO="\$SSL_CERT_FILE"/);
+     assert.match(cmd,/http.sslVerify=true/);
+     assert.match(cmd,/credential.helper= /);
+     assert.match(cmd,/GIT_TERMINAL_PROMPT=0/);
+     assert.match(cmd,/rev-parse FETCH_HEAD refs\/remotes\/origin\/main/);
+     output=result;
+    }
+    return {exit_code:0,output};
+   }};
+  await assert.rejects(start({tools,store:()=>{},revision,checkout:'templates'}),reason);
+  assert.equal(fetches,result===null?0:1);
+  assert.equal(packages,result===null||result==='unavailable'?1:0);
+ }
+});

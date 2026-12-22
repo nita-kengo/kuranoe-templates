@@ -23,12 +23,29 @@ module.exports=async function start({tools,store,load,revision,checkout,transfer
  const ref=await head();
  if(!sha(ref)||ref!==revision)throw Error('refresh main');
  let dir,fetched=0;
- if(checkout)try{
+ // Only the public HTTPS origin is eligible. Other transports stay on
+ // the verified connector. Never ask for credentials or echo Git errors.
+ if(checkout){
   const d=path(checkout),git='git -C '+d;
-  const remote=await run(git+' remote get-url origin');
-  if(['https://github.com/'+repo,'https://github.com/'+repo+'.git','git@github.com:'+repo+'.git'].includes(remote)&&
-     await run(git+' fetch -q origin main && '+git+' rev-parse FETCH_HEAD')===ref)dir=d;
- }catch{/* The connector verifies the same commit independently. */}
+  let remote;
+  try{remote=await run(git+' remote get-url origin 2>/dev/null')}catch{}
+  const url='https://github.com/'+repo;
+  if(remote===url||remote===url+'.git'){
+   const result=await run([
+    'set +x; export LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false',
+    'unset GIT_SSL_NO_VERIFY GIT_TRACE GIT_TRACE_CURL GIT_CURL_VERBOSE',
+    'if [ -n "${SSL_CERT_FILE:-}" ] && [ -f "$SSL_CERT_FILE" ] && [ -r "$SSL_CERT_FILE" ]; then export GIT_SSL_CAINFO="$SSL_CERT_FILE"; fi',
+    'if err=$('+git+' -c credential.helper= -c http.extraHeader= -c http.sslVerify=true -c http.followRedirects=false fetch -q --no-tags --no-recurse-submodules origin +refs/heads/main:refs/remotes/origin/main 2>&1); then',
+    '  '+git+' rev-parse FETCH_HEAD refs/remotes/origin/main',
+    'else case "$err" in *uthentication*|*uthorization*|*Username*|*Password*|*401*|*403*|*"Permission denied"*) echo auth;; *) echo unavailable;; esac; fi'
+   ].join('\n'));
+   if(result==='auth')throw Error('Git authentication required; stopped');
+   if(result!=='unavailable'){
+    if(result!==ref+'\n'+ref)throw Error('refresh main');
+    dir=d;
+   }
+  }
+ }
  // Cold hosts receive one archive. There is no loop fetching source,
  // no source reconstruction, and no credentials in a Git remote.
  if(!dir){

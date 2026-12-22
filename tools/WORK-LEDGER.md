@@ -1214,3 +1214,7 @@ const result = await k.workRead({
 
 - 結果の view を元の照合結果として扱う。advice は助言。版違い、時刻逆行、60秒以上経過、障害通知の新着・未確認、状態変化では助言を破棄するか review とする。過去の照合済み通知件数と今回の新着は別に扱う。取得済みの view は再取得しない。照会自体の例外や停止は既存手順で照合し、自動再試行しない。一般相談・一覧・自動処理に部署照会を追加しない。未登録のスレや付属運用は既存の許可範囲で判定部品 workbench-policy.cjs のみを起動前に使える。部署権限は生じない。
 - 使用時だけ pilot1 の匿名観測を発言内の非公開領域に記録する。k.workFeedback() は今回の匿名集計を返す。未使用時は unavailable。実際の結果を確認できた場合だけ、次の発言前に k.workFeedback({actual,outcome,issue}) を1回使い同じ観測を更新する。actual は continue、explain_wait、report_done、review、unknown。outcome は helpful、unhelpful、none、unknown。issue は異常なしなら none、未確認は unknown、異常は既存の分類のみ。実トークン・利用枠の差は未測定。観測回数を効果に換算しない。集計の報告は通常の許可された経路に限り、個人情報、本文、識別子を含めない。別の業務DB、自動送信、自動モデル変更を行わない。
+
+## 公開配布元の取得（DEV-048 便97）
+
+公開テンプレートの既存 checkout を work-start.cjs に渡すときは公式 HTTPS の origin のみ直接取得する。読取可能な環境提供の SSL_CERT_FILE があればその処理だけで使い、TLS 検証を維持する。認証要求は明示停止し、資格情報を入力・共有しない。取得した FETCH_HEAD と origin/main が GitHub 連携の確定 SHA に一致しなければ停止する。通信障害や対象外の接続では、公式連携と検証済み Git オブジェクトを使う。非公開リポジトリは個別の正規接続に限定する。内部ミラーの認証復旧は別途扱う。
