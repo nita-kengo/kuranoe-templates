@@ -297,7 +297,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   const eligible=priorityOwner===true&&!transition&&!acting&&!titleHint&&!input.pending&&
    !input.confirmedUrl&&origin.conversationUrl===input.url&&!origin.appointment&&
    ![origin,context].some(o=>o.quoted||o.inEnvelope||o.awaitingNumber||o.test||o.stop||o.stopped||o.revoked||o.readOnly);
-  return module.exports.session({first:initial,started,next,plan,review,eligible,priority,
+  return module.exports.session({first:initial,started,next,plan,review,eligible,priority,allowedClosure,
    evidence:evidenceReady?keys=>evidence(keys,stamp):null});
  }
   // A preview is read-only. The sender explicitly reviews and submits
@@ -565,7 +565,7 @@ module.exports.commandInput=function commandInput(value,who){
 
 // One session per actual user message. No message body grants permission.
 // The private snapshot is never replaced by a displayed, abbreviated copy.
-module.exports.session=function session({first,started,next,plan,review,eligible=false,priority,evidence,now=Date.now}){
+module.exports.session=function session({first,started,next,plan,review,eligible=false,priority,evidence,allowedClosure=()=>false,now=Date.now}){
  const directoryOnly=first.command==='directory'&&plan.access==='directory';
  const canReceive=directoryOnly||first.command==='next'&&plan.access==='owner';
  function select(value){

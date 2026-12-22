@@ -369,3 +369,16 @@ test('Self approval remains scoped to active authority',()=>{
  const rules=readFileSync(new URL('./PROJECT-RULES.md',import.meta.url),'utf8');
  for(const phrase of ['自部署に承認権限がある範囲で','現任の後継が照合・自己承認'])assert.throws(()=>policy.compile(rules.replace(phrase,'')),/正本参照/);
 });
+test('凍結終了の確認済み判断だけを受領と合わせて記録入口へ渡す',async()=>{
+ const guard=(await import('./record-input.cjs')).default;
+ const job={job:'DEV-900/1',state:'凍結',assignee:'開発統括',version:'a'.repeat(64)};
+ const first={status:'checked',command:'next',pending:1,jobs:[job]};
+ let received;
+ const s=turn.session({first,started:0,plan:policy.plan(p,p.stamp,'next'),next:async()=>first,
+  allowedClosure:(j,r)=>guard.frozenClosure(j,{...r,expected:j.version},'開発統括'),
+  review:v=>({view:v,commitGrouped:async d=>{received=d;return {status:'verified'}}})});
+ const close={job:job.job,kind:'凍結終了',state:'完了',decision:'明示された終了',artifact:'mock-authorization',text:'終了記録'};
+ await assert.rejects(s.receive({...batch,records:[{...close,decision:''}]}),/保護/);
+ assert.equal((await s.receive({...batch,records:[close]})).status,'verified');
+ assert.deepEqual(received.records,[close]);
+});
