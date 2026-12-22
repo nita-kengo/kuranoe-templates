@@ -123,6 +123,10 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   }
   return recordValidator.check(records);
  }
+ async function allowedClosure(job,record){
+  await checkRecords([record]);
+  return recordValidator.frozenClosure(job,{...record,expected:record.expected??job.version},input.who);
+ }
  async function execute(request,expected){
   request=JSON.parse(JSON.stringify(request));
   // Validate before an authenticated storage operation, not after staging.
@@ -622,7 +626,7 @@ module.exports.session=function session({first,started,next,plan,review,eligible
    throw Error('自部署の処理指示と未受領全件の要約が必要');
   for(const record of records){
    const job=current.jobs.find(j=>j.job===record.job);
-   if(job&&plan.protected.includes(job.state))throw Error('保護中の案件');
+   if(job&&plan.protected.includes(job.state)&&!await allowedClosure(job,record))throw Error('保護中の案件');
   }
   busy=true;
   try{
@@ -658,7 +662,7 @@ module.exports.session=function session({first,started,next,plan,review,eligible
      new Set(records.map(r=>r.job)).size!==records.length)throw Error('記録対象を再確認');
   for(const r of records){
    const row=current.jobs.find(x=>x.job===r.job);
-   if(row&&plan.protected.includes(row.state))throw Error('保護中の案件');
+   if(row&&plan.protected.includes(row.state)&&!await allowedClosure(row,r))throw Error('保護中の案件');
   }
   busy=true;
   try{

@@ -8,7 +8,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdtempSync,copyFileSync,chmodSync,existsSync} from 'node:fs';
 import {join,dirname,basename} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {hash,bind,jobVersion,filename,appointmentDraft,handoverRequest,handoverClaim,bareTitle,directoryNotice,newDeclaration,auxiliaryOffice,requireOffice} from './work-ledger.mjs';
+import {hash,bind,jobVersion,frozenEnded,filename,appointmentDraft,handoverRequest,handoverClaim,bareTitle,directoryNotice,newDeclaration,auxiliaryOffice,requireOffice} from './work-ledger.mjs';
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
 import {rememberRole} from './role.mjs';
 import {rejectConflict} from './workspace.mjs';
@@ -593,10 +593,11 @@ function progressPlan(s,r,k,p,prior){
  assert(p.job===k||p.job.startsWith(k+'/')&&p.job.length>k.length+1);
  assert(['確認待ち','進行中','保留','未着手','完了','本人判断待ち'].includes(p.state));
  assert(fields.every(x=>p[x]==null||typeof p[x]==='string'));
- const {row,entry,parent}=readDb(r.path,db=>({
+ const {row,entry,parent,ended}=readDb(r.path,db=>({
   row:db.prepare('SELECT * FROM jobs WHERE job=?').get(p.job),
   entry:db.prepare('SELECT * FROM journal WHERE event=?').get('job:'+p.event),
-  parent:db.prepare('SELECT state FROM jobs WHERE job=?').get(k)
+  parent:db.prepare('SELECT state FROM jobs WHERE job=?').get(k),
+  ended:[k,p.job].some(key=>frozenEnded(db,key))
  }));
  const active=x=>!['本人判断待ち','凍結'].includes(x?.state);
  const record={decision:row?.decision??null,next:row?.next_step??null,assignee:row?.assignee??s.who,
@@ -609,7 +610,7 @@ function progressPlan(s,r,k,p,prior){
   assert(prior&&entry.job===p.job&&entry.kind===p.kind&&entry.source==='owner'&&entry.original===json(expected),'event conflict');
   return {status:'verified'};
  }
- assert(active(row)&&active(parent),'protected job');
+ assert(active(row)&&active(parent)&&!ended,'protected job');
  const expected=jobVersion(row);
  if(!prior)return {expected,record};
  const created=prior.expected===null&&p.job===k&&row?.state==='状態未確認'&&row.assignee===s.who&&
@@ -699,7 +700,7 @@ export function assign(s){
  const next=route(ix,{...s,request});
  if(s.issue){
   checkOffice(s,rows[0]);
-  if(!readDb(rows[0].path,db=>!['本人判断待ち','凍結'].includes(db.prepare('SELECT state FROM jobs WHERE job=?').get(draft.caseId)?.state)))
+  if(!readDb(rows[0].path,db=>!['本人判断待ち','凍結'].includes(db.prepare('SELECT state FROM jobs WHERE job=?').get(draft.caseId)?.state)&&![draft.caseId,...(draft.parents??[])].some(k=>frozenEnded(db,k))))
    return {status:'protected'};
   if(s.progress)return {number:seq.number,route:next,prior:progressPlan(s,rows[0],draft.caseId,s.progress)};
  }
@@ -743,7 +744,7 @@ function explicitParents(r,key){
 function protectedCase(r,keys){
  return readDb(r.path,db=>{
   const state=db.prepare('SELECT state FROM jobs WHERE job=?');
-  return keys.some(k=>['凍結','本人判断待ち'].includes(state.get(k)?.state));
+  return keys.some(k=>['凍結','本人判断待ち'].includes(state.get(k)?.state)||frozenEnded(db,k));
  });
 }
 // Check the full archive, not just the unread view. An orphaned acknowledgement
@@ -978,7 +979,9 @@ export function efficiency(s){
    return periodTotals(cx,s);
   })];
  });
+ const currentSeen=versions.get(s.runtimeRevision)??new Set();
  const rollout={eligible:eligible.length,current:s.runtimeRevision??null,
+  unconfirmedOwners:eligible.filter(d=>!currentSeen.has(d.library_file_id)).map(d=>d.name),
   byRevision:[...versions].map(([revision,seen])=>({revision,confirmed:seen.size,unconfirmed:eligible.length-seen.size}))};
  return {status:'checked',period:{from:s.period.from,to:s.period.to},columns:['op',...columns],rows,rollout,awb:summarizeAwb(awbGroups,eligible.length,awbConfirmed)};
 }

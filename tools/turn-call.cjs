@@ -1,6 +1,6 @@
 // Work host only. Code and settings come from the verified checkout and
 // the caller. No envelope, display result or checkpoint is a write permit.
-module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,chatPost}){
+module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,chatPost,enforceMain=false}){
  const directory=typeof directoryText==='undefined'?require('./directory-text.cjs'):directoryText;
  const inputGuard=typeof recordInput==='undefined'?require('./record-input.cjs'):recordInput;
  const slot='kuranoe.turn';
@@ -400,8 +400,18 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    store(buffer,[...rows.slice(0,-1),{...rows.at(-1),awb}]);
   }catch{/* feedback is optional; the end check must still run */}
  }
+ async function currentMain(){
+  if(!enforceMain)return true;
+  try{
+   const r=await tools.mcp__codex_apps__github_fetch_commit({repo_full_name:'nita-kengo/kuranoe-templates',commit_sha:'main'});
+   const p=r.structuredContent?.structuredContent??r.structuredContent;
+   return !r.isError&&p?.commit?.sha===revision;
+  }catch{return false}
+ }
  async function run(step,data){
   if(busy)throw Error('同時操作禁止');
+  if(!['after','efficiency','evidence'].includes(step)&&!await currentMain())
+   return {status:'stopped',step,retry:false,detail:'正式mainの再取得が必要'};
   if(step==='begin')try{store(buffer,[])}catch{}
   if(step==='end')attachWorkFeedback();
   sample={start:Date.now(),seen:new Set(),files:0,repeats:0,cached:0,shell:0,commands:0};
@@ -1044,6 +1054,7 @@ SOURCE`;
    return {deliver,worker};
  }
  async function commitBuild(request,permit){
+  if(!await currentMain())return {status:'unconfirmed',stage:'revision'};
   const snapshot=load(slot),stop={status:'unconfirmed',stage:'session'};
   const live=()=>{
    const a=load(slot),o=a?.options,c=o?.context;
@@ -1062,6 +1073,7 @@ SOURCE`;
  }
  // Fetch the delivery adapter only on explicit handoff, never during inbox checks.
  async function apk(request,permit){
+  if(!await currentMain())return {status:'unconfirmed',stage:'revision'};
   const original=load(slot),stop={status:'unconfirmed',stage:'session'};
   const live=()=>{
    const a=load(slot);
@@ -1079,7 +1091,7 @@ SOURCE`;
    const {deliver,worker}=await adapter('apk-delivery');
    if(!live())return stop;
    const result=await deliver({tools,build,live,lock,worker,root:original.options.privateDir,
-    helper:original.options.transferHelper,request,permit});
+    helper:original.options.transferHelper,request,permit:async(...a)=>await currentMain()&&await permit(...a)});
    if(result.id)store(key,{attempted:true,id:result.id});
    return result;
   }catch{return {status:'unconfirmed',stage:'adapter'}}

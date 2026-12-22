@@ -39,7 +39,7 @@ function fixture(t){
  t.after(()=>rmSync(cache,{recursive:true,force:true}));
  const git=(...args)=>execFileSync('git',['-C',cache,...args],{encoding:'utf8'}).trim();
  const dir=join(cache,'tools');mkdirSync(dir);
- for(const name of ['turn-bundle.py','record-input.cjs','workbench-policy.cjs','workbench-engine.cjs','model-assist.cjs','turn-call.cjs','handover-flow.cjs','chat-post.cjs','task-origin.cjs','directory-text.cjs','ledger-runtime.mjs','WORK-LEDGER.md'])
+ for(const name of ['turn-bundle.py','record-input.cjs','workbench-policy.cjs','workbench-engine.cjs','model-assist.cjs','turn-call.cjs','handover-flow.cjs','chat-post.cjs','task-origin.cjs','directory-text.cjs','ledger-runtime.mjs','WORK-LEDGER.md','PROJECT-RULES.md'])
   copyFileSync(join(import.meta.dirname,name),join(dir,name));
  copyFileSync(join(import.meta.dirname,'../COMMON-DEVELOPMENT.md'),join(cache,'COMMON-DEVELOPMENT.md'));
  writeFileSync(join(dir,'turn.cjs'),`
@@ -88,9 +88,10 @@ test('同じ確定版で一括起動。入力・分類・確認済み警報と a
  opt.binding.who='変更';opt.quoted=false;
  const batch=await pending;
  assert.deepEqual(batch.ready,ready);assert.deepEqual(batch.runtime,runtime);assert.deepEqual(batch.view,view);
- assert.deepEqual(calls,initial);
+ assert.equal(initial.filter(c=>c==='main').length,3);
+ assert.deepEqual(calls.filter(c=>c!=='main'),initial.filter(c=>c!=='main'));
  assert.equal(calls.filter(c=>c==='main').length,2);
- assert.equal(calls.at(-2),'runtime');
+ assert.equal(calls.at(-3),'runtime');assert.equal(calls.at(-2),'main');
  assert.equal(calls.at(-1).binding.who,'検証室');
  assert.equal(calls.at(-1).message,input);
  assert.equal(calls.at(-1).context.quoted,true);
@@ -115,7 +116,7 @@ test('古い版・起動中のmain更新・実行検査失敗では保存済み�
  let count=0;
  tools.mcp__codex_apps__github_fetch_commit=async arg=>++count===1?get(arg):{structuredContent:{commit:{sha:'e'.repeat(40)}}};
  await assert.rejects(start.begin(host,'次',options()),/main changed/);
- assert.equal(load('K'),null);assert(!calls.includes('runtime'));
+ assert.equal(load('K'),null);assert(!calls.some(c=>typeof c==='object'));
  tools.mcp__codex_apps__github_fetch_commit=get;
  const exec=tools.exec_command;
  tools.exec_command=arg=>arg.cmd.includes('ledger-runtime.mjs')?{exit_code:0,output:'{"ok":false}'}:exec(arg);

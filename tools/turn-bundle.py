@@ -111,7 +111,7 @@ def guides(repo, revision):
     return out
 
 
-def entry(repo):
+def entry(repo, online=False):
     """Generate code for the private host from committed blobs only."""
     def git(*args):
         return subprocess.check_output(['git', '-C', repo, *args])
@@ -133,11 +133,11 @@ def entry(repo):
           'const flow=((module)=>{', flow, 'return module.exports})({});',
           'const chatPost=((module)=>{', chat, 'return module.exports})({});',
           call, 'return module.exports({tools,store,load,open,flow,chatPost,repo:',
-          json.dumps(repo), ',revision:', json.dumps(rev), '})})({})', sep='\n')
+          json.dumps(repo), ',revision:', json.dumps(rev), ',enforceMain:', json.dumps(online), '})})({})', sep='\n')
 
 
-if __name__ == '__main__' and len(sys.argv) == 2:
-    entry(sys.argv[1])
+if __name__ == '__main__' and (len(sys.argv) == 2 or sys.argv[2:] == ['online']):
+    entry(sys.argv[1], sys.argv[2:] == ['online'])
 elif __name__ == '__main__':
     pkg = install(sys.argv[1], sys.argv[2], Path(sys.argv[3]).resolve())
     try:
@@ -145,8 +145,14 @@ elif __name__ == '__main__':
     except (subprocess.CalledProcessError, ValueError):
         pkg['guides'] = None
     if sys.argv[4:] == ['sync']:
-        if not pkg.pop('guides'):
+        guide = pkg.pop('guides')
+        if not guide:
             raise ValueError('instructions unavailable')
+        (_, rules), = committed(repo=sys.argv[1], revision=sys.argv[2], paths=['tools/PROJECT-RULES.md'])
+        pkg['procedure'] = dict(schema=1, revision=pkg['revision'], ledgerSha256=guide['digest'],
+                                commonSha256=guide['policy'], rulesSha256=rules,
+                                applies='registered-manual', minimumEntry='work-start-online-v1',
+                                changes='shared-changes.json')
         pkg['verified'] = True
         pkg['files'] = len(list(Path(pkg['codeDir']).iterdir()))
     if sys.argv[4:] == ['entry']:

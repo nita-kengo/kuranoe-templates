@@ -6,6 +6,15 @@ const required=['event','job','kind','text','state'];
 const optional=['decision','next','assignee','hold','resume','artifact'];
 const allowed=new Set([...required,...optional,'expected']);
 const nonblank=v=>typeof v==='string'&&v.trim().length>0;
+// A closure record is an affirmative, evidenced decision within the current owner's remit.
+// It is never a send permit or authority to restart the frozen case.
+function frozenClosure(prior, record, owner){
+ return prior?.state==='凍結' && prior.assignee===owner &&
+  record?.job===prior.job && record.state==='完了' && record.kind==='凍結終了' &&
+  typeof record.expected==='string' && /^[a-f0-9]{64}$/.test(record.expected) &&
+  (record.assignee==null||record.assignee===owner) &&
+  nonblank(record.decision)&&nonblank(record.artifact)&&nonblank(record.text)&&!record.next&&!record.resume;
+}
 function check(records,{nonempty=false}={}){
  const errors=[];let count=0;
  const add=(index,field,code)=>{++count;if(errors.length<32)errors.push({index,field,code})};
@@ -52,4 +61,4 @@ function checkGuards(db,diagnostic='案件記録制約の定義が不一致（un
 function installGuards(db){
  if(!checkGuards(db))for(const [,sql] of guards)db.exec(sql);
 }
-module.exports={check,states,waiting,checkGuards,installGuards};
+module.exports={frozenClosure,check,states,waiting,checkGuards,installGuards};

@@ -80,3 +80,22 @@ test('同名の異なるDB制約は上書きせず停止',t=>{
  assert.throws(()=>ledger.batch([], [row(1)]),/定義が不一致/);
  assert.equal(count(),0);
 });
+
+test('authorized frozen closure is final, versioned, assigned and evidenced',t=>{
+ const {ledger,sql}=fixture(t);
+ const f=row(90,'凍結');ledger.batch([], [f]);
+ const prior=sql(db=>db.prepare('select * from jobs where job=?').get(f.job),true);
+ const close={...f,event:'close-90',kind:'凍結終了',state:'完了',decision:'本人の廃止決定',artifact:'mock-authorization',expected:jobVersion(prior)};
+ for(const wrong of [{artifact:''},{decision:''},{state:'進行中'},{expected:'0'.repeat(64)},{assignee:'取締役会'},{kind:'通常記録'}])
+  assert.throws(()=>ledger.batch([], [{...close,...wrong}]));
+ assert.throws(()=>ledger.record({...close,expected:null}));
+ ledger.batch([], [close]);
+ assert.equal(sql(db=>db.prepare('select state from jobs where job=?').get(f.job).state,true),'完了');
+ assert.throws(()=>ledger.batch([], [close]));
+ const ended=sql(db=>db.prepare('select * from jobs where job=?').get(f.job),true);
+ assert.throws(()=>ledger.record({...f,event:'repeat-90',state:'進行中',expected:jobVersion(ended)}));
+ assert.throws(()=>ledger.send({caseId:'DEV-900',number:91,to:['取締役会'],subject:'模擬',body:'再開',parents:['DEV-900/90']}),/frozen closure/);
+ const w=row(91,'本人判断待ち',{hold:'確認',resume:'本人確認'});ledger.batch([], [w]);
+ const wait=sql(db=>db.prepare('select * from jobs where job=?').get(w.job),true);
+ assert.throws(()=>ledger.batch([], [{...close,job:w.job,event:'close-91',expected:jobVersion(wait)}]));
+});

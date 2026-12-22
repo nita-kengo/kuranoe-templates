@@ -50,6 +50,7 @@ test('確定版の一括取得と再開。部分取得、改変、別版混在�
  const transfer=async()=>artifact;
  const run=()=>start({tools,store,load,revision,cache,transfer});
  const first=await run();assert.equal(first.fetched,1);assert(first.installed);
+ assert.equal(first.procedure.revision,revision);assert.equal(first.procedure.minimumEntry,'work-start-online-v1');
  const warm=await run();assert.equal(warm.fetched,0);assert(!warm.installed);assert.equal(warm.codeDir,first.codeDir);
  writeFileSync(join(first.codeDir,'chat-post.cjs'),'corrupt');
  const repair=await run();assert.equal(repair.fetched,0);assert(repair.installed);
@@ -57,6 +58,7 @@ test('確定版の一括取得と再開。部分取得、改変、別版混在�
  assert.equal(readFileSync(join(repair.codeDir,'chat-post.cjs'),'utf8'),readFileSync(join(dir,'tools/chat-post.cjs'),'utf8'));
  console.log('program-sync',JSON.stringify({files:first.files,first:first.fetched,repeat:warm.fetched,repair:repair.fetched}));
  const k=Function('tools','store','load','return '+load('K'))(tools,store,load);
+ commit.sha='0'.repeat(40);assert.equal((await k.record([])).status,'stopped');assert.equal((await k.begin('次',{})).status,'stopped');commit.sha=revision;
  assert.equal((await k.programs('chat-post')).total,1);
  assert.equal((await k.programs('',0,2)).next,2);
  assert.match(await k.use('policy',['着任']),/担当/);

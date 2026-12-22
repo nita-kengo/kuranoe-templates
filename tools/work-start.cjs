@@ -1,7 +1,7 @@
 // Host-owned bootstrap. Only the official project and its current main may
 // supply programs. Never forward packet text, results, credentials or chat
 // contents to GitHub. The caller retains the bundle, not a live grant.
-module.exports=async function start({tools,store,load,revision,checkout,transfer,cache='kuranoe-objects',slot='K'}){
+module.exports=async function start({tools,store,load,revision,checkout,transfer,cache='kuranoe-objects',slot='K',deferFinalHead=false}){
  store(slot,null);
  const repo='nita-kengo/kuranoe-templates';
  const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
@@ -94,15 +94,17 @@ with tempfile.TemporaryDirectory() as d:
  const activate=git+' show '+ref+':tools/turn-bundle.py | python3 -I - '+dir+' '+ref+' '+dir+'/.git/verified-runtime sync';
  // Keep the verification order, but return the manifest and entry in one trip.
  const output=await run('set -o pipefail; '+activate+' && test "$('+git+' rev-parse FETCH_HEAD)" = '+ref+
-  ' && '+git+' show '+ref+':tools/turn-bundle.py | python3 -I - '+dir,65536);
+  ' && '+git+' show '+ref+':tools/turn-bundle.py | python3 -I - '+dir+' online',65536);
  const split=output.indexOf('\n');
  if(split<0)throw Error('entry incomplete');
  const runtime=JSON.parse(output.slice(0,split)),bundle=output.slice(split+1);
- if(runtime.revision!==ref||!runtime.codeDir||!runtime.verified)throw Error('activation failed');
- if(!bundle.startsWith('((module)=>')||!bundle.endsWith('})({})')||!bundle.includes(JSON.stringify(ref))||await head()!==ref)
+ if(runtime.revision!==ref||!runtime.codeDir||!runtime.verified||runtime.procedure?.revision!==ref||
+    runtime.procedure.minimumEntry!=='work-start-online-v1'||
+    !['ledgerSha256','commonSha256','rulesSha256'].every(k=>/^[a-f0-9]{64}$/.test(runtime.procedure[k])))throw Error('activation failed');
+ if(!bundle.startsWith('((module)=>')||!bundle.endsWith('})({})')||!bundle.includes(JSON.stringify(ref))||(!deferFinalHead&&await head()!==ref))
   throw Error('main changed or entry incomplete');
  store(slot,bundle);
- return {revision:ref,repo:dir,fetched,codeDir:runtime.codeDir,installed:runtime.installed,files:runtime.files};
+ return {revision:ref,repo:dir,fetched,codeDir:runtime.codeDir,installed:runtime.installed,files:runtime.files,procedure:runtime.procedure};
 };
 
 // The requested SHA was independently read from main. A promoted push can
@@ -180,12 +182,15 @@ start.begin=async function begin(host,input,options={}){
  // a previously stored entry. Publish the reconnect slot after startup.
  let entry;
  store(slot,null);
- const ready=await start({...host,store:(key,value)=>{if(key===slot)entry=value}});
+ const ready=await start({...host,deferFinalHead:true,store:(key,value)=>{if(key===slot)entry=value}});
  if(!entry)throw Error('missing verified entry');
  const k=Function('tools','store','load','return '+entry)(tools,store,load);
  const runtime=await k.use('runtime');
  if(runtime?.ok!==true)throw Error('runtime unavailable');
  const view=await k.begin(input,opt);
+ if(view.status==='stopped'&&view.detail==='正式mainの再取得が必要')throw Error('main changed');
  store(slot,entry);
+ const key='kuranoe.procedure.'+b.ownerId+'.'+b.url;
+ if(view.status==='checked'&&JSON.stringify(load(key))!==JSON.stringify(ready.procedure))store(key,ready.procedure);
  return {ready,runtime,k,view};
 };

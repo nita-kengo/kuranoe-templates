@@ -185,7 +185,16 @@ export function ownerMemory(db,owner,key,now=Date.now()){
  return {kind:item.kind,body:r.text,reference:job.artifact,recorded:item.recorded,job:key,
   version:jobVersion(job),event:item.event,trust:'owner_record_only',advisory:true};
 }
-function recordJob(db,owner,{event,job:k,kind,text,state,decision,next,assignee,hold,resume,artifact},now){
+export function frozenEnded(db,key){
+ return !!one(db,"SELECT event FROM journal WHERE job=? AND kind='凍結終了' AND source='owner' LIMIT 1",key);
+}
+function recordJob(db,owner,data,now){
+ const {event,job:k,kind,text,state,decision,next,assignee,hold,resume,artifact}=data;
+ const prior=one(db,'SELECT * FROM jobs WHERE job=?',k);
+ const closure=recordInput.frozenClosure(prior,data,owner);
+ if(frozenEnded(db,k))assert(state==='完了'&&kind!=='凍結終了','frozen closure is final');
+ if(kind==='凍結終了')assert(closure&&data.expected===jobVersion(prior),'invalid frozen closure');
+ if(['凍結','本人判断待ち'].includes(prior?.state))assert(closure||state===prior.state,'protected job');
  assert(event && k && kind && text && state && owner!=='ThreadDeck');
  assert(['進行中','完了','保留','本人判断待ち','未着手','凍結','確認待ち'].includes(state));
  if(assignee)requireOffice(assignee);
@@ -316,7 +325,7 @@ export function bind(owner,path,verifiedNames=[],source) {
     for(const r of records){
      const prior=one(db,'SELECT * FROM jobs WHERE job=?',r.job);
      assert.equal(r.expected,jobVersion(prior),'stale job decision');
-     if(['凍結','本人判断待ち'].includes(prior?.state))assert.equal(r.state,prior.state,'protected job');
+     if(['凍結','本人判断待ち'].includes(prior?.state))assert(r.state===prior.state||recordInput.frozenClosure(prior,r,owner),'protected job');
     }
     const now=stamp(),keys=items.length?acceptMany(db,owner,items,now):[];
     for(const r of records)assert(recordJob(db,owner,r,now),'already recorded');
@@ -360,6 +369,7 @@ export function bind(owner,path,verifiedNames=[],source) {
       owner,'件名　'+subject,'「'+successor+'」へ交代','\n後継スレ　'+successor+'\n');
      assert(!previous||previous.key===key,'handover already sent: '+previous?.key);
     }
+    assert(![caseId,...parents].some(k=>frozenEnded(db,k)),'frozen closure prevents new send');
     job(db,caseId,owner);
     for(const t of dest)letter(db,{key,caseId,number,sender:owner,source:'direct',lines,parents:parents.map(k=>[k,'明示'])},'out',t);
     return key;
