@@ -320,7 +320,16 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
      d?.readback?.count??0,d?.wait?.ms??0,Number(!!d),Number(result.status==='review'),Number(!sample.commands)];
     const nonce=Array.from({length:4},()=>Math.floor(Math.random()*4294967296).toString(16).padStart(8,'0')).join('');
     const day=new Date(sample.start+32400000).toISOString().slice(0,10);
-    return {nonce,day,op,values};
+    // DEV-048/102. Only a completed, verified ordinary start can attest
+    // a revision. Do not accept a revision from a request or count reconnects.
+    const c=state.options.context;
+    const started=step==='begin'&&['next','other','overview','selection','help','series'].includes(op)&&
+     result.status==='checked'&&turn?.revision===revision&&state.revision===revision&&
+     /^[a-f0-9]{40}$/.test(revision)&&!/^0+$/.test(revision)&&
+     !state.blocked&&!state.writing&&!state.taskNotice&&!state.brief&&!state.reviewing&&
+     !b.pending&&!b.titleHint&&!o.generated&&!o.automatic&&!c.quoted&&!c.inEnvelope&&!c.stop&&
+     !state.view.handoverDue&&!state.view.incomplete?.length&&!state.view.unconfirmed?.length;
+    return {nonce,day,op,values,...(started?{started:revision}:{})};
    }
   }catch{/* unavailable counts do not affect verification, delivery or replay */}
  }

@@ -773,7 +773,7 @@ else:
   if(who!=='業務改善室'||source?.kind!=='manual'||source.conversationUrl!==url||pending||
      source.stopped||source.revoked||source.test)throw Error('業務改善室専用');
   const [base,tree,owner]=await group([pins.idx,pins.org,ownerId]);
-  const s={who,url,ownerId,pins,period,base,tree,owner,source};
+  const s={who,url,ownerId,pins,period,base,tree,owner,source,runtimeRevision:input.runtimeRevision};
   const {ids}=await lane('efficiency',s);
   const others=await many(ids.filter(id=>id!==ownerId));
   const rows=ids.map(id=>id===ownerId?owner:others.find(r=>r.id===id));

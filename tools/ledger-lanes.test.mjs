@@ -2118,3 +2118,33 @@ test('AWB-032 bundled owner queue and normal read share inspections, never busin
  assert.equal((await f.reopen().end()).pending,0);
  assert.equal(f.x.writes.length,0);
 });
+
+test('DEV-048/102: ordinary bundled startup, same owner write, no additional report or transfer',async t=>{
+ const f=await callFixture(t,'normal'),k=await f.make(),opt={...f.settings,binding:{...f.settings.binding,pending:false},compact:true};
+ const sha=execFileSync('git',['-C',f.repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+ const who=f.settings.binding.who;
+ const x=f.x,scope={...x.user(office),pending:false},host=x.as({kind:'manual',designatedOwner:office,conversationUrl:scope.url});
+ const day=new Date(Date.now()+32400000).toISOString().slice(0,10);
+ const report=async()=>host.efficiency({...scope,period:{from:day,to:day},runtimeRevision:sha});
+ const first=await k.begin('通常開発',opt);
+ assert.equal(first.status,'checked');
+ assert.equal(f.load('kuranoe.effort.v1')[0].started,sha);
+ assert.equal((await f.reopen().end()).status,'checked');
+ assert.deepEqual(x.writes,[]);
+ const before=await report();
+ assert.equal(before.rollout.eligible,owners.length);
+ assert.deepEqual(before.rollout.byRevision,[{revision:sha,confirmed:0,unconfirmed:owners.length}]);
+ const next=await f.reopen().begin('次',opt);
+ assert.equal(next.status,'checked');
+ x.writes.length=0;
+ const saved=await f.reopen().record(record('DEV-995').data.records);
+ assert.equal(saved.status,'verified');
+ assert.deepEqual(x.writes,[who]);
+ const n=x.reads.length;
+ const after=await report();
+ assert.deepEqual(after.rollout.byRevision,[{revision:sha,confirmed:1,unconfirmed:owners.length-1}]);
+ assert.equal(after.rollout.current,sha);
+ assert.deepEqual(x.writes,[who]);
+ assert.deepEqual(x.reads.slice(n).sort(),[...owners,'idx','org'].sort());
+ assert(!JSON.stringify(after.rollout).includes(who));
+});

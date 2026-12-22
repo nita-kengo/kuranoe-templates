@@ -573,7 +573,7 @@ export function senderSnapshotDigest(index,body){
 }
 // Only the all-ledger projection can attest which DBs have the new shape.
 // A missing result cannot turn a zero-letter department into a prepared one.
-const activeOffice=(d,ix)=>!auxiliary(d,ix)&&!d.retirement&&!retiredOffice(d.name)&&!d.frozen;
+export const activeOffice=(d,ix)=>!auxiliary(d,ix)&&!d.retirement&&!retiredOffice(d.name)&&!d.frozen;
 const prepDigest=(ix,body)=>senderSnapshotDigest(ix,['preparation',ix.lanes.epoch,ix.org_sha256,body]);
 export function preparationSnapshot(ix,staged){
  assert(ix.lanes?.schema===1&&!ix.senderMode&&staged.length===ix.departments.length);

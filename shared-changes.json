@@ -647,5 +647,11 @@
     "repositories": ["kuranoe-templates"],
     "title": "支援エンジンの実使用宣言・通常開発支援・モデル切替助言",
     "details": "作業遂行支援エンジン利用スレ対象。実際の支援後は共通入口のusageNotice.textを名乗り直後に一度表示。Sol等は既取得の作業証跡で原則支援、Astra/6.3系は具体的必要時のみ。追加照会・AI呼出しなし。試験はtools/model-assist.test.cjsとtools/model-assist-host.test.mjs。モデル変更や部署権限を自動化しない。"
+  },
+  {
+    "id": "dev048-102-runtime-20261222",
+    "repositories": ["kuranoe-templates"],
+    "title": "候補CIの合格照合と配布物の共用、通常起動の集計",
+    "details": "共通入口と正式反映時に適用。候補の範囲と3環境の結果を一度照合し、同一版の配布物を再利用する。業務改善室の既存照会で現役部署を分母に版別の起動確認数を集計。reuse-ci、work-start、efficiency、ledger-lanes の試験と main の実行記録で確認。"
   }
 ]

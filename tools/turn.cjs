@@ -390,7 +390,7 @@ module.exports=async function open({tools,repo,revision,privateDir,binding,origi
   if(result.status!=='checked'||!result.path||!result.digest)throw Error('原文の再照合が必要');
   return result;
  }
- return {efficiency:period=>host.efficiency({...input,period}),directoryPermit,successorRecovery,postStep,seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
+ return {efficiency:period=>host.efficiency({...input,period,runtimeRevision:pkg.revision}),directoryPermit,successorRecovery,postStep,seriesStart,seriesStep,revision:pkg.revision,installed:pkg.installed,inspect,forMessage,begin,review,commit,apply:request=>execute(request),
   ...module.exports.outbox(host,input,onHandoverDelivery,()=>policyStamp),
   async changed(versions){
    const {org,idx}=input.pins;

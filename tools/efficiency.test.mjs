@@ -176,3 +176,39 @@ test('DEV-048/61: paired disposable owner transactions, no remote access',t=>{
    dailyBytes:daily,growth:statSync(path).size-initial}));
  }finally{db.close()}
 });
+
+test('DEV-048/102: only the verified begin marks the actual revision',async()=>{
+ const rev='a'.repeat(40),binding=ctx('開発統括'),origin=binding.source;
+ for(const [patch,observed] of [[{},true],[{quoted:true},false],[{stop:true},false],
+    [{origin:{...origin,test:true}},false],[{inEnvelope:true},false],[{badRevision:true},false]]){
+  const m=new Map(),open=async()=>({revision:patch.badRevision?'c'.repeat(40):rev,begin:async()=>({
+   version:'1',view:{command:'other',pending:0,letters:[],status:'checked'},proof:()=>({cursor:'c'})})});
+  const k=entry({store:(k,v)=>m.set(k,v),load:k=>m.get(k),open,revision:rev});
+  await k.begin('通常依頼',{binding,origin,stamp:'s',revision:'b'.repeat(40),...patch});
+  assert.equal(m.get('kuranoe.effort.v1')?.[0]?.started,observed?rev:undefined);
+ }
+});
+
+test('DEV-048/102: preserve pre-upgrade queue, deduplicate dates, devices and commits, isolate rollback',async t=>{
+ const {periodStarts}=await import('./efficiency.mjs');
+ const {s,path,row}=setup(t),db=new DatabaseSync(path),sha='a'.repeat(40),second='b'.repeat(40);
+ try{
+  assert(collectSample({...s,effort:row(1)}));
+  const dir=join(s.privateDir,'efficiency'),old=new DatabaseSync(join(dir,readdirSync(dir)[0]));
+  old.exec('ALTER TABLE queue DROP COLUMN started');old.close();
+  assert(collectSample({...s,samples:[{...row(2),started:sha},{...row(3),started:sha},
+    {...row(4),started:second,day:'2026-12-14'},{...row(5),started:'unknown'},
+    {...row(6),op:'issue',started:second}]}));
+  db.exec('BEGIN');includeSamples(db,s);db.exec('ROLLBACK');
+  assert.deepEqual(periodStarts(db,office),[]);
+  includeSamples(db,s);includeSamples(db,s);
+  assert.equal(periodTotals(db,office).find(r=>r[0]==='next')[1],4);
+  assert.deepEqual(periodStarts(db,office),[sha]);
+  assert.throws(()=>periodStarts(db,{...office,who:'開発統括'}));
+  rmSync(dir,{recursive:true});
+  assert(collectSample({...s,samples:[{...row(8),started:sha},{...row(9),started:sha,day:'2026-12-14'}]}));
+  includeSamples(db,s);
+  assert.deepEqual(periodStarts(db,{...office,period:{from:'2026-12-14',to:day}}).sort(),[sha,second]);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM efficiency_start').get().n,3);
+ }finally{db.close()}
+});

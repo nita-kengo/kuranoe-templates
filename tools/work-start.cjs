@@ -56,25 +56,11 @@ module.exports=async function start({tools,store,load,revision,checkout,transfer
    git+' cat-file --batch-check | grep -q " missing$"; then echo no; elif '+git+' cat-file -e '+ref+
    ':tools/turn-bundle.py 2>/dev/null; then echo yes; else echo no; fi')==='yes';
   if(!await usable()){
-   const q={repo_full_name:repo},name='kuranoe-runtime-'+ref;
-   const result=await gh('fetch_commit_workflow_runs',{...q,commit_sha:ref,event:'push'});
-   const getRun=async id=>JSON.parse((await gh('fetch',{url:'https://api.github.com/repos/'+repo+'/actions/runs/'+id})).content);
-   const results=(result.workflow_runs??result.runs).filter(r=>r.workflow_id===448755042&&Number.isSafeInteger(r.id)&&r.conclusion==='success');
-   const full=await Promise.all(results.map(r=>r.head_sha&&r.head_branch?r:getRun(r.id)));
-   const runs=full.filter(r=>r.workflow_id===448755042&&r.head_sha===ref&&
-     r.name==='Ledger compatibility'&&r.status==='completed'&&r.conclusion==='success'&&
-     ['main','dev048-ledger-compat'].includes(r.head_branch));
-   const workflow=runs.find(r=>r.head_branch==='main')??runs[0];
-   if(!workflow)throw Error('no verified package');
-   let {artifacts}=await gh('fetch_workflow_run_artifacts',{...q,run_id:workflow.id,name});
-   if(!artifacts.length||!artifacts[0].digest||!artifacts[0].workflow_run)
-    artifacts=JSON.parse((await gh('fetch',{url:'https://api.github.com/repos/'+repo+'/actions/runs/'+workflow.id+'/artifacts'})).content).artifacts;
-   const a=artifacts.filter(a=>a.name===name&&!a.expired&&a.workflow_run?.head_sha===ref);
-   if(a.length!==1||!/^sha256:[a-f0-9]{64}$/.test(a[0].digest))throw Error('unverified artifact');
-   const {file_uri:file}=await gh('download_workflow_artifact',{...q,artifact_id:a[0].id});
+   const artifact=await verifiedArtifact(gh,repo,ref);
+   const {file_uri:file}=await gh('download_workflow_artifact',{repo_full_name:repo,artifact_id:artifact.id});
    if(!file?.file_id||!file.download_url)throw Error('archive unavailable');
    // The host can supply a native, file-only transfer in a restricted network.
-   const local=transfer?await transfer(file,a[0].digest):undefined;
+   const local=transfer?await transfer(file,artifact.digest):undefined;
    const script=`import hashlib,json,os,pathlib,subprocess,sys,tempfile,urllib.request,zipfile,shutil
 x=json.load(sys.stdin)
 with tempfile.TemporaryDirectory() as d:
@@ -98,7 +84,7 @@ with tempfile.TemporaryDirectory() as d:
  if git('rev-parse',x['ref']+'^{commit}').decode().strip()!=x['ref']:raise ValueError('commit mismatch')
 `;
    await run("python3 -I -c '"+script.replace(/'/g,"'\\''")+"' <<'REQUEST'\n"+
-    JSON.stringify({dir,ref,url:local?null:file.download_url,path:local,digest:a[0].digest.slice(7)})+'\nREQUEST');
+    JSON.stringify({dir,ref,url:local?null:file.download_url,path:local,digest:artifact.digest.slice(7)})+'\nREQUEST');
    if(!await usable())throw Error('missing program files');
    fetched=1;
   }
@@ -118,6 +104,50 @@ with tempfile.TemporaryDirectory() as d:
  store(slot,bundle);
  return {revision:ref,repo:dir,fetched,codeDir:runtime.codeDir,installed:runtime.installed,files:runtime.files};
 };
+
+// The requested SHA was independently read from main. A promoted push can
+// deliberately have no package of its own. Check metadata before downloading
+// one archive, and never retry a failed byte/pack check with another archive.
+async function verifiedArtifact(gh,repo,ref){
+ const q={repo_full_name:repo},name='kuranoe-runtime-'+ref;
+ const positive=n=>Number.isSafeInteger(n)&&n>0;
+ const raw=async path=>JSON.parse((await gh('fetch',{
+  url:'https://api.github.com/repos/'+repo+'/actions/runs/'+path})).content);
+ for(const event of ['push','workflow_dispatch']){
+  const result=await gh('fetch_commit_workflow_runs',{...q,commit_sha:ref,event});
+  const rows=result.workflow_runs??result.runs;
+  const runs=[];
+  for(const row of rows){
+   if(!positive(row?.id)||row.workflow_id!==448755042||row.conclusion!=='success')continue;
+   // Some connectors expose only a summary. Read missing provenance from
+   // this run's official endpoint; don't invent it from the artifact name.
+   const r=row.head_sha&&row.head_branch&&row.event&&row.repository?.id&&row.head_repository?.id?
+    row:await raw(row.id);
+   if(r.id!==row.id||r.workflow_id!==448755042||r.head_sha!==ref||r.event!==event||
+      r.name!=='Ledger compatibility'||r.status!=='completed'||r.conclusion!=='success'||
+      r.repository?.full_name!==repo||r.head_repository?.full_name!==repo||
+      !positive(r.repository.id)||r.head_repository.id!==r.repository.id)continue;
+   if(r.head_branch==='main'||event==='push'&&r.head_branch==='dev048-ledger-compat')runs.push(r);
+  }
+  runs.sort((a,b)=>Number(b.head_branch==='main')-Number(a.head_branch==='main')||b.id-a.id);
+  for(const r of runs){
+   let {artifacts}=await gh('fetch_workflow_run_artifacts',{...q,run_id:r.id,name});
+   if(!artifacts.length)continue;
+   if(artifacts.some(a=>!a.digest||!a.workflow_run?.id||!a.workflow_run?.head_branch||
+      !a.workflow_run?.head_sha||!a.workflow_run?.repository_id||!a.workflow_run?.head_repository_id||a.expired===undefined))
+    artifacts=(await raw(r.id+'/artifacts')).artifacts;
+   const matches=artifacts.filter(a=>a.name===name);
+   if(matches.length!==1)continue;
+   const a=matches[0],w=a.workflow_run;
+   if(!positive(a.id)||a.expired!==false||!/^sha256:[a-f0-9]{64}$/.test(a.digest)||
+      a.expires_at!==undefined&&!(Date.parse(a.expires_at)>Date.now())||
+      w?.id!==r.id||w.head_sha!==ref||w.head_branch!==r.head_branch||
+      w.repository_id!==r.repository.id||w.head_repository_id!==r.head_repository.id)continue;
+   return a;
+  }
+ }
+ throw Error('no verified package; regenerate Ledger compatibility on main');
+}
 
 // For an already registered, personally designated chat only. Never infer
 // a designation or a chat URL from a title, command, registration or cache.

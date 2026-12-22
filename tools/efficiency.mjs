@@ -1,4 +1,4 @@
-// DEV-048/61. Only counters cross this boundary. No prompts, commands,
+// DEV-048/61,102. Only counters and successful public program revisions cross this boundary. No prompts, commands,
 // file identifiers, content fingerprints or per-request logs in a ledger.
 import {DatabaseSync} from 'node:sqlite';
 import {randomBytes,createHash} from 'node:crypto';
@@ -11,6 +11,8 @@ export const columns=['calls','ms','files','repeatFiles','repeatCalls','inputCha
  'dispatchFetch','dispatchVerifyMs','dispatchSave','dispatchReadback','dispatchWaitMs','dispatches','review','unmeasured'];
 const operations=new Set(['next','other','selection','help','overview','overviewEnd','directory','series','send','issue','receive','record','resume','handover','after','postStep','directoryPermit','publication']);
 const day=d=>typeof d==='string'&&/^20\d\d-\d\d-\d\d$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
+const revision=r=>typeof r==='string'&&/^[a-f0-9]{40}$/.test(r)&&!/^0+$/.test(r);
+const startOps=new Set(['next','other','overview','selection','help','series']);
 const ok=n=>Number.isSafeInteger(n)&&n>=0;
 const valid=a=>Array.isArray(a)&&a.length===columns.length&&a.every(ok);
 const key=s=>createHash('sha256').update(JSON.stringify([s.pins.idx,s.pins.org,s.ownerId,s.who])).digest('hex');
@@ -63,8 +65,15 @@ export function collectSample(s){
      }
     }
    }finally{cx.close()}
-   const add=db.prepare('INSERT OR IGNORE INTO queue(nonce,day,op,counts) VALUES(?,?,?,?)');
-   for(const m of ms)add.run(m.nonce,m.day,m.op,JSON.stringify(m.values));
+   // Upgrade the existing local buffer in its current transaction. Old
+   // writers insert by column name, leaving started NULL.
+   if(!db.prepare('PRAGMA table_info(queue)').all().some(c=>c.name==='started'))
+    db.exec('ALTER TABLE queue ADD COLUMN started TEXT');
+   const add=db.prepare('INSERT OR IGNORE INTO queue(nonce,day,op,counts,started) VALUES(?,?,?,?,?)');
+   for(const m of ms){
+    const observed=revision(m.started)&&startOps.has(m.op)&&!s.source.generated&&!s.source.automatic&&!s.pending;
+    add.run(m.nonce,m.day,m.op,JSON.stringify(m.values),observed?m.started:null);
+   }
    return true;
   })===true;
  }catch{return false}
@@ -80,10 +89,11 @@ export function includeSamples(cx,s){
   try{
    cx.exec('CREATE TABLE IF NOT EXISTS efficiency_daily(day TEXT, op TEXT, counts TEXT, PRIMARY KEY(day,op)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS efficiency_sync(stream TEXT PRIMARY KEY,seq INTEGER) WITHOUT ROWID');
    const old=cx.prepare('SELECT seq FROM efficiency_sync WHERE stream=?').get(data.id)?.seq??0;
-   let high=old;const groups=new Map();
+   let high=old;const groups=new Map(),starts=new Set();
    for(const r of data.rows){
     assert(day(r.day)&&operations.has(r.op)&&ok(r.seq));
     if(r.seq<=old)continue;
+    if(revision(r.started)&&startOps.has(r.op))starts.add(r.day+' '+r.started);
     const k=r.day+' '+r.op;
     groups.set(k,sum(groups.get(k)??zeros(),JSON.parse(r.counts)));high=r.seq;
    }
@@ -93,6 +103,13 @@ export function includeSamples(cx,s){
     const [d,op]=k.split(' '),row=get.get(d,op);
     put.run(d,op,JSON.stringify(sum(row?JSON.parse(row.counts):zeros(),delta)));
    }
+   if(starts.size){
+    // Presence, not a call count. Same sealed owner, date and revision
+    // collapse even across independent sessions and replays.
+    cx.exec('CREATE TABLE IF NOT EXISTS efficiency_start(day TEXT, revision TEXT, PRIMARY KEY(day,revision)) WITHOUT ROWID');
+    const putStart=cx.prepare('INSERT OR IGNORE INTO efficiency_start VALUES(?,?)');
+    for(const pair of starts)putStart.run(...pair.split(' '));
+   }
    cx.prepare('INSERT OR REPLACE INTO efficiency_sync VALUES(?,?)').run(data.id,high);
    cx.exec('RELEASE measurement');
   }catch{cx.exec('ROLLBACK TO measurement; RELEASE measurement')}
@@ -101,6 +118,18 @@ export function includeSamples(cx,s){
 export function allowReport(s){
  const {from,to}=s.period??{};
  assert(regular(s)&&s.who==='業務改善室'&&!s.pending&&day(from)&&day(to)&&from<=to&&Date.parse(to)-Date.parse(from)<=30*86400000,'office and up to 31 dates required');
+}
+// Used only inside the existing office report after verifying the roster,
+// owner, revision chain and seal. No row means unconfirmed, never a failure.
+export function periodStarts(cx,s){
+ allowReport(s);
+ if(!cx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='efficiency_start'").get())return [];
+ const starts=new Set();
+ for(const r of cx.prepare('SELECT day,revision FROM efficiency_start WHERE day BETWEEN ? AND ?').all(s.period.from,s.period.to)){
+  assert(day(r.day)&&revision(r.revision),'invalid start observation');
+  starts.add(r.revision);
+ }
+ return [...starts];
 }
 export function periodTotals(cx,s){
  allowReport(s);

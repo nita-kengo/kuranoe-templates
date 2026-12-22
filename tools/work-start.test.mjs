@@ -6,6 +6,17 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import start from './work-start.cjs';
 
+const repository={id:50,full_name:'nita-kengo/kuranoe-templates'};
+const workflow=(id,head_sha,head_branch='main',event='push')=>({
+ id,workflow_id:448755042,head_sha,head_branch,event,repository,head_repository:repository,
+ name:'Ledger compatibility',status:'completed',conclusion:'success'
+});
+const archive=(r,digest='sha256:'+'1'.repeat(64))=>({
+ id:r.id+6,name:'kuranoe-runtime-'+r.head_sha,expired:false,digest,
+ expires_at:'2099-01-01T00:00:00Z',workflow_run:{id:r.id,head_sha:r.head_sha,head_branch:r.head_branch,
+  repository_id:repository.id,head_repository_id:repository.id}
+});
+
 test('確定版の一括取得と再開。部分取得、改変、別版混在、一覧のページと名前呼出しを検査',async t=>{
  const base=mkdtempSync(join(tmpdir(),'programs-')),dir=join(base,'upstream'),cache=join(base,'objects');
  t.after(()=>rmSync(base,{recursive:true,force:true}));
@@ -31,10 +42,9 @@ test('確定版の一括取得と再開。部分取得、改変、別版混在�
    return {exit_code:0,output:fits?output:'Warning: truncated output'};
   },
   mcp__codex_apps__github_fetch_commit:async()=>({structuredContent:{commit}}),
-  mcp__codex_apps__github_fetch_commit_workflow_runs:async()=>({structuredContent:{workflow_runs:[{
-   id:1,workflow_id:448755042,head_sha:revision,head_branch:'main',name:'Ledger compatibility',status:'completed',conclusion:'success'}]}}),
-  mcp__codex_apps__github_fetch_workflow_run_artifacts:async({name})=>({structuredContent:{artifacts:[{
-   id:7,name,expired:false,digest:mixed?'sha256:'+'0'.repeat(64):digest,workflow_run:{head_sha:revision}}]}}),
+  mcp__codex_apps__github_fetch_commit_workflow_runs:async()=>({structuredContent:{workflow_runs:[workflow(1,revision)]}}),
+  mcp__codex_apps__github_fetch_workflow_run_artifacts:async()=>({structuredContent:{artifacts:[
+   archive(workflow(1,revision),mixed?'sha256:'+'0'.repeat(64):digest)]}}),
   mcp__codex_apps__github_download_workflow_artifact:async()=>({structuredContent:{file_uri:{file_id:'fixture',download_url:'host:fixture'}}})
  };
  const transfer=async()=>artifact;
@@ -84,6 +94,61 @@ test('DEV-048/97 public bootstrap separates authentication, CA, transport and re
    }};
   await assert.rejects(start({tools,store:()=>{},revision,checkout:'templates'}),reason);
   assert.equal(fetches,result===null?0:1);
-  assert.equal(packages,result===null||result==='unavailable'?1:0);
+  assert.equal(packages,result===null||result==='unavailable'?2:0); // Push, then recovery dispatch.
+ }
+});
+
+test('DEV-048/102 main first, exact candidate reuse and same-main recovery without duplicate transfers',async()=>{
+ const revision='a'.repeat(40),main=workflow(1,revision),candidate=workflow(2,revision,'dev048-ledger-compat'),
+  recovery=workflow(3,revision,'main','workflow_dispatch');
+ async function probe({runs=[candidate,main],dispatch=[],packs={},summary=false}={}){
+  const seen=[],ok=structuredContent=>({structuredContent});
+  const tools={
+   exec_command:async()=>({exit_code:0,output:'no'}),
+   mcp__codex_apps__github_fetch_commit:async()=>ok({commit:{sha:revision}}),
+   mcp__codex_apps__github_fetch_commit_workflow_runs:async({event,commit_sha})=>{
+    assert.equal(commit_sha,revision);
+    seen.push(event);
+    const rows=event==='push'?runs:dispatch;
+    return ok({workflow_runs:summary?rows.map(({id,workflow_id,conclusion})=>({id,workflow_id,conclusion})):rows});
+   },
+   mcp__codex_apps__github_fetch_workflow_run_artifacts:async({run_id,name})=>{
+    assert.equal(name,'kuranoe-runtime-'+revision);
+    seen.push(run_id);
+    const rows=packs[run_id]??[];
+    return ok({artifacts:summary?rows.map(({id,name})=>({id,name})):rows});
+   },
+   mcp__codex_apps__github_fetch:async({url})=>{
+    const [,id,artifacts]=url.match(/\/runs\/(\d+)(\/artifacts)?$/);
+    const result=artifacts?{artifacts:packs[id]}:[...runs,...dispatch].find(r=>r.id===Number(id));
+    return ok({content:JSON.stringify(result)});
+   },
+   mcp__codex_apps__github_download_workflow_artifact:async({artifact_id})=>{
+    seen.push('download '+artifact_id);
+    // Stop here. Byte validation and real Git extraction use the local pack fixture.
+    return ok({});
+   }
+  };
+  await assert.rejects(start({tools,revision,store:()=>{}}),/archive unavailable|no verified package/);
+  return seen;
+ }
+ const valid=[archive(candidate)];
+ assert.deepEqual(await probe({packs:{1:[archive(main)],2:valid}}),['push',1,'download 7']);
+ assert.deepEqual(await probe({packs:{2:valid},summary:true}),['push',1,2,'download 8']);
+ for(const patch of [
+  {expired:true},{expires_at:'2001-01-01T00:00:00Z'},{expires_at:'invalid'},{digest:'invalid'},
+  {name:'wrong'},{workflow_run:valid[0].workflow_run},
+  ...[{head_sha:'b'.repeat(40)},{head_branch:'other'},{repository_id:51},{head_repository_id:51}]
+   .map(m=>({workflow_run:{...archive(main).workflow_run,...m}}))
+ ]){
+  assert.deepEqual(await probe({packs:{1:[{...archive(main),...patch}],2:valid}}),['push',1,2,'download 8']);
+ }
+ assert.deepEqual(await probe({packs:{1:[],2:[{...archive(candidate),expired:true}],3:[archive(recovery)]},
+  dispatch:[recovery]}),['push',1,2,'workflow_dispatch',3,'download 9']);
+ assert.deepEqual(await probe({runs:[candidate],packs:{2:[...valid,...valid]},dispatch:[{...recovery,head_branch:'dev048-ledger-compat'}]}),
+  ['push',2,'workflow_dispatch']);
+ for(const patch of [{head_repository:{...repository,full_name:'other/repo'}},{event:'pull_request'},
+  {workflow_id:5},{head_sha:'b'.repeat(40)},{head_branch:'fork'},{status:'queued'},{conclusion:'failure'}]){
+  assert.deepEqual(await probe({runs:[{...candidate,...patch}],packs:{2:valid}}),['push','workflow_dispatch']);
  }
 });

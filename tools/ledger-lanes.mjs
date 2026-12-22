@@ -12,10 +12,10 @@ import {hash,bind,jobVersion,filename,appointmentDraft,handoverRequest,handoverC
 import {audit,summary,stage,totals} from './direct-ledger.mjs';
 import {rememberRole} from './role.mjs';
 import {rejectConflict} from './workspace.mjs';
-import {verifyRoster,preparationSnapshot,researchSection} from './ledger-overview.mjs';
+import {verifyRoster,preparationSnapshot,researchSection,activeOffice} from './ledger-overview.mjs';
 import {checkInitialSchema} from './sender-directory.mjs';
 import {verifySuccession,identify} from './handover-link.mjs';
-import {collectSample,includeSamples,periodTotals,allowReport,columns} from './efficiency.mjs';
+import {collectSample,includeSamples,periodTotals,periodStarts,allowReport,columns} from './efficiency.mjs';
 import policy from './project-policy.cjs';
 import directory from './directory-text.cjs';
 import {senderCodes,parseKey} from './sender-id.mjs';
@@ -957,13 +957,29 @@ export function efficiency(s){
  const ids=active.map(d=>d.library_file_id);
  if(!s.rows)return {ids};
  assert(s.rows.length===ids.length);
+ // Preserve the historical counters and the exact read set. Count only
+ // offices currently eligible to use the normal verified entry.
+ const eligible=active.filter(d=>activeOffice(d,ix)&&!d.handoverPending);
+ const versions=new Map();
+ if(s.runtimeRevision!==undefined){
+  assert(typeof s.runtimeRevision==='string'&&/^[a-f0-9]{40}$/.test(s.runtimeRevision)&&!/^0+$/.test(s.runtimeRevision));
+  versions.set(s.runtimeRevision,new Set());
+ }
  const rows=active.map((d,i)=>{
   const r=s.rows[i];
   hydrate(ix,d,r);
   if(d.name===s.who)assert(r.sha256===s.owner.sha256&&r.version===s.owner.version);
-  return [d.name,readDb(r.path,cx=>periodTotals(cx,s))];
+  return [d.name,readDb(r.path,cx=>{
+   if(eligible.includes(d))for(const sha of periodStarts(cx,s)){
+    if(!versions.has(sha))versions.set(sha,new Set());
+    versions.get(sha).add(d.library_file_id);
+   }
+   return periodTotals(cx,s);
+  })];
  });
- return {status:'checked',period:{from:s.period.from,to:s.period.to},columns:['op',...columns],rows};
+ const rollout={eligible:eligible.length,current:s.runtimeRevision??null,
+  byRevision:[...versions].map(([revision,seen])=>({revision,confirmed:seen.size,unconfirmed:eligible.length-seen.size}))};
+ return {status:'checked',period:{from:s.period.from,to:s.period.to},columns:['op',...columns],rows,rollout};
 }
 // Shared by the writer and the owner-only readback. A marker name by
 // itself is not evidence of a completed review.
