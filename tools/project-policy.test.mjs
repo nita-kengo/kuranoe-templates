@@ -365,3 +365,7 @@ test('自動連絡は命令・取締役会への組織図更新依頼として�
  assert.equal(policy.classify(p,request,{who}),'directory');
  assert.equal(policy.classify(p,'次',{who}),'next');
 });
+test('Self approval remains scoped to active authority',()=>{
+ const rules=readFileSync(new URL('./PROJECT-RULES.md',import.meta.url),'utf8');
+ for(const phrase of ['自部署に承認権限がある範囲で','現任の後継が照合・自己承認'])assert.throws(()=>policy.compile(rules.replace(phrase,'')),/正本参照/);
+});

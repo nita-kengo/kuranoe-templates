@@ -12,7 +12,7 @@ const required=['名乗りを最初の一文 見出しより先に 現行担当�
  '着手前 停止・範囲指定','追加の「次」は不要','設定先ごと 非公開 新規スレ','受付状況 自動デバッガ 返送漏れ',
  '現行URL リンク未確認','版・ハッシュ 代理受領 旧Google文書 未確定','単独 選択','全担当分 読み取り専用 0件扱いしない 事前移行の進捗 未確認',
  '3案件 必須返信','回答前 未確認 月別受領履歴 現在のタスクに具体的に役立ち、かつ優先度が高い 自部署宛て 両方の理由 1便ずつ priorityOpen priorityReceive 受領と内容の確認に限り','単独 送り状本文','登録順 返信全文 保留 現任 自部署の台帳だけを事前移行 版指定で保存・再読 従来の案件別採番','受領履歴 追加分',
- '予約 再読 未送信 下書き 継続して許可する 都度確認せず 停止・取消 更新完了せり 書き込めるまで待つ lanes.schema=1 lanes.schema=2 senderMode.schema=1 senderMode.phase=active DEV-033 案件と送信元ごと 通常書き込みを禁止 親便のキー全体','初回 専用スレ 重複登録 会話一覧 会話ID・正式名・本人発言 確認中 既存届は再送しない 独立して照合','未反映 正本','代理受領 本人判断待ち 凍結解除',
+ '予約 再読 未送信 下書き 継続して許可する 都度確認せず 停止・取消 更新完了せり 書き込めるまで待つ lanes.schema=1 lanes.schema=2 senderMode.schema=1 senderMode.phase=active DEV-033 案件と送信元ごと 通常書き込みを禁止 親便のキー全体','初回 専用スレ 重複登録 会話一覧 会話ID・正式名・本人発言 確認中 既存届は再送しない 現任の後継が照合・自己承認','未反映 正本','代理受領 本人判断待ち 凍結解除',
  'turn.begin 正本 〈組織図ID〉 〈索引ID〉','単独発言 順次進行 自室の台帳だけを事前移行 最新の「1」を一度取得 未受領0件を含む 業務改善室自身 凍結中の部署 表示順 10分以上 再送せず','単独発言 コマンド --help --? 判定表'];
 const byId=n=>'R'+String(n).padStart(2,'0');
 const stages={R01:'role',R21:'series',R22:'help',R09:'overview',R13:'next',R12:'start/end',R15:'after',R19:'protect',R14:'receive',R16:'send',R10:'read-only',R08:'bind'};
@@ -113,6 +113,8 @@ function compile(source){
  return {version:sha(JSON.stringify(hashes)),hashes,stamp,prompt,cards,program,trace};
 }
 const GRAMMAR={
+ "R18": "0222519c8479f972608d2f8c846d07e9c02fa94cb02e5ff619f27adb22083064",
+ "R17": "7764c707e7657947aaa3c7196776a07604444a981f0e60657c3c00144dd55591",
  "R02": "aee21d38d7d5b69c4ae1ce96cb0bfca3845c39b1154a5dd837bbb5af881dfb2a",
  'R21':'0a9cf4522750d455928cc31005997db471439718ace376bf92dfae95e7a32379',
  'R22':'1034f409b5f3022903b5ce2bdc608aaa5ea9a1b38752e9b51a2a8005ec48cb2e',
@@ -124,7 +126,7 @@ const GRAMMAR={
  "R13": "bfa813d897d98dda7944de52b8a82422577b863eb9e40f19b3baed4e47b14a55",
  "R14": "523f0296e63efb976a99e1143ceef5bf57343cf91cfdbf5c126fe94124fe8762",
  "R15": "e12dc460730adbcd64af614f51f8bb5f6da4cf9a71a092bd6885207ce8b2ab2c",
- "R16": "0c6ffdc1a83bfed05e972a754e6388d842cd67d48d2bf145b6951a9021e5395b",
+ "R16": "6df83888dc83df791d0eb4c01cd4513a05c536a1886c8b8d0a796ba167a34b12",
  "R19": "d6785e7effb0036b8447ef2fc860d216d4bd5f336a4509dd94ef19541db88edc"
 };
 function verify(bundle,source){

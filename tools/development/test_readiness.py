@@ -50,7 +50,7 @@ class TestReadiness(unittest.TestCase):
         self.assertEqual(rows['審査対象の一致'], YES)
         self.assertEqual(rows['初回復元実績'], YES)
         self.assertEqual(rows['廃番・保留制限の確認'], NO)
-        self.assertEqual(rows['独立承認の記録'], UNKNOWN)
+        self.assertEqual(rows['権限者の承認記録'], UNKNOWN)
         self.p['reviewOnly']['route'] = 'update'
         self.assertEqual(self.report()['審査対象の一致'], NO)
 
@@ -94,7 +94,7 @@ class TestReadiness(unittest.TestCase):
         rows = self.report()
         self.assertEqual(rows['初回復元実績'], NO)
         self.assertEqual(rows['対象版の試験'], YES)
-        self.assertEqual(rows['独立承認の記録'], NO)
+        self.assertEqual(rows['権限者の承認記録'], NO)
         self.checks['checks'][0]['target']['apk']['code'] += 1
         self.assertEqual(self.report()['対象版の試験'], UNKNOWN)
 

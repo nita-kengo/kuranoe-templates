@@ -554,8 +554,9 @@ export function directoryView(index,tree,stamp){
  assert(Number.isSafeInteger(stamp.idx.version)&&Number.isSafeInteger(stamp.org.version));
  let next;
  if(h){
-  assert(op.owner==='取締役会'&&target===v+1&&(h.kind==='batch'||h.kind==='repositories'||/^DEV-033\/[1-9]\d*$/.test(h.notice)));
   next=directoryProposal(ix,old,h).tree;
+  const own=h.kind===undefined&&h.change.name==='取締役会'&&h.notice==='self:'+hash(next);
+  assert(op.owner==='取締役会'&&target===v+1&&(own||h.kind==='batch'||h.kind==='repositories'||/^DEV-033\/[1-9]\d*$/.test(h.notice)));
  }else{
   next=render(old,ix);
   assert(next!==old);

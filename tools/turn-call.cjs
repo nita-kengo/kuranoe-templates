@@ -634,10 +634,12 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
        !change?.to||!change.key||state.view.pending||state.view.status!=='checked'||state.view.alerts?.fresh?.length||
        (o.acting?change.name!==b.who||change.to!==o.conversationUrl:change.name===b.who||o.conversationUrl!==b.url))return stop;
     const current=await turn.inspect('check');
+    const self=data.selfApproval!==undefined;
+    if(self&&(!o.acting||typeof data.selfApproval!=='string'||!/^[a-f0-9]{64}$/.test(data.selfApproval)))return stop;
     const matches=current.directoryWork?.filter(w=>w.key===change.key&&w.owner===change.name&&
-     w.actor===b.who&&w.stage==='両台帳照合・公開・再読'&&w.notice);
+     (self?w.selfAvailable===true:w.actor===b.who&&w.stage==='両台帳照合・公開・再読'&&w.notice));
     if(current.status!=='checked'||current.pending||current.incomplete?.length||matches?.length!==1)return stop;
-    const notice=matches[0].notice;
+    const notice=self?'self:'+data.selfApproval:matches[0].notice;
     state.writing=step;save();writing=true;
     const r=await turn.syncDirectory({publish:true,handover:{change,notice}});
     if(r.status!=='verified')return fault(step,r);
@@ -648,7 +650,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     const check=inspect(session.view);
     if(check.status!=='checked'||check.directoryWork?.some(w=>w.key===change.key)||
        !check.directoryReadback||check.directoryReadback.version!==r.version||
-       check.directoryReadback.sha256!==matches[0].target)return fault(step,{status:'reconcile',operation:r.operation});
+       check.directoryReadback.sha256!==(self?data.selfApproval:matches[0].target))return fault(step,{status:'reconcile',operation:r.operation});
     delete state.writing;writing=false;
     return {status:'verified',key:change.key,notice,version:r.version,check};
    }

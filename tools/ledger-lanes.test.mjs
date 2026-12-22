@@ -2148,3 +2148,19 @@ test('DEV-048/102: ordinary bundled startup, same owner write, no additional rep
  assert.deepEqual(x.reads.slice(n).sort(),[...owners,'idx','org'].sort());
  assert(!JSON.stringify(after.rollout).includes(who));
 });
+
+test('取締役会の現任後継は配達済みの交代届・対象版と現任の権限で自己承認し、自身の交代だけを公開できる',async t=>{
+ const x=await setup(t),binding=x.user(board),{origin,request}=verifiedMove(binding);
+ const next=x.as(origin),office=asOffice(origin),chair=x.as(office);
+ assert.equal((await next.takeOffice({...binding,stamp:currentStamp()})).status,'verified');
+ const d=(await next.runWhenFree({...binding,request})).delivery;
+ const change={name:board,from:binding.url,to:origin.conversationUrl,key:d.key,date:'2026-12-15'};
+ const plan=handoverPlan(read(x.map.get('idx').path),readFileSync(x.map.get('org').path,'utf8'),change);
+ const handover={change,notice:'self:'+plan.index.org_sha256},input={...binding,publish:true,handover};
+ await assert.rejects(chair.syncDirectory({...input,handover:{change,notice:'self:'+'0'.repeat(64)}}));
+ await assert.rejects(x.host.syncDirectory(input));
+ for(const flag of ['stopped','test','revoked'])await assert.rejects(x.as({...office,[flag]:true}).syncDirectory(input));
+ assert.equal((await chair.syncDirectory(input)).status,'verified');
+ assert.equal(readFileSync(x.map.get('org').path,'utf8'),plan.tree);
+ await assert.rejects(chair.syncDirectory(input));
+});

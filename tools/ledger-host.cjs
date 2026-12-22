@@ -1068,7 +1068,7 @@ else:
  save.syncDirectory=async input=>{
   checkSource(input,'syncDirectory');
   const {who,url,ownerId,pins,publish=false,handover,directoryId}=JSON.parse(JSON.stringify(input));
-  // The newly installed chair may only finish its own independently reviewed move.
+  // The newly installed chair may only finish its own verified move.
   if(acting&&(source.stopped||source.test||source.revoked||publish!==true||
      handover?.kind!==undefined||handover?.change?.name!==who||
      handover.change.from!==url||handover.change.to!==source.conversationUrl||

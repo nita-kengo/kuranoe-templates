@@ -207,7 +207,7 @@ function checkChain(g,paired,proofs){
   else need(!g.to||handoverClaim(body)!==g.to,'intermediate URL');
  }
 }
-function verifyDirectoryProofs(h,proposal,proofs){
+function verifyDirectoryProofs(h,proposal,proofs,selfChair=false){
  const board='取締役会',lead='開発統括',reg=h.kind==='registration';
  function paired(k,s,r){
   const a=confirmedLetter(proofs.get(s).path,s,k,s,r);
@@ -225,6 +225,7 @@ function verifyDirectoryProofs(h,proposal,proofs){
   need(hash(raw)===identity.declarationHash&&
    (lines.length===1&&lines[0]==='後継スレ　'+title||
     !lines.length&&body.includes(from)&&body.includes('から「'+title+'」へ')),'identity proof mismatch');
+  if(selfChair&&name===board)return; // Paired delivery and the active successor are still required.
   const db=new DatabaseSync(proofs.get(dest).path,{readOnly:true});
   try{need(db.prepare('select 1 from receipts where key=? and recipient=?').get(key,dest),'declaration receipt missing')}
   finally{db.close()}
@@ -310,6 +311,10 @@ function verifyDirectoryProofs(h,proposal,proofs){
    assert.deepEqual(currentDeclarations(name,key,proofs),[key],'superseded declaration');
   }else need(declaration.includes(from),'handover declaration');
   checkSuccessor(name,key,declaration,h.change.to,paired,proofs);
+ }
+ if(selfChair){
+  need(!reg&&name===board&&h.notice==='self:'+proposal.index.org_sha256,'chair target changed');
+  return;
  }
  const independent=reg||name===board;
  verifyNotice(h,proposal,paired(h.notice,independent?lead:board,independent?board:lead));
@@ -416,7 +421,10 @@ export function directoryStep(s,write=false){
   }
   confirmed.set(name,r);
  }
- if(h)verifyDirectoryProofs(h,proposal,confirmed);
+ const selfChair=h?.kind===undefined&&h?.change?.name===board&&
+  typeof h.notice==='string'&&h.notice.startsWith('self:');
+ if(selfChair)need(s.chairSuccessor&&s.directoryId===undefined,'active chair only');
+ if(h)verifyDirectoryProofs(h,proposal,confirmed,selfChair);
  if(s.chairSuccessor){
   const r=confirmed.get(board),active=office(r);
   const raw=confirmedLetter(r.path,board,h.change.key,board,lead);
@@ -425,7 +433,7 @@ export function directoryStep(s,write=false){
    active.to===s.chairSuccessor&&declared?.url===active.to&&declared.title===active.successor&&
    (!ix.org_project||ix.org_project===active.project),'unconfirmed chair');
   const cx=new DatabaseSync(r.path,{readOnly:true});
-  try{need(cx.prepare('select 1 from history where key=? and recipient=?').get(h.notice,board),'receive independent notice first')}
+  try{if(!selfChair)need(cx.prepare('select 1 from history where key=? and recipient=?').get(h.notice,board),'receive independent notice first')}
   finally{cx.close()}
  }
  if(!op&&h&&!h.kind){

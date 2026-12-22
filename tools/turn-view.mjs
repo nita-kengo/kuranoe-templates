@@ -144,7 +144,10 @@ export function directoryWork(cx,who,ix,tree){
   }else if(d.handoverPending?.key===key||n?.to==='確認中'&&detail)stage='後継URL再照合';
   else if(n)stage='通知再照合';
   else stage='独立照合・事前通知';
-  work.push({key,owner,reviewer,actor,stage,...(n?{notice:n.m.key,...(who===board?{target:n.target}:{})}:{}),...(supplement?{supplement:supplement.key}:{})});
+  // A UI hint only. The active appointment, paired notice and exact
+  // proposed roster are verified separately at each publication phase.
+  const selfAvailable=who===board&&owner===board&&claim&&!supplement&&!n&&stage==='独立照合・事前通知';
+  work.push({key,owner,reviewer,actor,stage,...(selfAvailable?{selfAvailable:true}:{}),...(n?{notice:n.m.key,...(who===board?{target:n.target}:{})}:{}),...(supplement?{supplement:supplement.key}:{})});
  }
  return work;
 }

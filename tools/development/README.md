@@ -111,7 +111,7 @@ python3 -I -B tools/development/readiness.py --versions "$versions" \
 ```
 
 - --policy は共通配布側の release_policy.json、--history は同じ確定版の restore-history.json。APK の登録・廃番・保留・審査対象を確認し、復元成功の記録は保管世代、作成元、現物、APK の識別情報まで一致したものだけを使う。審査対象や復元実績が一致しても配布保留は残る。
-- --checks は対象版の既存の検査結果。schema を 1、checks を配列とし、各要素に対象の version、target、observations を入れる。observations は例えば `{"tests":{"passed":true,"reference":"試験記録-17"},"storage":{"passed":false,"reference":"確認記録-18"}}`。source は保存元と作成記録、tests は試験、signature は署名・版・経路、storage は保管先、approval は独立承認の確認を示す。障害で復元検査が再度必要なら incidentClear を false の記録で示す。方式変更時は現行の保管世代で照合する。
+- --checks は対象版の既存の検査結果。schema を 1、checks を配列とし、各要素に対象の version、target、observations を入れる。observations は例えば `{"tests":{"passed":true,"reference":"試験記録-17"},"storage":{"passed":false,"reference":"確認記録-18"}}`。source は保存元と作成記録、tests は試験、signature は署名・版・経路、storage は保管先、approval は権限者による承認（自己承認を含む）の確認を示す。障害で復元検査が再度必要なら incidentClear を false の記録で示す。方式変更時は現行の保管世代で照合する。
 - Windows 等では target の apk 欄を省き、製品ごとの登録・保管世代の照合を binding、廃番・保留の制限をクリアしたかを policy として observations に入れる。
 - --record と --artifact は単一の版に限る。前者は既存の作成記録（.source.json）または APK 審査候補の第1・第2形式と対象が一致するか、後者は実物のサイズと SHA-256 が一致するかを調べる。署名の再検証や作成元のオンライン照合は元の工程で行う。
 

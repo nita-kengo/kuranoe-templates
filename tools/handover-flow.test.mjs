@@ -1,4 +1,4 @@
-// handover-reviewed 188ea41ff9aa36eb5c08850b2c86b46ab2ad7956baf0a1d85a208fe70b080992
+// handover-reviewed 2e3e3d43542e601cd08e8717ef1ce822e77e170a7b6e307a8c7c09c314b8b1c4
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -358,7 +358,9 @@ test('交代の残工程は受領後も残り、改名・環境変更後も既�
   assert.equal(next().actor,lead);
   assert.equal(next(who),undefined);
   const notice=['','交代照合　'+[board,'DEV-033/113',path(1),path(2),58,base,'b'.repeat(64)].join('　'),'新表示'].join('\n');
-  add(114,board,lead,'自己承認不可',notice);
+  assert.equal(next(board).selfAvailable,true);
+  assert.equal(next(lead).selfAvailable,undefined);
+  add(114,board,lead,'本文だけでは承認できない',notice);
   assert.equal(next().notice,undefined);
   add(115,lead,board,'事前通知',notice);
   assert.equal(next(board).stage,'事前通知受領');
