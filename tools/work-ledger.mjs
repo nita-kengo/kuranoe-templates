@@ -175,14 +175,19 @@ export function ownerMemory(db,owner,key,now=Date.now()){
  const job=one(db,'SELECT * FROM jobs WHERE job=? AND assignee=?',key,owner);
  if(!job||!['進行中','保留','確認待ち','本人判断待ち'].includes(job.state))return null;
  const item=one(db,"SELECT event,kind,original,recorded FROM journal WHERE job=? AND source='owner' AND event LIKE 'job:%' ORDER BY rowid DESC LIMIT 1",key);
- if(!item||item.recorded!==job.updated||!['AWB備忘','AWB調査'].includes(item.kind))return null;
+ if(!item||item.recorded!==job.updated)return null;
+ const tagged=['AWB備忘','AWB調査'].includes(item.kind);
  const recorded=Date.parse(item.recorded),limit=(item.kind==='AWB調査'?1:30)*86400000;
  if(!Number.isSafeInteger(now)||!Number.isFinite(recorded)||now<recorded||now-recorded>=limit)return null;
  const r=JSON.parse(item.original);
  const fields=[job.state,job.decision,job.next_step,job.assignee,job.hold_reason,job.resume_when,job.artifact];
- if(JSON.stringify(r.fields)!==JSON.stringify(fields)||typeof r.text!=='string'||!r.text.trim()||
-    [...r.text].length>240||typeof job.artifact!=='string'||!job.artifact.trim()||[...job.artifact].length>160)return null;
- return {kind:item.kind,body:r.text,reference:job.artifact,recorded:item.recorded,job:key,
+ if(JSON.stringify(r.fields)!==JSON.stringify(fields)||typeof r.text!=='string'||!r.text.trim())return null;
+ const text=[...r.text],reference=typeof job.artifact==='string'&&job.artifact.trim()&&[...job.artifact].length<=160?job.artifact:null;
+ if(tagged&&(text.length>240||!reference))return null;
+ // A normal, sealed owner record is already a checkpoint. No additional
+ // save or source read. A bounded excerpt is historical, never a new result.
+ return {kind:tagged?item.kind:'AWB復旧点',body:text.slice(0,240).join(''),reference,
+  ...(!tagged?{truncated:text.length>240,checkpoint:true}:{}),recorded:item.recorded,job:key,
   version:jobVersion(job),event:item.event,trust:'owner_record_only',advisory:true};
 }
 export function frozenEnded(db,key){

@@ -78,8 +78,21 @@ test('AWB owner note: normal record, reopen, exact current job, no duplicate sto
  const bytes=hash(readFileSync(p));assert.deepEqual(read(),prior);assert.equal(hash(readFileSync(p)),bytes);
  assert.throws(()=>l.batch([],[{...base,event:'stale'}]),/stale job decision/);
  l.batch([],[{...base,event:'note-2',kind:'通常記録',text:'次の工程に移行',expected:prior.version}]);
- assert.equal(read(),null);
+ assert.equal(read().kind,'AWB復旧点');assert.equal(read().body,'次の工程に移行');
  const version=jobVersion(inspect(p,a).jobs.find(j=>j.job===job));
  l.batch([],[{...base,event:'note-3',state:'完了',expected:version}]);
  assert.equal(read(),null);
+});
+
+test('AWB checkpoint reuses latest ordinary record and bounded excerpt without extra write',t=>{
+ const p=join(scratch(t),'ledger.sqlite');init(p,a);
+ const l=bind(a,p),job='TEST-1',text='最新の確定結果。'+'記'.repeat(250);
+ l.batch([],[{event:'ordinary-1',job,kind:'実機試験',text,state:'進行中',next:'次の試験',expected:null}]);
+ const read=(owner=a,now=Date.now())=>scanArchive(p,a,undefined,db=>ownerMemory(db,owner,job,now));
+ const bytes=hash(readFileSync(p)),r=read();
+ assert.equal(r.kind,'AWB復旧点');assert.equal(r.truncated,true);assert.equal([...r.body].length,240);
+ assert.equal(r.reference,null);assert.equal(r.trust,'owner_record_only');
+ assert.equal(read(b),null);
+ assert.equal(read(a,Date.parse(r.recorded)+30*86400000),null);
+ assert.equal(hash(readFileSync(p)),bytes);
 });
