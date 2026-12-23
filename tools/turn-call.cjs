@@ -52,7 +52,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
    const engineUsed=s?.revision===revision&&!s.closed&&(!state||same(s,state))
       ?!!(s.workObservation||s.modelUsage||s.workMemoryUsed):undefined;
    return modelAssistModule().declaration({model,engineUsed});
-  }catch{return {model:'未確認',support:'未確認',text:'モデル不明｜AWB未確認'}}
+  }catch{return {model:'モデル不明',modelSource:'unknown',support:'未確認',text:'モデル不明｜AWB未確認',required:true,placement:'after-role-before-content'}}
  }
 
  function scopeCheck(options){
@@ -477,6 +477,8 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
        cueChars:null,materialChars:null,manualInterventions:null,elapsedMs:null};
      }
     }
+    // Always report status, without an additional read or engine invocation.
+    if(!out.usageNotice)out.usageNotice=modelAssistModule().declaration({model:work.model,engineUsed:out.status==='checked'?false:undefined});
     const recommendation=recommendModel({command:state.command,message:msg,task:modelTask,view:session.view,origin,context:state.options.context});
     if(recommendation&&!(recommendation.model==='Sol medium'&&modelAssistModule().isAstra(work.model)&&out.workTaskAdvice?.action!=='recommend-down'))out.modelRecommendation=recommendation;
     // A published office can outlive the host session that issued its

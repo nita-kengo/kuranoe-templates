@@ -124,12 +124,12 @@ test('0.3.2 fresh alert, pending receipt and unknown actual model are not model-
  await k.begin('次',options);
  assert.equal(k.modelDeclaration({tier:'astra-high',current:true,source:'recommendation'}).model,'モデル不明');
 });
-test('0.3.2 short mandatory notice on automatic ledger advice, not on skip',async()=>{
- for(const [family,expect] of [['sol','Sol｜AWB使用'],['astra',undefined],['unknown','モデル不明｜AWB使用']]){
+test('0.3.2 mandatory notice on automatic ledger advice and skip',async()=>{
+ for(const [family,expect] of [['sol','Sol｜AWB使用'],['astra','Astra｜AWB未使用'],['unknown','モデル不明｜AWB使用']]){
   const {k,calls}=fixture({command:'next'});
   const v=await k.begin('次',{...options,work:{model:model(family)}});
   assert.equal(v.usageNotice?.text,expect);
-  assert.equal(v.usageNotice?.required,expect?true:undefined);
+  assert.equal(v.usageNotice?.required,true);
   assert.equal(calls.full,0);
  }
 });
@@ -168,7 +168,7 @@ test('0.4 automatic routine recommendation does not bypass Astra consensus',asyn
  const m=model('astra');
  const v=await k.begin('通常作業',{...options,work:{model:m}});
  assert.equal(v.modelRecommendation,undefined);
- assert.equal(v.usageNotice,undefined);assert.equal(calls.full,0);
+ assert.equal(v.usageNotice?.text,'Astra｜AWB未使用');assert.equal(calls.full,0);
  const stage={scope:'case',current:true,status:'completed',risk:'complex',blocker:'none',checkpointReady:true,completionVerified:true,nextRisk:'routine'};
  const x={model:m,stage,modelLocked:false,unresolved:false,nextVerified:true,vote:{scope:'case',current:true,choice:'sol'}};
  assert.equal(k.modelAssist({...x,vote:null}).action,'silent');
@@ -237,7 +237,20 @@ test('alpha8 missing evidence or changed scope never counts as actual use',async
  for(const work of [{taskEvidence:{}},{taskEvidence:{stage},current:()=>Object.freeze({})}]){
   const {k,calls}=fixture();
   const r=await k.begin('仕事',{...options,work:{model:model('sol'),...work}});
-  assert.equal(r.usageNotice,undefined);
+  assert.equal(r.usageNotice.text,'Sol｜AWB未使用');
   assert.equal(k.workFeedback().status,'unavailable');assert.equal(calls.full,0);
  }
+});
+
+test('mandatory notice for ordinary replies, list/help and pending receipts without extra reads',async()=>{
+ for(const [command,message] of [['other','相談'],['list','一覧'],['help','コマンド'],['next','次']]){
+  const {k,calls}=fixture({command,mutate:v=>{v.pending=1;v.letters=[{key:'T/1',original:'mail'}]}});
+  const v=await k.begin(message,{...options,work:{model:model('6.2')}});
+  assert.equal(v.usageNotice.text,'6.2｜AWB未使用');
+  assert.equal(v.usageNotice.required,true);
+  assert.equal(calls.full,0);assert.equal(calls.loads,0);
+ }
+ const {k}=fixture({command:'other',mutate:v=>{v.alerts.status='unconfirmed'}});
+ const v=await k.begin('相談',options);
+ assert.equal(v.usageNotice.text,'モデル不明｜AWB未確認');
 });

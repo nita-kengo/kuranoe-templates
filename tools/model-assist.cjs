@@ -37,7 +37,7 @@ function declaration({model,engineUsed}={}){
  const name=tier||family||'モデル不明';
  const support=engineUsed===true?'使用':engineUsed===false?'未使用':'未確認';
  return Object.freeze({model:name,modelSource:trusted&&(tier||family)?model.source:'unknown',support,
-    text:name+'｜AWB'+support,required:engineUsed===true,placement:'after-role-before-content'});
+    text:name+'｜AWB'+support,required:true,placement:'after-role-before-content'});
 }
 // Generic task assistance is independent of all ledger access. It uses
 // already known status only; when Astra is already selected it is opt-in.

@@ -382,3 +382,10 @@ test('凍結終了の確認済み判断だけを受領と合わせて記録入�
  assert.equal((await s.receive({...batch,records:[close]})).status,'verified');
  assert.deepEqual(received.records,[close]);
 });
+
+test('R04 全スレでモデルとAWBの状態を表示、設定印と着任・交代権限は変更しない',()=>{
+ assert(p.cards.着任.includes('全スレの全回答・途中報告'));
+ assert(p.cards.着任.includes('使用・未使用・未確認'));
+ assert(p.cards.着任.includes('推測や追加の照会はしない'));
+ assert.equal(p.stamp,policy.compile(src.replace('全スレの全回答・途中報告で、現在の確認済みモデルとAWBの使用有無（使用・未使用・未確認）を名乗り直後（担当未登録では冒頭）に一行で表示する。詳細は COMMON-DEVELOPMENT.md。推測や追加の照会はしない。','')).stamp);
+});

@@ -49,7 +49,9 @@ test('declaration separates actual from recommendation',()=>{
 test('short notice on actual use, unknown model does not invent a name',()=>{
  assert.equal(declaration({model:{family:'sol',current:true,source:'runtime'},engineUsed:true}).text,'Sol｜AWB使用');
  assert.equal(declaration({model:{family:'astra',current:true,source:'recommendation'},engineUsed:true}).text,'モデル不明｜AWB使用');
- assert.equal(declaration({engineUsed:false}).required,false);
+ assert.equal(declaration({engineUsed:false}).required,true);
+ assert.equal(declaration({}).required,true);
+ assert.equal(declaration({engineUsed:false}).text,'モデル不明｜AWB未使用');
 });
 test('generic work no ledger needed; Astra opt-in, Sol normally uses',()=>{
  assert.equal(taskAssist(input()).usageNotice.text,'Sol｜AWB使用');
