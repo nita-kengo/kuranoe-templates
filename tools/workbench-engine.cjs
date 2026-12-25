@@ -66,7 +66,8 @@ module.exports=function ledger(start,v,plan){
  if(found.length!==1)return;
  const j=found[0];
  if(j.assignee!==plan.owner||!hex(j.version))return;
- if(j.state==='進行中'&&j.hold===null&&j.resume===null&&text(j.next)){
+ const mixed=j.state==='進行中'&&text(j.hold)&&text(j.resume)&&text(j.next);
+ if(j.state==='進行中'&&j.hold===null&&j.resume===null&&text(j.next)||mixed){
    // Approval belongs to the currently observed row, not the job name.
    const observed=Object.freeze({job:j.job,assignee:j.assignee,version:j.version,
      state:j.state,next:j.next,hold:j.hold,resume:j.resume,
@@ -74,6 +75,10 @@ module.exports=function ledger(start,v,plan){
    const a=plan.assess(observed);
    if(!a||a.version!==observed.version||a.next!==observed.next||
       a.readOnlyStep!==true||typeof a.blockedPeer!=='boolean')return;
+   if(mixed){
+    if(a.independentOfHold!==true||a.hold!==observed.hold||a.resume!==observed.resume)return;
+    return 'independent';
+   }
    return a.blockedPeer?'independent':'runnable';
  }
  if(['保留','確認待ち','本人判断待ち'].includes(j.state)&&text(j.hold)&&text(j.resume))return 'waiting';

@@ -56,12 +56,13 @@ module.exports.target=function(s,v,job){
     new Set(rows.map(j=>j.job)).size!==rows.length)return;
  const waiting=j=>['確認待ち','保留','本人判断待ち'].includes(j.state)&&j.hold?.trim()&&j.resume?.trim();
  const open=j=>j.state==='進行中'&&j.hold===null&&j.resume===null&&j.next?.trim();
+ const mixed=j=>j.state==='進行中'&&j.hold?.trim()&&j.resume?.trim()&&j.next?.trim();
  // Automatic mode examines the first actionable row for *read-only review*
  // or the first waiting row if the entire owner queue is waiting.
  const j=job===undefined&&s.command==='next'?
-  rows.find(open)??(rows.every(waiting)?rows[0]:undefined):rows.find(j=>j.job===job);
- if(!j||!open(j)&&!waiting(j)||v.jobs.filter(x=>x.job===j.job).length!==1)return;
- return {job:j.job,owner,waiting:!!waiting(j),blockedPeer:rows.some(x=>x!==j&&waiting(x))};
+  rows.find(open)??rows.find(mixed)??(rows.every(waiting)?rows[0]:undefined):rows.find(j=>j.job===job);
+ if(!j||!open(j)&&!mixed(j)&&!waiting(j)||v.jobs.filter(x=>x.job===j.job).length!==1)return;
+ return {job:j.job,owner,waiting:!!waiting(j),mixed:!!mixed(j),blockedPeer:rows.some(x=>x!==j&&waiting(x))};
 };
 
 // view is already verified by the existing reader. No client, location,
@@ -79,7 +80,10 @@ module.exports.observe=async function(s,v,options,decision,loadEngine,live,start
   inboxVersions:[...v.inboxVersions],jobs:[{job:row.job,assignee:row.assignee,version:row.version,
    state:row.state,next:row.next,hold:row.hold,resume:row.resume}]};
  const start={status:'checked',pending:0,letters:[],cursor:s.cursor,command:s.command};
- const assess=s.command==='next'?r=>({version:r.version,next:r.next,readOnlyStep:true,
+ // Mixed rows require an explicit version-bound assessment; being active
+ // or needing support does not imply that the next step bypasses its hold.
+ const assess=target.mixed?(typeof options.assess==='function'?options.assess:()=>null):
+  s.command==='next'?r=>({version:r.version,next:r.next,readOnlyStep:true,
   blockedPeer:target.blockedPeer}):target.waiting?()=>null:options.assess;
  let kind;
  const {advice}=await share({read:()=>snapshot,current,clock:Date.now,

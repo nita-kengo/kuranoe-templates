@@ -254,3 +254,35 @@ test('mandatory notice for ordinary replies, list/help and pending receipts with
  const v=await k.begin('相談',options);
  assert.equal(v.usageNotice.text,'モデル不明｜AWB未確認');
 });
+
+test('AWB mixed hold: review by default, version-bound independent read only, no extra full read',async()=>{
+ const mutate=v=>{v.jobs[0]={...v.jobs[0],hold:'external',resume:'after response'}};
+ for(const assess of [undefined,r=>({version:r.version,next:r.next,readOnlyStep:true,blockedPeer:true,independentOfHold:true,hold:r.hold,resume:r.resume}),
+  r=>({version:'stale',next:r.next,readOnlyStep:true,blockedPeer:true,independentOfHold:true,hold:r.hold,resume:r.resume})]){
+  const {k,calls}=fixture({command:'next',mutate});
+  const v=await k.begin('次',{...options,work:{need:true,assess}});
+  assert.equal(v.usageNotice.support,'使用');
+  assert.equal(v.workAdvice.readOnly,true);
+  assert.equal(v.workAdvice.action,assess && assess(row).version===row.version?'continue':'review');
+  assert.equal(calls.full,0);
+  assert.equal(v.jobs[0].hold,'external');
+ }
+});
+test('AWB direct advice persists one anonymous observation and final declaration; new turn resets',async()=>{
+ const {k,calls,load}=fixture();
+ const m=model('sol'),stage={scope:'case',current:true,status:'active',risk:'routine',blocker:'none',checkpointReady:true};
+ await k.begin('ordinary development',{...options,work:{model:m}});
+ const before=structuredClone(calls);
+ assert.equal(k.modelDeclaration(m).support,'未使用');
+ assert.equal(k.modelAssist({model:m,stage}).usageNotice.support,'使用');
+ const id=load('kuranoe.turn').workGenericObservation.id;
+ k.modelAssist({model:m,stage});
+ assert.equal(load('kuranoe.turn').workGenericObservation.id,id);
+ assert.equal(k.workFeedback().observations,1);
+ for(const key of ['start','full','end'])assert.equal(calls[key],before[key]);
+ await k.end();
+ assert.equal(k.modelDeclaration(m).support,'使用');
+ assert.equal(k.modelAssist({model:m,stage}).action,'silent');
+ await k.begin('new work',{...options,work:{model:m}});
+ assert.equal(k.modelDeclaration(m).support,'未使用');
+});

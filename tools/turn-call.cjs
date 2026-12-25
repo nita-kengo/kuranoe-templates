@@ -43,13 +43,30 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
       s.view.unconfirmed?.length||s.view.alerts?.fresh?.length||s.view.directoryWork?.length||s.view.handoverDue)
     return {action:'silent',reason:'host_not_eligible',advisory:true};
    const m=modelAssistModule();
-   return m.taskAssist({...input,pending:s.view.pending});
+   const advice=m.taskAssist({...input,pending:s.view.pending});
+   if(advice.usageNotice&&observeModelUsage(s,advice)&&!duringBegin){state=s;save()}
+   return advice;
   }catch{return {action:'review',reason:'advice_unavailable',advisory:true}}
+ }
+
+ function observeModelUsage(s,advice){
+  if(s.workObservation||s.workGenericObservation||s.workMemoryUsed||s.modelUsage)return false;
+  s.modelUsage=true;
+      // One anonymous, locally observed start; the ledger observation wins
+      // if the existing required full read later produces richer evidence.
+      const detected=advice.usageNotice.model;
+      const tag=({'Sol':'sol','Astra':'astra','Instant':'instant','6.2':'other','6.3':'other'})[detected]??'unknown';
+      const id=Array.from({length:4},()=>Math.floor(Math.random()*4294967296).toString(16).padStart(8,'0')).join('');
+      s.workGenericObservation={id,task:'other',state:'unknown',
+       advice:['continue','review','explain_wait','report_done'].includes(advice.action)?advice.action:'review',
+       actual:'unknown',outcome:'unknown',issue:'unknown',model:tag,extraReads:0,extraCalls:0,
+       cueChars:null,materialChars:null,manualInterventions:null,elapsedMs:null};
+  return true;
  }
  function modelDeclaration(model){
   try{
    const s=load(slot);
-   const engineUsed=s?.revision===revision&&!s.closed&&(!state||same(s,state))
+   const engineUsed=s?.revision===revision&&!s.blocked&&!s.writing&&s.view?.status==='checked'&&(!state||same(s,state))
       ?!!(s.workObservation||s.modelUsage||s.workMemoryUsed):undefined;
    return modelAssistModule().declaration({model,engineUsed});
   }catch{return {model:'モデル不明',modelSource:'unknown',support:'未確認',text:'モデル不明｜AWB未確認',required:true,placement:'after-role-before-content'}}
@@ -65,7 +82,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   try{
    const result=await policy.observe(s,v,options,decision,engine,live,started);
    if(!result||!live())return;
-   s.workObservation=result.observation;
+   s.workObservation=s.workGenericObservation?{...result.observation,id:s.workGenericObservation.id}:result.observation;
    return result.advice;
   }catch{/* Optional advice never changes an inspection result. */}
  }
@@ -465,16 +482,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     if(eligible){
      const advice=modelAssist({...work.taskEvidence,model:work.model,need:work.need},true);
      if(advice.usageNotice){
-      state.modelUsage=true;out.workTaskAdvice=advice;out.usageNotice=advice.usageNotice;
-      // One anonymous, locally observed start; the ledger observation wins
-      // if the existing required full read later produces richer evidence.
-      const detected=advice.usageNotice.model;
-      const tag=({'Sol':'sol','Astra':'astra','Instant':'instant','6.2':'other','6.3':'other'})[detected]??'unknown';
-      const id=Array.from({length:4},()=>Math.floor(Math.random()*4294967296).toString(16).padStart(8,'0')).join('');
-      state.workGenericObservation={id,task:'other',state:'unknown',
-       advice:['continue','review','explain_wait','report_done'].includes(advice.action)?advice.action:'review',
-       actual:'unknown',outcome:'unknown',issue:'unknown',model:tag,extraReads:0,extraCalls:0,
-       cueChars:null,materialChars:null,manualInterventions:null,elapsedMs:null};
+      out.workTaskAdvice=advice;out.usageNotice=advice.usageNotice;
      }
     }
     // Always report status, without an additional read or engine invocation.
