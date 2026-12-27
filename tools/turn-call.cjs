@@ -776,6 +776,9 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
      return {status:'stopped',step,retry:false};
     state.writing=step;save();writing=true;
     const r=await turn.send(ref,to,subject,body,{progress,recover,replies});
+    if(r.status==='invalid_input'&&r.executed===false&&r.diagnostic==='recipient_not_registered'&&!recover){
+     delete state.writing;writing=false;save();return {...r,step};
+    }
     if(r.status!=='verified')return fault(step,r);
     const receipt=turn.sent(r.key);
     if(!receipt?.original||!receipt.rechecked||!(/^[a-f0-9]{64}$/).test(receipt.operation))return fault(step,{status:'reconcile'});

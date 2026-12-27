@@ -528,6 +528,8 @@ module.exports.outbox=function outbox(host,input,notify,stamp=()=>undefined){
   if(module.exports.retiredRecipient(draft.to))return {status:'stopped',diagnostic:'retired_recipient',retry:false};
   const extra=issueOptions===undefined?{}:{issue:true,progress:issueOptions.progress,recover:issueOptions.recover,replies:issueOptions.replies};
   const r=await host.dispatch({...input,draft,...extra,...(stamp()?{stamp:stamp()}:{})});
+  if(r.status==='invalid_input'&&r.executed===false&&r.diagnostic==='recipient_not_registered')
+   return {status:r.status,executed:false,diagnostic:r.diagnostic,invalidRecipients:r.invalidRecipients,retry:false};
   if(r.status!=='verified')return {status:r.status,key:r.key,operation:r.operation,owner:r.owner,diagnostic:r.diagnostic,retry:false};
   const d=r.delivery;
   if(!d?.rechecked||d.state!=='delivered'||!d.key.startsWith(caseId+'/')||
