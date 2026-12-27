@@ -545,6 +545,14 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
     }catch{}
     // Always report status, without an additional read or engine invocation.
     if(!out.usageNotice)out.usageNotice=modelAssistModule().declaration({model:work.model,engineUsed:out.status==='checked'?false:undefined});
+    // A missing stage must not quietly turn low-model support off. Ask the
+    // caller for already known typed stage evidence, not new I/O or invented
+    // evidence; a reminder alone is never counted as actual use.
+    if(state.command==='other'&&state.guardContext&&!state.guardContext.high&&
+       !work.taskEvidence&&out.status==='checked'&&out.pending===0&&
+       out.usageNotice.support==='未使用')
+     out.workSupportRequired={action:'modelAssist',reason:'stage_evidence_missing',
+      advisory:true,extraReads:0,extraCalls:0};
     const recommendation=recommendModel({command:state.command,message:msg,task:modelTask,view:session.view,origin,context:state.options.context});
     if(recommendation&&!(recommendation.model==='Sol medium'&&modelAssistModule().isAstra(work.model)&&out.workTaskAdvice?.action!=='recommend-down'))out.modelRecommendation=recommendation;
     // A published office can outlive the host session that issued its
@@ -834,6 +842,9 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
      return {status:'stopped',step,retry:false};
     state.writing=step;save();writing=true;
     const r=await turn.send(ref,to,subject,body,{progress,recover,replies});
+    if(r.status==='invalid_input'&&r.executed===false&&r.diagnostic==='recipient_not_registered'&&!recover){
+     delete state.writing;writing=false;save();return {...r,step};
+    }
     if(r.status!=='verified')return fault(step,r);
     const receipt=turn.sent(r.key);
     if(!receipt?.original||!receipt.rechecked||!(/^[a-f0-9]{64}$/).test(receipt.operation))return fault(step,{status:'reconcile'});

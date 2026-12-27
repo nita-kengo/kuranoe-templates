@@ -580,6 +580,11 @@ export function targets(s){
  else requireLegacy(ix,draft.caseId);
  const names=[who,...draft.to];
  assert(!names.includes('ThreadDeck')&&names.length===new Set(names).size);
+ // A display title is not a registered delivery address. Distinguish this
+ // read-only refusal from an uncertain save; never guess a replacement.
+ const invalidRecipients=draft.to.filter(n=>typeof n!=='string'||!ix.departments.some(d=>d.name===n));
+ if(invalidRecipients.length)return {status:'invalid_input',executed:false,diagnostic:'recipient_not_registered',
+  invalidRecipients:invalidRecipients.map(n=>typeof n==='string'?n:null)};
  const ids=names.map(n=>liveOffice(ix,n).library_file_id);
  if(scoped)return {sender:true,ids};
  return {ids,numberId:ix.lanes.counters[slot(ix.lanes,draft.caseId)].id};

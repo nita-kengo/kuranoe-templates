@@ -364,6 +364,19 @@ test('0.4.3 non-ledger hazards use current typed stage without leaking task scop
   scope:'completed',current:true,status:'completed',risk:'routine',blocker:'none',checkpointReady:true}}}});
  assert.equal(r.workGuard.cues[0].code,'task_completion');
 });
+test('missing ordinary stage is an explicit reminder, not a fabricated observation',async()=>{
+ const {k,calls}=fixture();
+ const r=await k.begin('ordinary',{...options,work:{model:model('sol')}});
+ assert.equal(r.workSupportRequired.reason,'stage_evidence_missing');
+ assert.equal(r.usageNotice.support,'未使用');
+ const a=k.modelAssist({model:model('sol'),stage:{scope:'checked-phase',current:true,status:'active',
+  risk:'routine',blocker:'none',checkpointReady:true}});
+ assert.equal(a.usageNotice.support,'使用');
+ assert.equal(calls.full,0);
+ const high=fixture();
+ const h=await high.k.begin('ordinary',{...options,work:{model:model('astra')}});
+ assert.equal(h.workSupportRequired,undefined);
+});
 
 test('0.4.3 no guard for non-owner, stop, quoted, automatic or read-only scope',async()=>{
  const pending=v=>{v.pending=1;v.letters=[{key:'P/1',original:'mail'}]};

@@ -518,6 +518,12 @@ else:
    ...(issue?{issue,progress,replies:input.replies}:{})};
   if(announce)draft=await lane('foundingDraft',s);
   const target=await timed(stats,'verify',()=>lane('targets',{...s,draft}));
+  if(target.status==='invalid_input'&&target.executed===false){
+   // No recipient DB, sequence, reservation, or write has been requested.
+   // A prior recovery operation cannot be classified as a new unsent draft.
+   if(recover)return {status:'reconcile',operation:recover,retry:false};
+   return {...target,retry:false};
+  }
   if(input.scheduledOnly&&!target.sender)return {status:'stopped',retry:false};
   if(target.sender){
    const result=await senderDispatch({...s,stamp:input.stamp,draft,source,recover},target,stats);

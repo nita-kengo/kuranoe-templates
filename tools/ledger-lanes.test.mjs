@@ -1450,6 +1450,27 @@ test('便59 通常相談の全文を内部だけで照合し、他の便を受�
 });
 const issueDraft=(to=board)=>({authorized:true,ref:'DEV-986',to,subject:'報告',body:'検証結果',
  progress:{event:'issuance-986',kind:'経過',job:'DEV-986',state:'進行中',text:'配達を確認',decision:'確認済'}});
+test('DEV-016 宛先表示名の不一致は書込み前に判明し、同一発言で正式宛名へ訂正できる',async t=>{
+ const f=await callFixture(t,'new'),{x,settings}=f,k=await f.make();
+ const {pending:unused,...registered}=settings.binding;
+ await k.begin('この内容で送ってください',{...settings,binding:registered});
+ const original=issueDraft([board,'WalkHeading（歩行ナビ）']);
+ const n=x.writes.length;
+ const rejected=await k.issue(original);
+ assert.equal(rejected.status,'invalid_input',JSON.stringify(rejected));
+ assert.equal(rejected.executed,false);
+ assert.equal(rejected.diagnostic,'recipient_not_registered');
+ assert.deepEqual(rejected.invalidRecipients,['WalkHeading（歩行ナビ）']);
+ assert(rejected.workGuard?.cues.some(c=>c.code==='input_rejected'));
+ assert.equal(rejected.usageNotice?.support,'使用');
+ assert.equal(x.writes.length,n);
+ const result=await k.issue({...original,to:[board,app]});
+ assert.equal(result.status,'verified',JSON.stringify(result));
+ assert.equal(result.delivery,'verified');
+ assert.equal(x.writes.filter(v=>v===board).length,1);
+ assert.equal(x.writes.filter(v=>v===app).length,1);
+ assert.equal((await k.end()).status,'checked');
+});
 test('便60 明示発便は全宛先の配達後にだけ記録。未受領は保持し再開時の再発便を防ぐ',async t=>{
  for(const [mode,to] of [['normal',board],['new',[board,app]]]){
   const f=await callFixture(t,mode),{settings,x,tools}=f,k=await f.make(),draft=issueDraft(to);
