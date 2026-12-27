@@ -605,13 +605,17 @@
   {
     "id": "dev048-owner-ledger-efficiency-20261217",
     "title": "部署台帳と専門台帳の反復照合をまとめる",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "details": "開発担当の業務用。自部署の照合済み原文の再利用、共通入口での長い結果の転送、専門SQLiteの表構成の一括取得と差分返却を対象とする。原文と順序、同一版・変更版、対象外の拒否、短い出力上限での復旧を照合する。アプリ本体の更新は不要。"
   },
   {
     "id": "dev033-directory-request-reply-20261217",
     "title": "組織図の更新依頼を二行に統一し、書込可能になってから返信する",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "details": "新設・引継ぎの受信と送信、更新完了せりの一回限りの返信、旧通知の重複防止、待機中の再照合を確認する。"
   },
   {
@@ -622,7 +626,7 @@
     ],
     "details": "確認待ち・保留・本人判断待ちの保留理由・再開条件を保存前に検証し、不備はinvalid_input・未実行で項目名を返す。新規台帳のSQLite制約、既存台帳の正常な自部署進捗保存時の段階的追加、未受領・発便・履歴・旧採番・復元を架空台帳で検証する。旧実行版は新トリガーを拒否するので確定版の利用を確認後適用し、既存行の一括修正とアプリ本体の更新は不要。"
   },
-{
+  {
     "id": "dev033-pre-manual-operation-20261220",
     "title": "手動付属運用スレを独立部署から除外",
     "repositories": [
@@ -633,36 +637,85 @@
   {
     "id": "awb032-model-policy-20261222",
     "title": "作業遂行支援の起動前判定と匿名集計",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "details": "全部署共通入口で実モデルの確認情報と作業の必要性を使い、既存の読み取りを共有。対応外の処理、モデル切替、未受領、権限と版の不一致、匿名集計を模擬台帳で確認。アプリ本体の更新不要。"
   },
   {
     "id": "dev048-public-fetch-20261222",
     "title": "公式公開テンプレート取得時の提供CAと認証停止",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "details": "共通起動時に公開HTTPSの取得元・確定版を照合。認証要求を明示停止し、通信失敗時は検証済み配布物を利用。非公開アプリの接続変更なし。"
   },
   {
     "id": "awb-032-model-assist-2026-12-22.2",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "title": "支援エンジンの実使用宣言・通常開発支援・モデル切替助言",
     "details": "作業遂行支援エンジン利用スレ対象。実際の支援後は共通入口のusageNotice.textを名乗り直後に一度表示。Sol等は既取得の作業証跡で原則支援、Astra/6.3系は具体的必要時のみ。追加照会・AI呼出しなし。試験はtools/model-assist.test.cjsとtools/model-assist-host.test.mjs。モデル変更や部署権限を自動化しない。"
   },
   {
     "id": "dev048-102-runtime-20261222",
-    "repositories": ["kuranoe-templates"],
+    "repositories": [
+      "kuranoe-templates"
+    ],
     "title": "候補CIの合格照合と配布物の共用、通常起動の集計",
     "details": "共通入口と正式反映時に適用。候補の範囲と3環境の結果を一度照合し、同一版の配布物を再利用する。業務改善室の既存照会で現役部署を分母に版別の起動確認数を集計。reuse-ci、work-start、efficiency、ledger-lanes の試験と main の実行記録で確認。"
   },
-  {"id": "approval-authority-20261222", "title": "全部署の権限内自己承認", "details": "全担当で権限内の自己承認を認める。取締役会交代は現任・配達・対象版を照合。配布時はソース・署名・APK・承認記録の一致を維持。R18と各担当の承認手順を確認。"},
-  {"id": "cloud-apk-20261222", "title": "承認済みAPKのクラウド手渡し", "details": "Android担当と開発統括向け。k.apk の cloud 指定で検査結果を再利用し、検証済みAPKを保存・再読する。対象リポジトリの実行権限を確認。"},
-  {"id": "awb-04-feedback-consensus-2026-12-22.1", "title": "AWB 0.4合議・任意使用後コメント接続候補", "details": "実使用後の既存観測に任意の短い一言を添える。AstraのSol復帰は確認済み工程と現在の同意が揃ったときだけ。追加照会・送信・AI呼出しなし。model-assistおよびmodel-assist-host試験。alpha.5 は既存の正規案件記録・照会で自部署の最新備忘・調査情報を再利用する候補。追加ファイル保存や照会を行わず、外部事実や実行許可とは区別。alpha.6 は台帳外の作業復旧点に同梱する任意の awb-context.cjs と鮮度判定を追加。alpha.7は既存効率計測にAWB実使用観測を同梱し、業務改善室の既存集計で版・結果・課題別の改善候補を返す。提言本文は許可済み報告に限定。 alpha.8 は工程情報不足時の誤計上を防ぐ。", "repositories": ["kuranoe-templates"]},
-  {"id":"dev048-104-closure-startup","title":"凍結終了と最新版の起動確認","details":"R18の終了限定例外。終了根拠と期待版を必須化。work-startオンライン入口の現行版照合とprocedure・既存観測の未確認担当一覧。"},
+  {
+    "id": "approval-authority-20261222",
+    "title": "全部署の権限内自己承認",
+    "details": "全担当で権限内の自己承認を認める。取締役会交代は現任・配達・対象版を照合。配布時はソース・署名・APK・承認記録の一致を維持。R18と各担当の承認手順を確認。"
+  },
+  {
+    "id": "cloud-apk-20261222",
+    "title": "承認済みAPKのクラウド手渡し",
+    "details": "Android担当と開発統括向け。k.apk の cloud 指定で検査結果を再利用し、検証済みAPKを保存・再読する。対象リポジトリの実行権限を確認。"
+  },
+  {
+    "id": "awb-04-feedback-consensus-2026-12-22.1",
+    "title": "AWB 0.4合議・任意使用後コメント接続候補",
+    "details": "実使用後の既存観測に任意の短い一言を添える。AstraのSol復帰は確認済み工程と現在の同意が揃ったときだけ。追加照会・送信・AI呼出しなし。model-assistおよびmodel-assist-host試験。alpha.5 は既存の正規案件記録・照会で自部署の最新備忘・調査情報を再利用する候補。追加ファイル保存や照会を行わず、外部事実や実行許可とは区別。alpha.6 は台帳外の作業復旧点に同梱する任意の awb-context.cjs と鮮度判定を追加。alpha.7は既存効率計測にAWB実使用観測を同梱し、業務改善室の既存集計で版・結果・課題別の改善候補を返す。提言本文は許可済み報告に限定。 alpha.8 は工程情報不足時の誤計上を防ぐ。",
+    "repositories": [
+      "kuranoe-templates"
+    ]
+  },
+  {
+    "id": "dev048-104-closure-startup",
+    "title": "凍結終了と最新版の起動確認",
+    "details": "R18の終了限定例外。終了根拠と期待版を必須化。work-startオンライン入口の現行版照合とprocedure・既存観測の未確認担当一覧。"
+  },
   {
     "id": "awb-notice-always-20261223",
     "title": "モデルと支援エンジンの使用状況を全回答で表示",
     "details": "全スレの全回答・途中報告に現在の確認済みモデルとAWB使用・未使用・未確認を一行表示。推測や追加照会は禁止。"
   },
-  {"id":"awb-041-checkpoint-20261223","repositories":["kuranoe-templates"],"title":"AWB 通常記録からの中断復旧点再利用","details":"既存のworkRead memory:trueで最新の確定済み自部署通常案件記録も取得。追加保存・外部照会なし。本文上限240字と省略表示、現行版確認、過去記録と現在の結果を区別。WH-044/1の改善要望。"},
-  {"id": "awb-042-mixed-observation-20261225", "repositories": ["kuranoe-templates"], "title": "AWB 0.4.2 混在工程と実使用観測の整合", "details": "AWB-031/5・6。混在行を読取レビュー対象とし、独立続行は同一版・next・hold・resumeの明示照合に限定。直接modelAssistの匿名観測IDを同一発言内で再利用し最終宣言と整合。追加照会・保存・承認変更なし。関連ホスト試験と共通互換CI。導入後は既存の実務報告で安定化。"}
+  {
+    "id": "awb-041-checkpoint-20261223",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "title": "AWB 通常記録からの中断復旧点再利用",
+    "details": "既存のworkRead memory:trueで最新の確定済み自部署通常案件記録も取得。追加保存・外部照会なし。本文上限240字と省略表示、現行版確認、過去記録と現在の結果を区別。WH-044/1の改善要望。"
+  },
+  {
+    "id": "awb-042-mixed-observation-20261225",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "title": "AWB 0.4.2 混在工程と実使用観測の整合",
+    "details": "AWB-031/5・6。混在行を読取レビュー対象とし、独立続行は同一版・next・hold・resumeの明示照合に限定。直接modelAssistの匿名観測IDを同一発言内で再利用し最終宣言と整合。追加照会・保存・承認変更なし。関連ホスト試験と共通互換CI。導入後は既存の実務報告で安定化。"
+  },
+  {
+    "id": "dev016-recipient-preflight-20261227",
+    "repositories": [
+      "kuranoe-templates"
+    ],
+    "title": "DEV-016 宛先不一致の事前診断と明示訂正",
+    "details": "全部署共通。配信先には索引の正式宛名を指定する。未登録名の検出を採番・予約前の invalid_input / executed:false / recipient_not_registered に分類し、送信していないことを返す。同一発言の明示訂正が可能。類似名の自動変換、保護・権限・操作ID・recover、配達不明時の再送は禁止。実便DEV-016/206により現象の復旧を確認し、隔離試験で再発防止を検査する。"
+  }
 ]
