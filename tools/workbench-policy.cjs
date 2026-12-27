@@ -34,7 +34,7 @@ function supported(s){
   !o.revoked&&!o.stopped&&!o.automatic&&!o.generated&&!o.test&&!o.appointment&&o.succession===undefined&&
   !s.taskNotice&&!s.brief&&!s.reviewing&&!s.handover&&!s.recovery&&!s.priority&&
   !b.pending&&!b.titleHint&&!c.quoted&&!c.awaitingNumber&&!c.inEnvelope&&!c.stop&&!c.readOnly&&
-  !s.writing&&!s.blocked&&!s.closed&&!s.receipts.length&&['next','other'].includes(s.command)&&
+  !s.writing&&!s.blocked&&!s.closed&&['next','other'].includes(s.command)&&
   /^[a-f0-9]{40}$/.test(s.revision)&&clear({...s.view,cursor:s.cursor},b.who==='開発統括');
 }
 module.exports.supported=supported;
@@ -43,6 +43,42 @@ module.exports.preflight=function(s,options={}){
  const choice=module.exports({...model,need:options.need,ready:supported(s),stop:options.stop});
  return {...choice,model:model.feedback};
 };
+// Advisory eligibility is deliberately separate from the operational
+// preflight. A verified owner may inspect risks even when a write or a
+// continuation would be unsafe. Never interpret mail or other free text.
+module.exports.guardEligible=function(s){
+ const {binding:b,origin:o,context:c}=s?.options??{};
+ return !!(b&&o&&c&&o.kind==='manual'&&o.designatedOwner===b.who&&o.conversationUrl===b.url&&
+  !o.acting&&!o.revoked&&!o.stopped&&!o.automatic&&!o.generated&&!o.test&&!o.appointment&&
+  o.succession===undefined&&!b.pending&&!b.titleHint&&!s.taskNotice&&!s.brief&&
+  !c.quoted&&!c.awaitingNumber&&!c.inEnvelope&&!c.stop&&!c.readOnly&&
+  ['next','other'].includes(s.command)&&/^[a-f0-9]{40}$/.test(s.revision)&&
+  s.view?.status==='checked'&&/^[a-f0-9]{64}$/.test(s.cursor));
+};
+// Bounded, typed signals from the existing reader/operation result only.
+// No new read, write, tool, permission, or automatic next action.
+module.exports.guard=function(s,{receipt=false,uncertain=false,checkUnconfirmed=false,inputRejected=false,recheck=false}={}){
+ if(!module.exports.guardEligible(s))return [];
+ const v=s.view, signals=[];
+ const add=(code,text,critical=false)=>signals.push({code,text,critical});
+ if(uncertain||s.writing)
+  add('operation_uncertain','未確定の操作は再実行せず、原本・控え・予約を照合。',true);
+ if(checkUnconfirmed||s.blocked||(s.options.binding.who==='開発統括'&&!v.alerts)||v.incomplete?.length||v.unconfirmed?.length||v.handoverDue||v.deferred||
+    v.directoryWork?.length||v.alerts?.fresh?.length||
+    (v.alerts&&v.alerts.status!=='checked')||(v.senderStage&&v.senderStage.status!=='ready'))
+  add('evidence_gap','未確認部分を確定扱いせず照合。依存しない確認済み工程は継続。',true);
+ if(Number.isSafeInteger(v.pending)&&v.pending>0)
+  add('pending',s.command==='next'?'宛先・受領履歴を照合し登録順に処理。受領と完了を区別。':
+   '未受領便を案内。処理指示または優先受領条件の範囲だけで受領。');
+ if(receipt)
+  add('receipt_confirmed','受領済みは再受領せず、完了記録と残工程を別に確認。');
+ if(inputRejected)
+  add('input_rejected','未実行の入力不備を修正。処理済みとはせず、原要求と照合。');
+ if(recheck)
+  add('changed_evidence','照合結果が変化。旧判断を流用せず新しい証跡で再判断。',true);
+ return signals;
+};
+
 // Never use the advice to select authority, act on a job or resolve a hold.
 module.exports.target=function(s,v,job){
  const owner=s.options.binding.who;

@@ -39,17 +39,45 @@ function declaration({model,engineUsed}={}){
  return Object.freeze({model:name,modelSource:trusted&&(tier||family)?model.source:'unknown',support,
     text:name+'｜AWB'+support,required:true,placement:'after-role-before-content'});
 }
+// Typed, scope-local risk guidance. Shared with the owner host and used
+// without any ledger or connector by non-department tasks.
+function guardStage(stage){
+ const signals=[],add=(code,text,critical=false)=>signals.push({code,text,critical});
+ // The same advisory contract applies to non-ledger work. Interpret only
+ // the typed current-stage observation; never copy its text or identifier.
+ if(stage?.current===true&&typeof stage.scope==='string'&&stage.scope.trim()&&
+    ['active','completed'].includes(stage.status)&&['routine','complex','critical'].includes(stage.risk)&&
+    typeof stage.checkpointReady==='boolean'){
+  if(stage.blocker==='permission')
+   add('task_authority','必要な権限・承認を照合。権限を推測せず独立工程を継続。',true);
+  else if(['missing-data','unknown'].includes(stage.blocker))
+   add('task_evidence','根拠不足を明示し、確認済み事項と未確認事項を分離。',true);
+  else if(['network','program-error'].includes(stage.blocker))
+   add('task_recovery','障害後は既存の結果・復旧点を確認。成否不明の操作を重複実行しない。',true);
+  else if(stage.blocker==='external-wait')
+   add('task_wait','外部待ちに依存する工程だけ保留。独立工程は継続。');
+  if(stage.status==='completed'&&stage.completionVerified!==true)
+   add('task_completion','完了は証拠で確認。未確認の完了を確定扱いしない。',true);
+ }
+ return signals;
+}
 // Generic task assistance is independent of all ledger access. It uses
 // already known status only; when Astra is already selected it is opt-in.
-function taskAssist(input={}){
+function taskAssist(input={}, {guard=true}={}){
  const m=input.model;
  const high=m?.current===true&&sourceKinds.includes(m.source)&&
    (['astra','6.3'].includes(m.family)||['astra-medium','astra-high'].includes(m.tier));
- if(input.manual===false||input.stopped===true||high&&input.need!==true&&!consensus(input))
+ const cues=guard?guardStage(input.stage).filter(x=>!high||input.need===true||x.critical):[];
+ if(input.manual===false||input.stopped===true||high&&input.need!==true&&!consensus(input)&&!cues.length)
    return {action:'silent',reason:'not_needed_or_stopped',advisory:true};
  const advice=evaluate(input);
  if(advice.action==='silent'||advice.reason==='evidence_unconfirmed')return advice;
- return {...advice,usageNotice:declaration({model:m,engineUsed:true})};
+ // A cue is distinct from capability escalation or authorization. Do not
+ // imply completion when the host has no verified completion evidence.
+ const advisory=cues.length?{workGuard:{action:'review',readOnly:true,advisory:true,
+  cues:cues.map(({code,text})=>({code,text}))}}:{};
+ return {...advice,...(cues.some(x=>x.code==='task_completion')&&advice.action==='continue'?{action:'review',reason:'completion_unverified'}:{}),
+  ...advisory,usageNotice:declaration({model:m,engineUsed:true})};
 }
 const response=(action,reason,extra={})=>Object.freeze({action,reason,advisory:true,...extra});
 function evaluate(input={}){
@@ -122,4 +150,4 @@ function evaluate(input={}){
    metrics:{extraReads:0,extraCalls:0,actualTokens:null,quotaDelta:null}
  });
 }
-module.exports={evaluate,taskAssist,declaration,isAstra,reportComment,version:'0.4.0-alpha.8'};
+module.exports={evaluate,taskAssist,guardStage,declaration,isAstra,reportComment,version:'0.4.0-alpha.8'};

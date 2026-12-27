@@ -43,7 +43,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
       s.view.unconfirmed?.length||s.view.alerts?.fresh?.length||s.view.directoryWork?.length||s.view.handoverDue)
     return {action:'silent',reason:'host_not_eligible',advisory:true};
    const m=modelAssistModule();
-   const advice=m.taskAssist({...input,pending:s.view.pending});
+   const advice=m.taskAssist({...input,pending:s.view.pending},{guard:!duringBegin});
    if(advice.usageNotice&&observeModelUsage(s,advice)&&!duringBegin){state=s;save()}
    return advice;
   }catch{return {action:'review',reason:'advice_unavailable',advisory:true}}
@@ -63,11 +63,60 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
        cueChars:null,materialChars:null,manualInterventions:null,elapsedMs:null};
   return true;
  }
+ // Stored only within the existing per-turn snapshot, and no authority.
+ // A scope callback cannot be retained across a reconnect; later guards
+ // then require a new independently verified invocation instead.
+ function guardStart(s,work,current){
+  if(work.stop===true||!current()||!policy.guardEligible(s))return;
+  const notice=modelAssistModule().declaration({model:work.model,engineUsed:false});
+  s.guardContext={notice,high:['Astra','6.3'].includes(notice.model),need:work.need===true,
+   followup:work.current===undefined,seen:[]};
+ }
+ function guardAdvice(s,out,flags={}){
+  try{
+   const ctx=s.guardContext;
+   if(!ctx)return false;
+   const fresh=[...policy.guard(s,flags),...(policy.guardEligible(s)?modelAssistModule().guardStage(flags.stage):[])].filter(x=>(!ctx.high||ctx.need||x.critical)&&!ctx.seen.includes(x.code));
+   if(!fresh.length)return false;
+   const usageNotice={...ctx.notice,support:'使用',text:ctx.notice.model+'｜AWB使用'};
+   const advice={action:'review',readOnly:true,advisory:true,
+    cues:fresh.map(({code,text})=>({code,text}))};
+   // One observation per turn; never replace an existing human outcome.
+   if(observeModelUsage(s,{action:'review',usageNotice})){
+    s.workGenericObservation.task=s.command==='next'?'ledger':'other';
+    s.workGenericObservation.state='review';
+    s.workGenericObservation.cueChars=fresh.reduce((n,x)=>n+[...x.text].length,0);
+   }
+   s.workGuardObserved=true;
+   ctx.seen.push(...fresh.map(x=>x.code));
+   out.workGuard=advice;out.usageNotice=usageNotice;
+   return true;
+  }catch{return false}
+ }
+ function guardFollowup(step,result){
+  const prior=state??load(slot),ctx=prior?.guardContext;
+  if(!ctx?.followup||!same(prior,load(slot)))return;
+  const receipt=['receive','priorityReceive'].includes(step)&&result.status==='verified'&&
+   Number.isSafeInteger(result.proof)&&prior.receipts[result.proof-1]?.step===step;
+  const uncertain=['reconcile','partial'].includes(result.status)&&prior.blocked;
+  const checkUnconfirmed=result.status==='unconfirmed'&&prior.blocked;
+  const checked=result.check?.status==='checked'||(['after','end'].includes(step)&&result.status==='checked');
+  const inputRejected=result.status==='invalid_input'&&result.executed===false;
+  const recheck=result.status==='review'&&result.executed===false&&checked;
+  if(!receipt&&!uncertain&&!checkUnconfirmed&&!checked&&!inputRejected)return;
+  const s=copy(prior),addition={};
+  if(guardAdvice(s,addition,{receipt,uncertain,checkUnconfirmed,inputRejected,recheck})){
+   state=s;
+   try{save()}catch{state=prior;return}
+   Object.assign(result,addition);
+  }
+ }
  function modelDeclaration(model){
   try{
    const s=load(slot);
-   const engineUsed=s?.revision===revision&&!s.blocked&&!s.writing&&s.view?.status==='checked'&&(!state||same(s,state))
-      ?!!(s.workObservation||s.modelUsage||s.workMemoryUsed):undefined;
+   const matched=s?.revision===revision&&s.view?.status==='checked'&&(!state||same(s,state));
+   const used=matched&&!!(s.workObservation||s.modelUsage||s.workMemoryUsed);
+   const engineUsed=used?true:matched&&!s.blocked&&!s.writing?false:undefined;
    return modelAssistModule().declaration({model,engineUsed});
   }catch{return {model:'モデル不明',modelSource:'unknown',support:'未確認',text:'モデル不明｜AWB未確認',required:true,placement:'after-role-before-content'}}
  }
@@ -405,7 +454,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   try{
    const s=load(slot),o=s?.options?.origin,c=s?.options?.context,b=s?.options?.binding;
    if(!s||s.revision!==revision||s.closed||s.blocked||s.writing||state&&!same(state,s)||
-      !['other','next'].includes(s.command)||s.view?.status!=='checked'||s.view.pending!==0||
+      !['other','next'].includes(s.command)||s.view?.status!=='checked'||(s.view.pending!==0&&!s.workGuardObserved)||
       o?.kind!=='manual'||o.designatedOwner!==b?.who||o.conversationUrl!==b?.url||
       o.generated||o.automatic||o.acting||o.test||o.revoked||o.stopped||o.succession||o.appointment||
       b.pending||b.titleHint||c.quoted||c.inEnvelope||c.stop||c.readOnly||c.awaitingNumber||s.handover||s.recovery||s.priority)return;
@@ -434,6 +483,7 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   sample={start:Date.now(),seen:new Set(),files:0,repeats:0,cached:0,shell:0,commands:0};
   if(step==='begin')sample.carry=previousEnd(data[1]??{});
   const result=await executeStep(step,data);
+  if(step!=='begin')try{guardFollowup(step,result)}catch{}
   try{
    const row=measure(step,data,result);
    if(row){
@@ -485,6 +535,14 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
       out.workTaskAdvice=advice;out.usageNotice=advice.usageNotice;
      }
     }
+    // Risk cues do not depend on whether a progression/operation is allowed.
+    // No new reads; the existing owner snapshot is the only input.
+    try{
+     if(turn.revision===revision){
+      guardStart(state,work,current);
+      guardAdvice(state,out,{stage:work.taskEvidence?.stage});
+     }
+    }catch{}
     // Always report status, without an additional read or engine invocation.
     if(!out.usageNotice)out.usageNotice=modelAssistModule().declaration({model:work.model,engineUsed:out.status==='checked'?false:undefined});
     const recommendation=recommendModel({command:state.command,message:msg,task:modelTask,view:session.view,origin,context:state.options.context});

@@ -10,7 +10,7 @@ const options={origin,binding,stamp:'0'.repeat(64),privateDir:'/tmp/test'};
 const model=family=>({family,source:'runtime',current:true});
 const row={job:'SENSITIVE-1',state:'進行中',assignee:who,next:'test step',hold:null,resume:null,version:'a'.repeat(64)};
 const waiting={...row,job:'SENSITIVE-2',state:'本人判断待ち',hold:'approval',resume:'decision'};
-function fixture({command='other',mutate=()=>{},change=()=>{},broken=false,readError=false,drain=false}={}){
+function fixture({command='other',mutate=()=>{},change=()=>{},broken=false,readError=false,drain=false,afterChange=()=>{},endChange=()=>{},receiveResult}={}){
  const slots=new Map(),calls={start:0,full:0,end:0,loads:0};
  const revision='c'.repeat(40),store=(k,v)=>slots.set(k,structuredClone(v)),load=k=>structuredClone(slots.get(k));
  const base={status:'checked',cursor:'b'.repeat(64),letters:[],pending:0,inboxVersions:[1,2,3],
@@ -21,7 +21,12 @@ function fixture({command='other',mutate=()=>{},change=()=>{},broken=false,readE
  const open=async({effort}={})=>({revision,async begin(){
   calls.start++;
   return {version:'1',view:initial,proof:()=>({cursor:initial.cursor,owner:command==='next',closed:calls.end>0}),
-   workView:()=>initial,end:async()=>{calls.end++;return initial}};
+   workView:()=>initial,
+   receive:async()=>{calls.receive=(calls.receive??0)+1;if(!receiveResult)throw Error('unexpected receive');
+    if(receiveResult.status==='verified'){initial.pending=0;initial.letters=[]}
+    return receiveResult},
+   after:async()=>{calls.after=(calls.after??0)+1;afterChange(initial);return initial},
+   end:async()=>{calls.end++;endChange(initial);return initial}};
  },async inspect(kind,_cursor,_previous,_message,_memo,_link,_final,memoryJob){
   if(memoryJob)calls.memoryJob=memoryJob;
   assert.equal(kind,'next');calls.full++;if(drain)effort?.take();if(readError)throw Error('original failure');
@@ -51,17 +56,19 @@ test('AWB-032 owner snapshot drives advice independent of recommendation; privat
   assert.equal(calls.full,0);assert.equal(calls.end,1);
  }
 });
-test('AWB-032 no engine on switch to Astra, stale epoch, mismatched versions, alerts, hold or stop',async()=>{
+test('AWB-032 no progression engine on switch to Astra, stale epoch, mismatched versions, alerts, hold or stop',async()=>{
  for(const [mutate,workOpt,expected='checked'] of [
   [()=>{},{model:model('astra')}],[()=>{},{model:{...model('6.3'),source:'user'}}],
   [()=>{},{stop:true}],[()=>{},{current:()=>Object.freeze({})}],
   [v=>v.handoverDue=true],[v=>v.alerts.fresh.push({})],[v=>delete v.alerts],
   [v=>v.alerts.status='unconfirmed',{},'unconfirmed'],[v=>v.incomplete=['x'],{},'incomplete'],[v=>v.jobs[0].state='凍結'],
   [v=>{v.letters=[{key:'T/1',original:'mail'}];v.pending=1}]]){
-  const {k,calls}=fixture({command:'next',mutate});
+  const {k,calls,load}=fixture({command:'next',mutate});
   const v=await k.begin('次',{...options,work:workOpt});
   assert.equal(v.status,expected);assert.equal(v.workAdvice,undefined);
-  assert.equal(calls.loads,0);assert.equal(k.workFeedback().status,'unavailable');
+  assert.equal(calls.loads,0);
+  if(v.workGuard&&!load('kuranoe.turn').blocked)assert.equal(k.workFeedback().observations,1);
+  else assert.equal(k.workFeedback().status,'unavailable');
  }
  for(const change of [v=>v.inboxVersions[1]++,v=>v.alerts.fresh.push({}),v=>v.jobs.push({...row}),
    v=>v.pending++,v=>v.jobs[0].assignee='other',v=>v.closed.push('x')]){
@@ -246,13 +253,13 @@ test('mandatory notice for ordinary replies, list/help and pending receipts with
  for(const [command,message] of [['other','相談'],['list','一覧'],['help','コマンド'],['next','次']]){
   const {k,calls}=fixture({command,mutate:v=>{v.pending=1;v.letters=[{key:'T/1',original:'mail'}]}});
   const v=await k.begin(message,{...options,work:{model:model('6.2')}});
-  assert.equal(v.usageNotice.text,'6.2｜AWB未使用');
+  assert.equal(v.usageNotice.text,['next','other'].includes(command)?'6.2｜AWB使用':'6.2｜AWB未使用');
   assert.equal(v.usageNotice.required,true);
   assert.equal(calls.full,0);assert.equal(calls.loads,0);
  }
  const {k}=fixture({command:'other',mutate:v=>{v.alerts.status='unconfirmed'}});
  const v=await k.begin('相談',options);
- assert.equal(v.usageNotice.text,'モデル不明｜AWB未確認');
+ assert.equal(v.usageNotice.text,'モデル不明｜AWB使用');assert.equal(v.workGuard.cues[0].code,'evidence_gap');
 });
 
 test('AWB mixed hold: review by default, version-bound independent read only, no extra full read',async()=>{
@@ -285,4 +292,93 @@ test('AWB direct advice persists one anonymous observation and final declaration
  assert.equal(k.modelAssist({model:m,stage}).action,'silent');
  await k.begin('new work',{...options,work:{model:m}});
  assert.equal(k.modelDeclaration(m).support,'未使用');
+});
+
+test('0.4.3 reception guard is advisory only, observed once; real receipt remains separate',async()=>{
+ const receipt={status:'verified',operation:'a'.repeat(64),ownerVersion:4};
+ const {k,calls,load}=fixture({command:'next',mutate:v=>{v.pending=1;v.letters=[{key:'P/1',original:'mail'}]},receiveResult:receipt});
+ const v=await k.begin('次',{...options,work:{model:model('sol')}});
+ assert.equal(v.workGuard.cues[0].code,'pending');assert.equal(v.workGuard.readOnly,true);
+ assert.equal(v.usageNotice.support,'使用');assert.equal(v.workAdvice,undefined);
+ assert.equal(calls.receive,undefined);assert.equal(calls.full,0);
+ const id=load('kuranoe.turn').workGenericObservation.id;
+ assert.equal((await k.record([{event:'wrong-before-receipt',job:row.job,kind:'経過',text:'test',state:'進行中'}])).status,'stopped');
+ assert.equal(calls.receive,undefined);
+ // Only the independent, explicit common receive call changes the inbox.
+ const result=await k.receive({'P/1':'observed'},[]);
+ assert.equal(result.status,'verified');assert.equal(calls.receive,1);
+ assert.equal(result.workGuard.cues[0].code,'receipt_confirmed');
+ assert.equal(load('kuranoe.turn').workGenericObservation.id,id);
+ assert.equal(k.workFeedback().observations,1);
+ const end=await k.end();assert.equal(end.workGuard,undefined);assert.equal(calls.full,0);
+ assert.equal(k.modelDeclaration(model('sol')).support,'使用');
+});
+test('0.4.3 generic evidence/operation guards do not authorize continuation or retry',async()=>{
+ const {k,calls}=fixture({command:'next',mutate:v=>{v.unconfirmed=['case'];v.pending=1;v.letters=[{key:'P/1',original:'mail'}]}});
+ const a=await k.begin('次',{...options,work:{model:model('astra')}});
+ assert.deepEqual(a.workGuard.cues.map(x=>x.code),['evidence_gap']);
+ assert.equal(a.workAdvice,undefined);assert.equal(calls.full,0);assert.equal(calls.receive,undefined);
+ assert(!JSON.stringify(a.workGuard).includes('P/1'));
+ const q=fixture({command:'next',mutate:v=>{v.pending=1;v.letters=[{key:'P/1',original:'mail'}]},receiveResult:{status:'reconcile'}});
+ await q.k.begin('次',{...options,work:{model:model('sol')}});
+ const failure=await q.k.receive({'P/1':'observed'},[]);
+ assert.equal(failure.status,'reconcile');assert.equal(failure.retry,false);
+ assert(failure.workGuard.cues.some(x=>x.code==='operation_uncertain'));
+ assert.equal(q.calls.receive,1);assert.equal(q.k.modelDeclaration(model('sol')).support,'使用');
+});
+test('0.4.3 new risk surfaced during existing checks; repeats suppressed; routine high-model and stop skip',async()=>{
+ const q=fixture({command:'next',afterChange:v=>{v.pending=1;v.letters=[{key:'P/1',original:'mail'}]}});
+ const a=await q.k.begin('次',{...options,work:{model:model('sol')}});
+ assert.equal(a.workGuard,undefined);
+ const id=q.load('kuranoe.turn').workObservation.id;
+ const b=await q.k.after();assert.equal(b.workGuard.cues[0].code,'pending');
+ assert.equal((await q.k.after()).workGuard,undefined);
+ assert.equal(q.load('kuranoe.turn').workObservation.id,id);assert.equal(q.calls.full,0);
+ for(const work of [{model:model('astra')},{model:model('sol'),stop:true},{model:model('sol'),current:()=>Object.freeze({})}]){
+  const z=fixture({command:'other',mutate:v=>{v.pending=1;v.letters=[{key:'P/1',original:'mail'}]}});
+  const r=await z.k.begin('ordinary',{...options,work});
+  assert.equal(r.workGuard,undefined);assert.equal(r.usageNotice.support,'未使用');
+ }
+});
+test('0.4.3 ordinary unprocessed inbox remains unmodified and guard can report anonymously',async()=>{
+ const {k,calls,load}=fixture({command:'other',mutate:v=>{v.pending=1;v.letters=[{key:'P/1',original:'mail'}]}});
+ const r=await k.begin('ordinary',{...options,work:{model:model('sol')}});
+ assert.equal(r.workGuard.cues[0].code,'pending');assert.match(r.workGuard.cues[0].text,/優先受領/);
+ assert.equal(calls.receive,undefined);
+ await k.end();
+ assert.equal(calls.full,0);assert.equal(calls.receive,undefined);
+ assert.equal(load('kuranoe.effort.v1').filter(x=>x.awb).length,1);
+});
+
+test('0.4.3 non-ledger hazards use current typed stage without leaking task scope',async()=>{
+ for(const [blocker,code] of [['permission','task_authority'],['network','task_recovery'],
+  ['missing-data','task_evidence'],['external-wait','task_wait'],['program-error','task_recovery']]){
+  const {k,calls}=fixture();
+  const stage={scope:'PRIVATE TASK',current:true,status:'active',risk:'routine',blocker,checkpointReady:true};
+  const r=await k.begin('ordinary',{...options,work:{model:model('sol'),taskEvidence:{stage}}});
+  assert(r.workGuard.cues.some(x=>x.code===code));assert(!JSON.stringify(r.workGuard).includes('PRIVATE TASK'));
+  assert.equal(calls.full,0);assert.equal(k.workFeedback().observations,1);
+ }
+ const {k}=fixture();
+ const r=await k.begin('ordinary',{...options,work:{model:model('sol'),taskEvidence:{stage:{
+  scope:'completed',current:true,status:'completed',risk:'routine',blocker:'none',checkpointReady:true}}}});
+ assert.equal(r.workGuard.cues[0].code,'task_completion');
+});
+
+test('0.4.3 no guard for non-owner, stop, quoted, automatic or read-only scope',async()=>{
+ const pending=v=>{v.pending=1;v.letters=[{key:'P/1',original:'mail'}]};
+ for(const overrides of [{origin:{...origin,acting:true}},{origin:{...origin,designatedOwner:'other'}},
+  {origin:{...origin,automatic:true}},{quoted:true},{readOnly:true},{stop:true}]){
+  const {k,calls}=fixture({command:'other',mutate:pending});
+  const r=await k.begin('ordinary',{...options,...overrides,work:{model:model('sol')}});
+  assert.equal(r.workGuard,undefined);assert.equal(calls.receive,undefined);assert.equal(calls.full,0);
+ }
+});
+test('0.4.3 rejected input is not a write and is handled as an advisory correction',async()=>{
+ const {k,calls}=fixture({command:'next'});
+ await k.begin('次',{...options,work:{model:model('sol')}});
+ const r=await k.record([{job:row.job}]);
+ assert.equal(r.status,'invalid_input');assert.equal(r.executed,false);
+ assert.equal(r.workGuard.cues[0].code,'input_rejected');assert.equal(calls.full,0);
+ assert.equal((await k.record([{job:row.job}])).workGuard,undefined);
 });

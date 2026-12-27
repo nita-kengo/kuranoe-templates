@@ -68,3 +68,14 @@ test('joint consent required, including family-only Astra; no artificial calls',
   assert.notEqual(taskAssist({...x,...d}).action,'recommend-down');
  assert.equal(evaluate({...input({}),model:{family:'sol',current:true,source:'runtime'},attempts:[]}).action,'continue');
 });
+
+test('0.4.3 standalone task guard covers typed hazards without ledger, permission or model switch',()=>{
+ const stage={scope:'private-case',current:true,status:'active',risk:'routine',blocker:'permission',checkpointReady:true};
+ const r=taskAssist({model:model('astra-medium'),stage});
+ assert.equal(r.action,'review');assert.equal(r.usageNotice.support,'使用');
+ assert.equal(r.workGuard.cues[0].code,'task_authority');
+ assert.equal(r.workGuard.readOnly,true);assert(!JSON.stringify(r.workGuard).includes('private-case'));
+ assert.equal(taskAssist({model:model('astra-medium'),stage,stopped:true}).workGuard,undefined);
+ const complete=taskAssist({model:model('sol'),stage:{...stage,blocker:'none',status:'completed'}});
+ assert.equal(complete.action,'review');assert.equal(complete.workGuard.cues[0].code,'task_completion');
+});

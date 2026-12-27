@@ -50,17 +50,19 @@ test('AWB-032 owner snapshot drives advice independent of recommendation; privat
   assert.equal(calls.full,0);assert.equal(calls.end,1);
  }
 });
-test('AWB-032 no engine on switch to Astra, stale epoch, mismatched versions, alerts, hold or stop',async()=>{
+test('AWB-032 no progression engine on switch to Astra, stale epoch, mismatched versions, alerts, hold or stop',async()=>{
  for(const [mutate,workOpt,expected='checked'] of [
   [()=>{},{model:model('astra')}],[()=>{},{model:{...model('6.3'),source:'user'}}],
   [()=>{},{stop:true}],[()=>{},{current:()=>Object.freeze({})}],
   [v=>v.handoverDue=true],[v=>v.alerts.fresh.push({})],[v=>delete v.alerts],
   [v=>v.alerts.status='unconfirmed',{},'unconfirmed'],[v=>v.incomplete=['x'],{},'incomplete'],[v=>v.jobs[0].state='凍結'],
   [v=>{v.letters=[{key:'T/1',original:'mail'}];v.pending=1}]]){
-  const {k,calls}=fixture({command:'next',mutate});
+  const {k,calls,load}=fixture({command:'next',mutate});
   const v=await k.begin('次',{...options,work:workOpt});
   assert.equal(v.status,expected);assert.equal(v.workAdvice,undefined);
-  assert.equal(calls.loads,0);assert.equal(k.workFeedback().status,'unavailable');
+  assert.equal(calls.loads,0);
+  if(v.workGuard&&!load('kuranoe.turn').blocked)assert.equal(k.workFeedback().observations,1);
+  else assert.equal(k.workFeedback().status,'unavailable');
  }
  for(const change of [v=>v.inboxVersions[1]++,v=>v.alerts.fresh.push({}),v=>v.jobs.push({...row}),
    v=>v.pending++,v=>v.jobs[0].assignee='other',v=>v.closed.push('x')]){
