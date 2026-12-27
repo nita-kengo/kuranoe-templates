@@ -12,12 +12,12 @@ const known=readdirSync(dir).filter(p=>/\.test\.(?:mjs|cjs)$/.test(p)).sort();
 const groups=[
  {roles:gate.required.map(r=>r.role),files:['task-origin.cjs','directory-text.cjs','task-relay.cjs','efficiency.mjs','series.mjs','handover-flow.cjs','handover-check.mjs','chat-post.cjs','chat-step.cjs','rename.mjs','role.mjs','repository-directory.cjs','handover-link.mjs','handover-auto.mjs','project-policy.cjs','record-input.cjs','workbench-policy.cjs','workbench-engine.cjs','model-assist.cjs','awb-context.cjs','reuse-check.cjs','turn-call.cjs','turn.cjs','turn-view.mjs','owner-evidence.mjs','turn-bundle.py','program-pack.py','work-start.cjs','programs.py','ledger-read.py'],all:true},
  {roles:['signal','poll'],files:['ledger-watch.cjs','ledger-watch-host.cjs'],tests:['ledger-watch','save-check','ledger-alert']},
- {roles:['directory','publisher'],files:['ledger-overview.mjs','workspace.mjs'],tests:['handover','inbox-check','ledger-overview','save-check']},
+ {roles:['publisher'],files:['ledger-overview.mjs','workspace.mjs'],tests:['handover','inbox-check','ledger-overview','save-check']},
  {roles:['risk','service','lab','signal','poll'],files:['ledger-host.cjs','ledger-bridge.cjs','ledger-writer.cjs','save-check.mjs'],tests:['handover','save-check','direct-ledger','ledger-alert','ledger-watch','ledger-lanes']},
- {roles:['directory','publisher'],files:['ledger-host.cjs','ledger-bridge.cjs','ledger-writer.cjs','save-check.mjs'],tests:['handover','save-check']},
+ {roles:['publisher'],files:['ledger-host.cjs','ledger-bridge.cjs','ledger-writer.cjs','save-check.mjs'],tests:['handover','save-check']},
  {roles:['backup'],files:['ledger-backup.py'],tests:['save-check','ledger-runtime','sender-backup']},
- {roles:['directory','publisher','risk','service','lab','signal','poll'],files:['ledger-alert.py','ledger-alert-host.cjs'],tests:['ledger-alert','save-check','inbox-check']},
- {roles:['signal','poll','directory','publisher','risk','service','lab'],files:['inbox-check.mjs','overview-check.mjs','ledger-files.cjs','ledger-files-session.mjs'],tests:['inbox-check','handover','ledger-overview','thread-inbox-overview','save-check']},
+ {roles:['publisher','risk','service','lab','signal','poll'],files:['ledger-alert.py','ledger-alert-host.cjs'],tests:['ledger-alert','save-check','inbox-check']},
+ {roles:['signal','poll','publisher','risk','service','lab'],files:['inbox-check.mjs','overview-check.mjs','ledger-files.cjs','ledger-files-session.mjs'],tests:['inbox-check','handover','ledger-overview','thread-inbox-overview','save-check']},
  {roles:gate.required.map(r=>r.role),files:['sender-shape.mjs','sender-stage.mjs','sender-id.mjs','sender-channel.cjs','sender-directory.mjs','sender-cutover-host.cjs','sender-channel.mjs','sender-cutover.mjs','sender-benchmark.mjs','sender-adapter.mjs','sender-migration.mjs','sender-delivery.mjs','sender-overview.mjs','ledger-runtime.mjs','work-ledger.mjs','direct-ledger.mjs','ledger-lanes.mjs','ledger-parallel.mjs','ledger-delta.mjs','thread-inbox.mjs','workspace.mjs','ledger-release.cjs','reuse-ci.cjs','compat-check.mjs'],all:true}
 ];
 export function plan(paths){

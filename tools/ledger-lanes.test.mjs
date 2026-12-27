@@ -290,8 +290,11 @@ test('便45 同じ返信の番号照会から確定までの入出力文字数�
 });
 test('便45 不正な番号・本人宛・未知の親便・別部署の保存先を拒否。並び替えた同報も二重に出さない',async t=>{
  const x=await setup(t),[ref,sub,body]=sample;
- for(const args of [['DEV-701/90',board],['DEV-701/0',board],[ref,lead],[ref,[board,board]],[ref,'非登録'],[ref,[]]])
+ for(const args of [['DEV-701/90',board],['DEV-701/0',board],[ref,lead],[ref,[board,board]],[ref,[]]])
   await assert.rejects(x.mail.send(...args,sub,body));
+ const invalid=await x.mail.send(ref,'非登録',sub,body);
+ assert.equal(invalid.status,'invalid_input');assert.equal(invalid.executed,false);
+ assert.equal(invalid.diagnostic,'recipient_not_registered');assert.deepEqual(invalid.invalidRecipients,['非登録']);
  await assert.rejects(x.host.dispatch({...x.user(lead),ownerId:board,draft:send.data}));
  await assert.rejects(x.host.dispatch({...x.user(lead),draft:send.data}));
  assert.deepEqual(x.writes,[]);

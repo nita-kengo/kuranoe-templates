@@ -1,7 +1,7 @@
 // The host loads a reviewed copy. No settings, ledgers or prompts go to CI.
 const need=(condition,message)=>{if(!condition)throw Error(message)};
 const tasks=[
- ['directory','HOURLY'],['publisher','HOURLY'],['risk','DAILY'],['lab','X-UNSCHEDULED'],
+ ['publisher','HOURLY','org_version','org_sha256','org_directory_sha256','独立点検'],['risk','DAILY'],['lab','X-UNSCHEDULED'],
  ['service','HOURLY'],['backup','DAILY','ledger-backup.py','ledger-runtime.mjs','--experimental-sqlite'],
  ['paused','HOURLY'],['signal','X-UNSCHEDULED','ledger-alert.py','review','ledger-watch-host.cjs'],
  ['poll','HOURLY','ledger-alert.py','review','ledger-watch-host.cjs'],['workspace','HOURLY']
@@ -23,6 +23,7 @@ function settings(snapshot,live){
      a.prompt.includes('#'+p.pull_request_number),'saved trigger '+role);
   }
  }
+ need(!live.some(t=>t.is_enabled&&(t.id==='Automation_22d308ff80308191908bbca61aa6771e'||t.title?.includes('組織図と台帳索引の同期を点検する'))),'retired directory check');
  need(!live.some(t=>t.title?.includes('ThreadDeck')&&t.is_enabled),'frozen integration');
  return required.map(r=>r.role);
 }

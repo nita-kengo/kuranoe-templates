@@ -13,7 +13,7 @@ test('導線と依存ファイルを照合し、既知の小変更だけ試験�
  assert.ok(!partial.tests.includes('handover.test.mjs'));
  const group=plan(['tools/ledger-bridge.cjs','tools/ledger-backup.py']);
  assert(group.tests.includes('sender-backup.test.mjs'));
- for(const role of ['directory','publisher','backup','lab','risk','service','poll','signal'])assert.ok(group.roles.includes(role));
+ for(const role of ['publisher','backup','lab','risk','service','poll','signal'])assert.ok(group.roles.includes(role));
  for(const p of [[],['tools/new.cjs'],['tools/ledger-backup.py','tools/direct-ledger.mjs'],['tools/WORK-LEDGER.md']]){
   const all=plan(p);assert.ok(all.all&&all.tests.includes('save-check.test.mjs')&&all.tests.includes('handover.test.mjs'));
  }
@@ -48,14 +48,19 @@ function setup(){
 }
 test('設定の差分、無効化、復元控えの欠落、両側の同一の不備を拒否',()=>{
  const {snapshot,live}=setup();
- assert.equal(settings(snapshot,live).length,10);
+ assert.equal(settings(snapshot,live).length,9);
  for(const key of ['prompt','schedule','thread_mode','title','is_enabled']){
   const changed=structuredClone(live);changed[0][key]=null;
   assert.throws(()=>settings(snapshot,changed));
  }
  assert.throws(()=>settings(snapshot.slice(1),live));
  assert.throws(()=>settings(snapshot,[...live,{title:'ThreadDeck',is_enabled:true}]));
- snapshot[3].prompt=live[3].prompt='old';assert.throws(()=>settings(snapshot,live));
+ assert.equal(settings(snapshot,[...live,{id:'Automation_22d308ff80308191908bbca61aa6771e',is_enabled:false}]).length,9);
+ assert.throws(()=>settings(snapshot,[...live,{id:'Automation_22d308ff80308191908bbca61aa6771e',is_enabled:true}]));
+ assert.throws(()=>settings(snapshot,[...live,{title:'組織図と台帳索引の同期を点検する',is_enabled:true}]));
+ const missing=structuredClone(snapshot);missing[0].prompt=missing[0].prompt.replace('org_sha256','');
+ assert.throws(()=>settings(missing,missing));
+ snapshot[2].prompt=live[2].prompt='old';assert.throws(()=>settings(snapshot,live));
 });
 test('全環境の合格と最新設定・直前の版がそろう場合だけ反映',async()=>{
  const s=setup();await promote({...s.args,verifyOnly:true});assert.equal(s.changes.length,0);
@@ -63,7 +68,7 @@ test('全環境の合格と最新設定・直前の版がそろう場合だけ�
 });
 test('未実行・失敗・環境不足・別の実行・設定ずれ・競合は反映しない',async()=>{
  for(const mutate of [s=>s.jobs.pop(),s=>s.jobs[0].conclusion='failure',s=>s.run.status='queued',
-   s=>s.run.workflow_id++,s=>s.live.pop(),s=>s.live[6].is_enabled=true,s=>s.review.push({}),
+   s=>s.run.workflow_id++,s=>s.live.pop(),s=>s.live.find(t=>t.title==='paused').is_enabled=true,s=>s.review.push({}),
    s=>s.args.readSettings=async()=>{s.main='3'.repeat(40);return s}]){
   const s=setup();mutate(s);await assert.rejects(promote(s.args));assert.deepEqual(s.changes,[]);
  }
