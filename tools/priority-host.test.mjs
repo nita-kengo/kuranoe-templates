@@ -178,3 +178,17 @@ test('優先受領で保存応答を失っても二度書き込まず、受領�
  assert.deepEqual(read('SELECT key FROM inbox').map(r=>r.key),[first.key]);
  assert.equal(read('SELECT * FROM history').length,1);
 });
+
+
+test('共通入口: 明示的な一引数形式を正規化し、欠落形式は書込なしで訂正可能',async t=>{
+ const {restart,settings,writes,first,selected}=fixture(t),k=restart();
+ const bad=await k.begin({...settings});
+ assert.equal(bad.status,'invalid_input');assert.equal(bad.executed,false);
+ const good=await k.begin({...settings,input:task});
+ assert.equal(good.status,'checked',JSON.stringify(good));assert.equal(good.command,'other');
+ assert.deepEqual(good.headers.map(([key])=>key),[first.key,selected.key]);
+ assert.deepEqual(writes,[]);
+ const malformed=await k.begin({input:'次'},settings);
+ assert.equal(malformed.status,'invalid_input');assert.equal(malformed.executed,false);
+ assert.equal((await k.end()).status,'checked');assert.deepEqual(writes,[]);
+});

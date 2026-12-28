@@ -1175,7 +1175,17 @@ SOURCE`;
    return result;
   }catch{return {status:'unconfirmed',stage:'adapter'}}
  }
- return {modelRecommendation:recommendModel,modelAssist:input=>modelAssist(input),modelDeclaration,workPolicy:input=>policy(input),workRead,workFeedback,use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),publishHandover:data=>run('publishHandover',copy(data)),issue:data=>run('issue',copy(data)),begin:(input,options)=>run('begin',[input,options]),receive:(summaries,records=[])=>run('receive',{summaries,records}),
+ return {modelRecommendation:recommendModel,modelAssist:input=>modelAssist(input),modelDeclaration,workPolicy:input=>policy(input),workRead,workFeedback,use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),publishHandover:data=>run('publishHandover',copy(data)),issue:data=>run('issue',copy(data)),begin:(input,options)=>{
+   // A caller may package the exact user message and the normal options
+   // in one object. Normalize only that explicit shape, never infer the
+   // message, identity, stamp or authority from a previous invocation.
+   if(options===undefined&&input&&typeof input==='object'&&!Array.isArray(input)&&Object.hasOwn(input,'input')){
+    const {input:message,...rest}=input;input=message;options=rest;
+   }
+   if(typeof input!=='string'||!options||typeof options!=='object'||Array.isArray(options))
+    return Promise.resolve({status:'invalid_input',step:'begin',executed:false,retry:true,diagnostic:'begin_arguments',detail:'本人の発言全文と設定付きの options を渡してください'});
+   return run('begin',[input,options]);
+  },receive:(summaries,records=[])=>run('receive',{summaries,records}),
   priorityOpen:data=>run('priorityOpen',copy(data??{})),priorityReceive:data=>run('priorityReceive',copy(data??{})),
   resume:(options={})=>run('resume',options),handover:(options={})=>run('handover',options),
   completeHandover:review=>run('completeHandover',review),
