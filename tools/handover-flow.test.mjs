@@ -1,4 +1,4 @@
-// handover-reviewed e41b109d08dd65d0638a1c94595452d376a93473d4eab304270f8bc8b259bb86
+// handover-reviewed fdd96b1ae0f84df9d5deb037514d68fe538dba7dac3407cd4fef2434d57f5b3a
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -108,6 +108,11 @@ test('手順の改訂漏れ・定型文の不一致・照合値だけの更新�
  const before=f=>read(f).replace(/handover-reviewed [0-9a-f]{64}/,'handover-reviewed '+'1'.repeat(64));
  assert.throws(()=>checkRevision(before,read),/実装/);
  assert.throws(()=>checkRevision(before,f=>read(f)+(f==='turn.cjs'?'\nrun()':'')),/試験/);
+ const startupChanged=(file,testFile)=>f=>read(f)+(f===file||f===testFile?'\nrun()':'');
+ assert.throws(()=>checkRevision(before,startupChanged('work-start.cjs')),/実装/);
+ assert.throws(()=>checkRevision(before,startupChanged('work-start.test.mjs')),/実装/);
+ assert.doesNotThrow(()=>checkRevision(before,startupChanged('work-start.cjs','work-start.test.mjs')));
+
 });
 
 test('便59 同件数の本文差替え、順序変更、消失を区別',()=>{

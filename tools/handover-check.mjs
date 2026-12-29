@@ -66,9 +66,12 @@ export function checkRevision(before,after=read){
   const clean=s=>s.replace(contract,'').replace(/^\s*\/\/.*$/gm,'').replace(/\s/g,'');
   return clean(before(f))!==clean(after(f));
  });
- assert(changed([code,'turn.cjs','turn-call.cjs','turn-view.mjs','turn-bundle.py','chat-post.cjs','chat-step.cjs','handover-link.mjs',
+ // The startup role-recovery gate is an implementation boundary too.
+ // It must have its own changed test; an unrelated test cannot substitute.
+ const startup=changed(['work-start.cjs'])&&changed(['work-start.test.mjs']);
+ assert(startup||changed([code,'turn.cjs','turn-call.cjs','turn-view.mjs','turn-bundle.py','chat-post.cjs','chat-step.cjs','handover-link.mjs',
   'role.mjs','ledger-lanes.mjs','work-ledger.mjs','ledger-host.cjs','project-policy.cjs','ledger-overview.mjs']),'交代処理の実装を更新');
- assert(changed([test,'role.test.mjs','ledger-lanes.test.mjs','chat-post.test.mjs','handover.test.mjs','project-policy.test.mjs']),'交代処理の試験を更新');
+ assert(startup||changed([test,'role.test.mjs','ledger-lanes.test.mjs','chat-post.test.mjs','handover.test.mjs','project-policy.test.mjs']),'交代処理の試験を更新');
 }
 export function checkBase(){
  const {BASE_SHA:b,HEAD_SHA:h}=process.env;
