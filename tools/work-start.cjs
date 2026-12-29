@@ -155,6 +155,42 @@ async function verifiedArtifact(gh,repo,ref){
 // a designation or a chat URL from a title, command, registration or cache.
 // The existing appointment, succession and scheduled paths remain separate.
 const start=module.exports;
+// Advisory role recovery before bootstrap. No I/O, owner, binding, permission
+// or ledger action can be derived here. Only the actual conversation history
+// and the existing read-only role check can supply the observations.
+start.rolePreflight=function rolePreflight(input,options={}){
+ const o=options?.origin??{}, obs=options?.roleObservation??{};
+ const result=(status,reason,code,text,canAsk=false)=>({status,reason,executed:false,
+  canAskRole:canAsk,workGuard:{action:'review',readOnly:true,advisory:true,cues:[{code,text}]}});
+ if(o.kind&&o.kind!=='manual'||o.automatic||o.generated||o.stopped||o.revoked||o.test||
+    o.appointment||o.succession!==undefined||o.acting||options.handover||options.quoted||
+    options.inEnvelope||options.stop||options.readOnly||
+    options.awaitingNumber&&typeof input==='string'&&/^[一二１２12]。?$/u.test(input.trim()))
+  return {status:'unassigned',executed:false,canAskRole:false};
+ if(obs.history==='new'){
+  if(obs.recovery&&obs.recovery!=='not_attempted')return result('history_required','conflicting_observation','role_history_unchecked',
+   '新規と復元試行の観測が矛盾。現行会話の履歴だけを再確認。');
+  return {status:'unassigned',executed:false,canAskRole:false};
+ }
+ // Short forms are hints to review the current chat, never command routing.
+ // A genuine new consultation or a quotation must not launch role lookup.
+ const short=typeof input==='string'&&
+  /^(?:次|次の1件|次の一件|次の送り状|次に進みましょう|2|２|二|一覧|一|1|１|順次進行、?|コマンド|--help|--\?)[。]?(?:[ \t　]*\/\/[^\r\n\u2028\u2029]*)?$/u.test(input.trim());
+ if(obs.history!=='existing'){
+  if(short||obs.history==='inconclusive')
+   return result('history_required','history_not_confirmed','role_history_unchecked',
+    '担当未確認。質問・終了より先にこの会話の過去の本人指定と名乗りを確認。単独合図で着任せず、新規相談なら登録照会を起動しない。');
+  return {status:'unassigned',executed:false,canAskRole:false};
+ }
+ if(obs.recovery==='role_only')
+  return result('recovery_required','role_only_no_write_authority','role_authority_unchecked',
+   '担当のみ照合済み。現行会話・本人指定・固定IDと権限を別に確認して通常入口へ。');
+ if(obs.recovery==='unresolved'||obs.recovery==='conflict')
+  return result('role_unresolved','recovery_attempted','role_evidence_gap',
+   '読取復元を試行済み。未確認・矛盾の不足点だけを確認し、推測で名乗らない。',true);
+ return result('recovery_required','recovery_not_attempted','role_recovery_unchecked',
+  '既存スレ。role current、初回控え、現行会話、最新組織図・索引を読取照合してから担当質問または終了を判断。');
+};
 start.begin=async function begin(host,input,options={}){
  const opt=JSON.parse(JSON.stringify(options));
  // Keep only the live scope probe outside JSON. Never serialize the
@@ -168,7 +204,7 @@ start.begin=async function begin(host,input,options={}){
  }
  const {binding:b,origin:o,privateDir,stamp}=opt??{};
  const present=s=>typeof s==='string'&&s.trim()!==''&&s.trim()===s&&!/[\x00-\x1f]/.test(s);
- if(!present(o?.designatedOwner))return {status:'unassigned'};
+ if(!present(o?.designatedOwner))return start.rolePreflight(input,opt);
  const ids=[b?.ownerId,b?.pins?.idx,b?.pins?.org];
  const direct=/^https:\/\/chatgpt\.com\/c\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
  if(o.kind!=='manual'||o.designatedOwner!==b?.who||!present(o.conversationUrl)||!direct.test(o.conversationUrl)||o.conversationUrl!==b.url||

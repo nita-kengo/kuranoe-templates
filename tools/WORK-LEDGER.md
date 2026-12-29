@@ -1071,6 +1071,9 @@ const gate=await k.directoryPermit(facts) // 未掲載の新設元だけ turn.di
 
 ### 現行担当記録の確認
 
+**DEV-049/28 起動前の失念対策**　通常入口で本人指定がまだ取得できないときは、公式 work-start.cjs の `start.begin(host,input,options)` が担当復元の状態を区別して返す。発言元の実観測だけを `roleObservation:{history:'existing'|'new'|'inconclusive',recovery:'role_only'|'unresolved'|'conflict'}` に渡す。未確認値は省く。history_required はこの会話の履歴確認を先行し、recovery_required は下記読取照合または role-only 後の独立権限確認を先行する。role_unresolved は既存会話と実際の復元試行を確認済みの不足・矛盾だけを本人へ一度尋ねる。canAskRole=false のまま担当再入力を求めない。単独合図だけでは担当検索・着任・受領を開始せず、新規相談は unassigned のまま。これらの結果はAWBの助言（readOnly）で、担当・権限・承認を発行しない。通常の明示済み担当、停止・引用・新設・試験・予約の経路は変えない。呼出し自体が省略されるモデル応答をリポジトリ側から強制する機能はないため、全スレの既存設定による入口呼出しとホスト側の起動保証は別に扱う。
+
+
 1. 通常はこの会話で最後に確認した本人指定と直近の名乗りを引き継ぐ。履歴が短いだけで新規と決めない。既存スレで名乗りが見えなければ過去の本人発言を確認し、作業ルートで `node templates/tools/role.mjs current` に標準入力で JSON を渡す。historyChecked は確認後に true。designatedOwner は本人の最新指定、conversationUrl はこの会話で独立に確認した本人用直通先。未確認の欄は省く。担当未指定の新規相談、初回の新設、引用、停止、試験では起動しない。
 2. current が読むのは作業ルートにある小さな Kuranoe-Current-Role と初回控えだけ。role-only は名乗りに限る。candidate は候補であり会話との照合を続ける。check は要確認。候補や登録URLを本人指定や発言元へ転記しない。短い入力、一覧、ヘルプでも未確認を未登録と表示しない。登録済みの検証・受信確認と更新時の権限検査は従来どおり行う。
 3. 着任保存を再読して確定した時点で、組織図の公開を待たずに新スレの作業ルートに現行担当記録を作る。作業ルートは /workspace/scratch 配下の当該作業フォルダ。手動の通常発言または「次」の初回確認でも、発言元と検証済みの台帳・登録から欠落を補う。同一内容は再保存しない。共有先の追加取得や台帳の追加保存は不要。一覧・ヘルプ・選択回答・予約・交代プレビューでは作成しない。

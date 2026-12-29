@@ -154,3 +154,33 @@ test('DEV-048/102 main first, exact candidate reuse and same-main recovery witho
   assert.deepEqual(await probe({runs:[{...candidate,...patch}],packs:{2:valid}}),['push','workflow_dispatch']);
  }
 });
+
+
+test('DEV-049/28 missing role preflight distinguishes history, restore and genuine new chat without I/O',async()=>{
+ const host=new Proxy({}, {get(){throw Error('unexpected host access')}});
+ const pre=(input,roleObservation,other={})=>start.begin(host,input,{roleObservation,...other});
+ for(const input of ['次','次。','次 // memo','２','一覧','コマンド','--?'])
+  assert.equal((await pre(input,{})).status,'history_required');
+ for(const input of ['新しい相談です','「次」','次について相談','12','次\n本文'])
+  assert.equal((await pre(input,{})).status,'unassigned');
+ assert.equal((await pre('次',{history:'new'})).status,'unassigned');
+ for(const other of [{quoted:true},{inEnvelope:true},{stop:true},
+  {origin:{kind:'scheduled'}},{origin:{appointment:true}},{origin:{test:true}}])
+  assert.equal((await pre('次',{},other)).status,'unassigned');
+ assert.equal((await pre('２',{}, {awaitingNumber:true})).status,'unassigned');
+ assert.equal((await pre('次',{}, {awaitingNumber:true})).status,'history_required');
+ assert.equal((await pre('次',{history:'new',recovery:'role_only'})).status,'history_required');
+ const rejected=await pre('次',{history:'existing',recovery:'role_only'},{origin:{kind:'manual',designatedOwner:'別部署'},binding:{who:'開発統括'}});
+ assert.equal(rejected.status,'stopped');
+ const missing=await pre('次',{history:'existing'});
+ assert.equal(missing.status,'recovery_required');assert.equal(missing.canAskRole,false);
+ assert.equal(missing.workGuard.cues[0].code,'role_recovery_unchecked');
+ const role=await pre('次',{history:'existing',recovery:'role_only',owner:'開発統括'});
+ assert.equal(role.status,'recovery_required');assert.equal(role.canAskRole,false);
+ assert.equal(role.reason,'role_only_no_write_authority');assert.equal(role.owner,undefined);
+ for(const recovery of ['unresolved','conflict']){
+  const r=await pre('次',{history:'existing',recovery});
+  assert.equal(r.status,'role_unresolved');assert.equal(r.canAskRole,true);assert.equal(r.executed,false);
+ }
+ assert.equal((await pre('次',{history:'inconclusive'})).canAskRole,false);
+});
