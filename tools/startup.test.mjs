@@ -16,7 +16,11 @@ const options=()=>({
 test('担当未指定・発言元不一致・専用手順は、Git・予約・台帳・キャッシュに触れない',async()=>{
  const host=new Proxy({},{get(){assert.fail('起動前に停止すべき')}});
  for(const opts of [undefined,null,{}, {binding:options().binding}, {origin:{kind:'manual',confirmedTitle:'検証室'}}])
+  assert.equal((await start.begin(host,'次',opts)).status,'history_required');
+ for(const opts of [{roleObservation:{history:'new'}},{origin:{kind:'scheduled'}},{quoted:true}])
   assert.equal((await start.begin(host,'次',opts)).status,'unassigned');
+ assert.equal((await start.begin(host,'相談です',{})).status,'unassigned');
+ assert.equal((await start.begin(host,'次',{roleObservation:{history:'existing',recovery:'not_attempted'}})).status,'recovery_required');
  for(const edit of [
   o=>delete o.binding, o=>delete o.origin.conversationUrl, o=>o.origin.conversationUrl+='1',
   o=>o.origin.conversationUrl=o.binding.url='other',o=>o.handover=true,

@@ -159,7 +159,8 @@ const start=module.exports;
 // or ledger action can be derived here. Only the actual conversation history
 // and the existing read-only role check can supply the observations.
 start.rolePreflight=function rolePreflight(input,options={}){
- const o=options?.origin??{}, obs=options?.roleObservation??{};
+ options=options??{};
+ const o=options.origin??{}, obs=options.roleObservation??{};
  const result=(status,reason,code,text,canAsk=false)=>({status,reason,executed:false,
   canAskRole:canAsk,workGuard:{action:'review',readOnly:true,advisory:true,cues:[{code,text}]}});
  if(o.kind&&o.kind!=='manual'||o.automatic||o.generated||o.stopped||o.revoked||o.test||
