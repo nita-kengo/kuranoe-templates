@@ -989,7 +989,18 @@ export function efficiency(s){
  const rollout={eligible:eligible.length,current:s.runtimeRevision??null,
   unconfirmedOwners:eligible.filter(d=>!currentSeen.has(d.library_file_id)).map(d=>d.name),
   byRevision:[...versions].map(([revision,seen])=>({revision,confirmed:seen.size,unconfirmed:eligible.length-seen.size}))};
- return {status:'checked',period:{from:s.period.from,to:s.period.to},columns:['op',...columns],rows,rollout,awb:summarizeAwb(awbGroups,eligible.length,awbConfirmed)};
+ // Reuse the existing sealed report. Activity with no matching start
+ // merits review, but cannot prove a skipped invocation or user activity.
+ const seenAny=new Set([...versions.values()].flatMap(group=>[...group]));
+ const startupReview={activityWithoutStart:[],otherRevisionOnly:[],noEvidence:[],advisory:true};
+ for(const d of eligible){
+  if(currentSeen.has(d.library_file_id))continue;
+  const totals=rows.find(([name])=>name===d.name)?.[1];
+  const category=seenAny.has(d.library_file_id)?'otherRevisionOnly':
+   totals?.some(([,calls])=>calls>0)?'activityWithoutStart':'noEvidence';
+  startupReview[category].push(d.name);
+ }
+ return {status:'checked',startupReview,period:{from:s.period.from,to:s.period.to},columns:['op',...columns],rows,rollout,awb:summarizeAwb(awbGroups,eligible.length,awbConfirmed)};
 }
 // Shared by the writer and the owner-only readback. A marker name by
 // itself is not evidence of a completed review.

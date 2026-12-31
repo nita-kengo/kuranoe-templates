@@ -2159,6 +2159,8 @@ test('DEV-048/102: ordinary bundled startup, same owner write, no additional rep
  assert.deepEqual(x.writes,[]);
  const before=await report();
  assert.equal(before.rollout.eligible,owners.length);
+ assert(before.startupReview.noEvidence.includes(who));
+ assert.deepEqual(before.startupReview.activityWithoutStart,[]);
  assert.deepEqual(before.rollout.byRevision,[{revision:sha,confirmed:0,unconfirmed:owners.length}]);
  const next=await f.reopen().begin('次',opt);
  assert.equal(next.status,'checked');
@@ -2170,6 +2172,8 @@ test('DEV-048/102: ordinary bundled startup, same owner write, no additional rep
  const after=await report();
  assert.deepEqual(after.rollout.byRevision,[{revision:sha,confirmed:1,unconfirmed:owners.length-1}]);
  assert.equal(after.rollout.current,sha);
+ assert(!after.startupReview.noEvidence.includes(who));
+ assert(!after.startupReview.activityWithoutStart.includes(who));
  assert.deepEqual(x.writes,[who]);
  assert.deepEqual(x.reads.slice(n).sort(),[...owners,'idx','org'].sort());
  assert(!JSON.stringify(after.rollout).includes(who));

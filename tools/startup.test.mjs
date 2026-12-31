@@ -47,7 +47,7 @@ function fixture(t){
   copyFileSync(join(import.meta.dirname,name),join(dir,name));
  copyFileSync(join(import.meta.dirname,'../COMMON-DEVELOPMENT.md'),join(cache,'COMMON-DEVELOPMENT.md'));
  writeFileSync(join(dir,'turn.cjs'),`
-module.exports=async({tools,binding,origin})=>({
+module.exports=async({tools,binding,origin,revision})=>({revision,
  async begin(message,context,cursor,previous){
   tools.inspect({message,context,previous,binding,origin});
   const view={status:'checked',command:'other',pending:0,letters:[]};
@@ -127,4 +127,17 @@ test('古い版・起動中のmain更新・実行検査失敗では保存済み�
  await assert.rejects(start.begin(host,'次',options()),/runtime unavailable/);
  assert.equal(load('K'),null);
  assert(calls.every(c=>typeof c==='string'));assert.equal(load('kuranoe.turn'),undefined);
+});
+
+test('verified ordinary start correlates only to this invocation and warns on missed end',async t=>{
+ const {host}=fixture(t),opt={...options(),quoted:false};
+ const first=await start.begin(host,'通常相談',opt);
+ assert.equal(first.startup.status,'checked');
+ const second=await start.begin(host,'通常相談',opt);
+ assert.equal(second.view.startupReminder.code,'previous_end_unconfirmed');
+ assert.equal(second.k.startupCheck(first.view.startup.token).status,'unconfirmed');
+ assert.equal((await second.k.end()).status,'checked');
+ assert.equal(second.k.startupCheck(second.view.startup.token).closed,true);
+ const third=await start.begin(host,'通常相談',opt);
+ assert.equal(third.view.startupReminder,undefined);
 });

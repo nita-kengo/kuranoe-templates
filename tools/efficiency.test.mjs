@@ -184,7 +184,14 @@ test('DEV-048/102: only the verified begin marks the actual revision',async()=>{
   const m=new Map(),open=async()=>({revision:patch.badRevision?'c'.repeat(40):rev,begin:async()=>({
    version:'1',view:{command:'other',pending:0,letters:[],status:'checked'},proof:()=>({cursor:'c'})})});
   const k=entry({store:(k,v)=>m.set(k,v),load:k=>m.get(k),open,revision:rev});
-  await k.begin('通常依頼',{binding,origin,stamp:'s',revision:'b'.repeat(40),...patch});
+  const view=await k.begin('通常依頼',{binding,origin,stamp:'s',revision:'b'.repeat(40),startupReceipt:true,...patch});
+  assert.equal(k.startupCheck(view.startup?.token).status,observed?'checked':'unconfirmed');
+  assert.equal(k.startupCheck('not-a-receipt').status,'unconfirmed');
+  if(observed){
+   const later=await k.begin('同じ依頼',{binding,origin,stamp:'s',startupReceipt:true});
+   assert.notEqual(later.startup.token,view.startup.token);
+   assert.equal(k.startupCheck(view.startup.token).status,'unconfirmed');
+  }
   assert.equal(m.get('kuranoe.effort.v1')?.[0]?.started,observed?rev:undefined);
  }
 });

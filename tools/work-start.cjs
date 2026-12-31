@@ -224,10 +224,18 @@ start.begin=async function begin(host,input,options={}){
  const k=Function('tools','store','load','return '+entry)(tools,store,load);
  const runtime=await k.use('runtime');
  if(runtime?.ok!==true)throw Error('runtime unavailable');
- const view=await k.begin(input,opt);
+ const prior=load('kuranoe.turn');
+ const view=await k.begin(input,{...opt,startupReceipt:true});
  if(view.status==='stopped'&&view.detail==='正式mainの再取得が必要')throw Error('main changed');
  store(slot,entry);
  const key='kuranoe.procedure.'+b.ownerId+'.'+b.url;
  if(view.status==='checked'&&JSON.stringify(load(key))!==JSON.stringify(ready.procedure))store(key,ready.procedure);
- return {ready,runtime,k,view};
+ const startup=k.startupCheck(view.startup?.token);
+ if(startup.status==='checked'&&prior?.startup&&prior.closed===false&&
+    prior.options?.binding?.ownerId===b.ownerId&&prior.options?.binding?.url===b.url&&
+    !prior.blocked&&!prior.writing){
+  view.startupReminder={action:'review',advisory:true,code:'previous_end_unconfirmed',
+   text:'前回の終了確認が未確認。確定済み操作を繰り返さず、今回の回答前に終了確認。'};
+ }
+ return {ready,runtime,k,view,startup};
 };

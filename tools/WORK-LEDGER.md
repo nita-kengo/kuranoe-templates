@@ -1,5 +1,9 @@
 # 部署別業務台帳と直接配信（DEV-048）
 
+登録済みの現任担当は毎発言、業務・回答に先立ち tools/PROJECT-RULES.md の R01 に従い、最新確定版の work-start.cjs で start.begin を実行する。新規相談には部署処理を行わない。
+
+通常起動では result.startup.status が checked であることを確認する。終了前に同じ result.k.end() の結果を確認し、result.k.startupCheck(result.view.startup?.token) で同じ起動の closed を照合する。明確な質問の例外、引用や専用経路は従来どおり。起動確認は発言内の照合用で、権限や業務完了の証拠ではない。previous_end_unconfirmed は前回の終了未確認を示す。再送しない。既存の業務改善室の効率点検 startupReview では activityWithoutStart（活動あり・起動記録なし）、otherRevisionOnly（指定版以外のみ）、noEvidence（観測なし）を区別する。計測の保存待ちや対象外もあるため失念と断定しない。会話全体の未起動は外部の発言記録がなければ検出できない。
+
 ## DEV-048　部署別索引の運用
 
 この手順で部署として扱うのは正規部署に限る。手動付属運用スレ（R02）は独立索引・台帳・正式便・巡回・担当処理対象外。取締役会による照合後の組織図参照は、正規部署の箇条書きリンクと区別し「- 付属運用（独立部署外）：[表示名](直通URL)」形式を親の下に置く。タスク登録や直接連絡の権限は付与しない。タスクの自動生成スレは設置元の付属機能。現任・新設を問わず、着任・交代・引継ぎや部署の登録より先に[発言元と予約を照合](#発言元と予約の照合dev-049)する。自動生成スレは組織図・台帳索引に独立部署として登録せず、専用の業務DBも設置しない。送り状の発行・配達・受領・返信・再送・同報の対象にも含めない。
@@ -1139,7 +1143,7 @@ const host={tools,store,load,revision}
 const origin={kind:'manual',designatedOwner,conversationUrl,historyChecked:true}
 const opt={binding,origin,privateDir,stamp,awaitingNumber,quoted,inEnvelope,previous,compact:true}
 const result=await start.begin(host,userText,opt)
-text(result.view??result)
+text(result.view?{...result.view,startupCheck:result.startup}:result)
 ```
 
 未指定なら unassigned、登録や実行元が不適合なら stopped を返し、起動関数内では Git・台帳・保存済みの入口に触れない。適合時は確定版の取得・照合、実行セットの検証、実行環境の検査、k.begin を順に行う。検査失敗時は以前の入口を流用しない。result.view の判定と detail に従い、同じ発言中は result.k を使う。処理後の after と回答直前の end は「通常の呼出し」のとおり行う。

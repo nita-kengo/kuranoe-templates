@@ -487,6 +487,11 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   try{
    const row=measure(step,data,result);
    if(row){
+    if(step==='begin'&&row.started){
+     state.startup={revision:row.started,token:row.nonce};
+     save();
+     if(data[1]?.startupReceipt===true)result.startup=copy(state.startup);
+    }
     const saved=load(buffer)??[];
     if(saved.length<32)store(buffer,[...saved,row]);
    }
@@ -947,6 +952,14 @@ module.exports=function shortEntry({tools,store,load,open,flow,repo,revision,cha
   }
   return {status:'verified',sent};
  }
+ // Local, invocation-scoped correlation only. It never authorizes an action.
+ function startupCheck(token){
+  const s=load(slot),a=s?.startup;
+  if(!a||s.revision!==revision||a.revision!==revision||s.blocked||s.writing||
+     !/^[a-f0-9]{32}$/.test(a.token)||a.token!==token)
+   return {status:'unconfirmed',action:'review',code:'startup_unconfirmed',advisory:true};
+  return {status:'checked',revision,closed:!!s.closed,advisory:true};
+ }
  function read(key){
   const s=load(slot);
   if(!s||s.revision!==revision)return {status:'unconfirmed'};
@@ -1175,7 +1188,7 @@ SOURCE`;
    return result;
   }catch{return {status:'unconfirmed',stage:'adapter'}}
  }
- return {modelRecommendation:recommendModel,modelAssist:input=>modelAssist(input),modelDeclaration,workPolicy:input=>policy(input),workRead,workFeedback,use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),publishHandover:data=>run('publishHandover',copy(data)),issue:data=>run('issue',copy(data)),begin:(input,options)=>{
+ return {startupCheck,modelRecommendation:recommendModel,modelAssist:input=>modelAssist(input),modelDeclaration,workPolicy:input=>policy(input),workRead,workFeedback,use,jobs,ci,build,apk,commitBuild,series,driveSeries,replyMany,evidence:keys=>run('evidence',copy(keys)),efficiency:period=>run('efficiency',copy(period)),publishHandover:data=>run('publishHandover',copy(data)),issue:data=>run('issue',copy(data)),begin:(input,options)=>{
    // A caller may package the exact user message and the normal options
    // in one object. Normalize only that explicit shape, never infer the
    // message, identity, stamp or authority from a previous invocation.

@@ -338,8 +338,9 @@ test('行末の // は使用可能な単独コマンドの直後だけ。本文�
   for(const s of ['//次','次 / /','次 ／／例','次を // 例','次の話//続き','説明 次//例','「次//例」','https://example.org/次','次 // 例\n本文','次//例\r次','次 // 例\r\n一覧','次\n//例','次//例\u2028次','次 // x\u2029本文','10//例','--help記録//例'])check(s,'other');
  }
 });
-test('自動生成スレの規則を全担当に適用し、旧設定印を維持する',()=>{
- assert.equal(p.stamp,'6c8c60e096f518d1e2f60cac80c541a1c8cb2b0ce4c32d32b55fc1d9ff8b9da3');
+test('自動生成スレの規則を全担当に適用し、起動確認を常時指示の冒頭に置く',()=>{
+ assert.match(p.prompt,/^新しい会話は担当なしで開始。登録済みの現任スレは毎発言、回答・作業前に.*start.begin.*k.end/u);
+ assert.throws(()=>policy.plan(p,'6c8c60e096f518d1e2f60cac80c541a1c8cb2b0ce4c32d32b55fc1d9ff8b9da3','other'),/設定印/);
  for(const [scope,guard] of [
   ['着任','タスクID、設置元の部署名・固定台帳ID、通知先会話ID'],
   ['台帳','組織図・台帳索引に独立部署として登録しない'],
